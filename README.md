@@ -48,6 +48,12 @@ npm run release      # same as dist
 `.env` is local-only (ignored by git) and is read by the server, not by the
 client.
 
+`npm start` runs an unpackaged build, so it uses its own profile
+(`%APPDATA%\Insurance (dev)`) and can run next to the installed app without the
+two fighting over the same Chromium cache, outbox and diagnostic files. Set
+`INSURANCE_USER_DATA_DIR` to point a run at another profile. Only one copy of a
+build runs at a time: launching it again brings the open window to the front.
+
 ## Tests
 
 The suite is plain Node — each file is a script that prints `PASS`/`FAIL` lines

@@ -58,6 +58,48 @@ try {
 // which build is actually running (Task Manager / process list).
 process.title = `Insurance ${APP_VERSION}`;
 
+// ---------------------------------------------------------------------------
+// One profile per build, and one running copy per profile.
+//
+// The installed app and an `npm start` run used to share %APPDATA%\Insurance.
+// Two Chromium instances cannot initialise the same Cache / GPUCache folders
+// (the "Unable to move the cache: Access is denied" lines), and both main
+// processes would write the same outbox, diagnostics and log files - a queued
+// policy could even be retried by both. An unpackaged run therefore gets its
+// own profile, so it can run next to the installed app; a second launch of the
+// SAME build only brings the window that is already open to the front.
+//
+// INSURANCE_USER_DATA_DIR points a run at another profile on purpose (e.g. to
+// reuse the installed app's profile while testing a build).
+// ---------------------------------------------------------------------------
+const UserDataOverride = String(
+  process.env.INSURANCE_USER_DATA_DIR || ""
+).trim();
+if (UserDataOverride) {
+  app.setPath("userData", path.resolve(UserDataOverride));
+} else if (!app.isPackaged) {
+  app.setPath("userData", path.join(app.getPath("appData"), "Insurance (dev)"));
+}
+
+// The lock lives in the profile above, so each build has its own copy.
+const HasSingleInstanceLock = app.requestSingleInstanceLock();
+if (!HasSingleInstanceLock) {
+  // Another copy of this build is already running; it gets the focus below.
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    if (!win || win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    if (!win.isVisible()) win.show();
+    win.focus();
+  });
+}
+console.log(
+  `[Profile] ${app.getPath("userData")}${
+    HasSingleInstanceLock ? "" : " (another copy is already running)"
+  }`
+);
+
 const CreateWindow = () => {
   win = new BrowserWindow({
     width: 1280,
@@ -2120,6 +2162,8 @@ const SetupScans = () => {
 };
 
 app.whenReady().then(() => {
+  // A second launch quit above: it must not open a window of its own.
+  if (!HasSingleInstanceLock) return;
   SetupOutbox();
   CreateWindow();
   SetupBulins();

@@ -5785,14 +5785,162 @@ function brokerCutOffAction(b) {
   };
 }
 
-// The last payment a broker made (the newest manual top-up): amount, currency
-// and date. A broker without a top-up shows a dash.
-function brokerLastPaymentLabel(b) {
-  if (!b || !b.LastPaymentAt) return "—";
+// The last payment a broker made (the newest manual top-up), as a calm
+// two-line cell: the amount (with its currency) over the date. A broker without
+// a top-up shows a quiet dash.
+function brokerLastPaymentCell(b) {
+  const wrap = el("span", null, { class: "broker-last-payment" });
+  if (!b || !b.LastPaymentAt) {
+    wrap.classList.add("is-empty");
+    wrap.textContent = "—";
+    return wrap;
+  }
   const currency = b.LastPaymentCurrency ? ` ${b.LastPaymentCurrency}` : "";
-  return `${money(b.LastPaymentAmount)}${currency} · ${formatDateTime(
-    b.LastPaymentAt
-  )}`;
+  wrap.appendChild(
+    el("span", `${money(b.LastPaymentAmount)}${currency}`, {
+      class: "broker-last-payment-amount",
+    })
+  );
+  wrap.appendChild(
+    el("span", formatDateTime(b.LastPaymentAt), {
+      class: "broker-last-payment-date",
+    })
+  );
+  return wrap;
+}
+
+// The broker's ID as a compact monospace chip - the same idea as the broker
+// code on an email card, so the number reads as an identifier and not as part
+// of the name. A broker without an ID keeps a quiet dash.
+function brokerCodeChip(b) {
+  const code = String(b && b.Code != null ? b.Code : "").trim();
+  return el("span", code || "—", {
+    class: code ? "broker-code" : "broker-code is-empty",
+  });
+}
+
+// The unused-blanc counter as a pill: quiet while the broker still has blancs,
+// amber-red once fewer than 30 are left (the same threshold the old red cell
+// used), so the brokers that need new blancs stand out without a heavy cell.
+function brokerInactiveChip(b) {
+  const value = Number(b && b.InactivePolicies);
+  const low = Number.isFinite(value) && value < 30;
+  const chip = el("span", Number.isFinite(value) ? String(value) : "—", {
+    class: low ? "broker-inactive is-low" : "broker-inactive",
+  });
+  if (low) chip.title = t("brokerInactiveLowHint");
+  return chip;
+}
+
+// The broker's name plus the two states worth seeing at a glance: a cut-off
+// broker and one without an email address. Clicking the name keeps its old
+// meaning - an admin opens the pricing editor, a worker the balance history
+// (the row itself opens the history as well).
+function brokerNameCell(b, isAdmin) {
+  const wrap = el("span", null, { class: "broker-name-cell" });
+  const name = el("button", String(b.Name ?? ""), {
+    class: "broker-name-link",
+    type: "button",
+  });
+  name.addEventListener("click", () => {
+    if (isAdmin) brokerPricingEditor(b);
+    else brokerHistoryView(b);
+  });
+  wrap.appendChild(name);
+  if (b.cutOff) {
+    wrap.appendChild(
+      el("span", t("brokerStatusCutOff"), {
+        class: "broker-tag is-cutoff",
+        title: t("brokerCutOffHint"),
+      })
+    );
+  }
+  if (brokerHasNoEmail(b)) {
+    wrap.appendChild(
+      el("span", t("brokerStatusNoEmail"), {
+        class: "broker-tag is-noemail",
+        title: t("brokerNoEmailHint"),
+      })
+    );
+  }
+  return wrap;
+}
+
+// Compact summary above the brokers table: how many brokers there are and how
+// their balances split - everything held together, the positive (prepaid)
+// balances and the negative ones. It is computed from the same rows the table
+// shows, so the figures can never disagree with it. Money is summed in cents,
+// so rounding never drifts away from the individual balances.
+function brokerStatsStrip(brokers) {
+  const list = (Array.isArray(brokers) ? brokers : []).filter(Boolean);
+  let totalCents = 0;
+  let prepaidCents = 0;
+  let negativeCents = 0;
+  // A balance the signed-in user may not see (broker pricing hidden) is null.
+  // Such a figure is left out of the totals and they become a dash, so the
+  // summary never suggests it covers money it cannot see.
+  let hiddenBalance = false;
+  for (const b of list) {
+    if (b.CashBalance === null || b.CashBalance === undefined) {
+      hiddenBalance = true;
+      continue;
+    }
+    const balance = Number(b.CashBalance);
+    if (!Number.isFinite(balance)) continue;
+    const cents = Math.round(balance * 100);
+    totalCents += cents;
+    if (cents > 0) prepaidCents += cents;
+    else if (cents < 0) negativeCents += cents;
+  }
+
+  const stat = (label, value, alert) => {
+    const card = el("div", null, {
+      class: alert ? "brokers-kpi is-warn" : "brokers-kpi",
+    });
+    card.appendChild(el("span", label, { class: "brokers-kpi-label" }));
+    card.appendChild(el("span", value, { class: "brokers-kpi-value" }));
+    return card;
+  };
+
+  const moneyStat = (cents) => (hiddenBalance ? "—" : money(cents / 100));
+
+  const strip = el("div", null, { class: "brokers-kpis" });
+  strip.appendChild(stat(t("brokersStatCount"), String(list.length), false));
+  strip.appendChild(stat(t("brokersStatBalance"), moneyStat(totalCents), false));
+  strip.appendChild(
+    stat(t("brokersStatPrepaid"), moneyStat(prepaidCents), false)
+  );
+  strip.appendChild(
+    stat(
+      t("brokersStatNegativeTotal"),
+      moneyStat(negativeCents),
+      negativeCents < 0
+    )
+  );
+  return strip;
+}
+
+// The primary action of the tab, shared by the header and the empty state.
+function brokerAddButton() {
+  const btn = el("button", null, { class: "brokers-add", type: "button" });
+  btn.appendChild(
+    el("span", "+", { class: "brokers-add-icon", "aria-hidden": "true" })
+  );
+  btn.appendChild(el("span", t("newBroker")));
+  btn.addEventListener("click", () => brokerCreateForm());
+  return btn;
+}
+
+// The list is genuinely empty (not just filtered): a calm placeholder that
+// explains what brokers are for and, for an admin, offers the first one.
+function brokersEmptyState(isAdmin) {
+  const box = el("div", null, { class: "brokers-empty" });
+  box.appendChild(
+    el("p", t("brokersEmptyTitle"), { class: "brokers-empty-title" })
+  );
+  box.appendChild(el("p", t("brokersEmptyHint"), { class: "muted small" }));
+  if (isAdmin) box.appendChild(brokerAddButton());
+  return box;
 }
 
 async function toggleBrokerCutOff(b) {
@@ -5899,34 +6047,37 @@ async function brokersView() {
   // offer Restore; the live list itself never contains them.
   const data = await api(isAdmin ? "/brokers?includeDeleted=1" : "/brokers");
   const deletedBrokers = (data && data.deleted) || [];
+  const brokerRows = (data && data.brokers) || [];
 
   // Another client can move a balance at any time (a policy sold/annulled, a
   // top-up, a bill paid). The server pushes that over the WebSocket; re-read
   // this list so the figure on screen is always the stored one.
   refreshActiveBrokersView = () => brokersView();
 
-  const toolbar = el("div", null, { class: "row" });
-  if (isAdmin) {
-    const addBtn = el("button", t("newBroker"));
-    addBtn.addEventListener("click", () => brokerCreateForm());
-    toolbar.appendChild(addBtn);
-    const expJson = el("button", t("exportJson"), { class: "secondary" });
-    const expCsv = el("button", t("exportCsv"), { class: "secondary" });
-    expJson.addEventListener("click", async () => {
-      const d = await api("/brokers/export?format=json");
-      openModal(
-        `${t("brokers")} (JSON)`,
-        el("pre", JSON.stringify(d, null, 2))
-      );
-    });
-    expCsv.addEventListener("click", async () => downloadBrokersCsv());
-    toolbar.appendChild(expJson);
-    toolbar.appendChild(expCsv);
-  }
+  // The tab opens on a calm header: what this list is for and the actions that
+  // belong to it (both admin-only). The old Export JSON / Export CSV buttons
+  // were removed - the list is read on screen - but nothing else changed about
+  // how the data is produced.
+  const hero = el("header", null, { class: "brokers-hero" });
+  const heroText = el("div", null, { class: "brokers-hero-text" });
+  // The title explains the row and cell colours on hover: the highlights are
+  // easy to see but their meaning is not obvious from the table alone.
+  heroText.appendChild(
+    el("h2", t("brokers"), {
+      class: "brokers-title",
+      title: t("brokersHint"),
+    })
+  );
+  heroText.appendChild(
+    el("p", t("brokersSubtitle"), { class: "brokers-subtitle" })
+  );
+  hero.appendChild(heroText);
 
-  // Admin-only toggle: accept broker requests that would push the broker
-  // balance below zero. When off, such requests are rejected by the server.
+  const heroActions = el("div", null, { class: "brokers-hero-actions" });
   if (isAdmin) {
+    heroActions.appendChild(brokerAddButton());
+    // Admin-only toggle: accept broker requests that would push the broker
+    // balance below zero. When off, such requests are rejected by the server.
     const toggle = checkboxToggle(
       t("brokerAllowNegative"),
       data.allowNegativeBalance !== false
@@ -5950,8 +6101,13 @@ async function brokersView() {
         toggleInput.disabled = false;
       }
     });
-    toolbar.appendChild(toggle);
+    heroActions.appendChild(toggle);
+    hero.appendChild(heroActions);
   }
+
+  // At-a-glance figures: how many brokers, what they hold together and how many
+  // need a look (a negative balance or no email address).
+  const stats = brokerStatsStrip(brokerRows);
 
   const tableHolder = el("div");
   // Marks this view for the live-refresh handler (broker balance push).
@@ -5962,6 +6118,12 @@ async function brokersView() {
     class: "muted broker-name-filter-status",
   });
   filterStatus.style.display = "none";
+
+  // The table (and any filter message) sit in one rounded card, so the list
+  // reads as a single object instead of a bare table on the page background.
+  // The status line is moved into `tableHolder` by renderTableArea.
+  const tableCard = el("div", null, { class: "brokers-table-card" });
+  tableCard.appendChild(tableHolder);
 
   // One entry per rendered broker row, in table order (renderTable appends one
   // row per item), so the name filter can hide and show rows in place instead of
@@ -5979,10 +6141,15 @@ async function brokersView() {
   };
 
   const buildTable = () => {
-    const brokers = data.brokers || [];
+    // A genuinely empty list (a name filter alone can never get here) gets a
+    // calm placeholder instead of the bare "no data" line.
+    if (brokerRows.length === 0) {
+      filterRows = [];
+      return brokersEmptyState(isAdmin);
+    }
     const sortedBrokers = brokerSort.key
-      ? sortBrokerRows(brokers, brokerSort.key, brokerSort.dir)
-      : brokers;
+      ? sortBrokerRows(brokerRows, brokerSort.key, brokerSort.dir)
+      : brokerRows;
     const sortHeader = (key) => ({
       headerSuffix:
         brokerSort.key !== key ? "" : brokerSort.dir === "desc" ? "▼" : "▲",
@@ -6006,22 +6173,30 @@ async function brokersView() {
           // The header itself is the broker-name filter: clicking the label
           // opens an input that narrows the table as it is typed.
           headerRender: () => brokerNameFilterHeader(applyBrokerNameFilter),
-          // Only admins may open a broker's pricing by clicking its name.
-          // Workers just see the plain name (row click opens balance history).
-          onClick: isAdmin ? (b) => brokerPricingEditor(b) : undefined,
+          // The name is the row's entry point (admin: pricing, worker: balance
+          // history) and carries the cut-off / missing-email tags.
+          render: (_v, b) => brokerNameCell(b, isAdmin),
         },
         {
           key: "Code",
           label: t("brokerId"),
+          render: (_v, b) => brokerCodeChip(b),
           ...sortHeader("Code"),
         },
         {
           key: "CashBalance",
           label: t("balance"),
-          format: (v) => money(v),
+          // A hidden balance (broker pricing not visible to this user) is a
+          // dash, not a misleading 0.00.
+          format: (v) => (v === null || v === undefined ? "—" : money(v)),
           // A negative balance colours only this cell (light pink) so the number
-          // stands out without tinting the whole row.
-          cellClass: (b) => (Number(b.CashBalance) < 0 ? "cell-broker-negative" : ""),
+          // stands out without tinting the whole row; tabular figures keep the
+          // column aligned.
+          cellClass: (b) => {
+            const classes = ["broker-balance"];
+            if (Number(b.CashBalance) < 0) classes.push("cell-broker-negative");
+            return classes.join(" ");
+          },
           ...sortHeader("CashBalance"),
         },
         {
@@ -6029,7 +6204,7 @@ async function brokersView() {
           // so a broker who has not paid for a long time is obvious at a glance.
           key: "LastPaymentAt",
           label: t("lastPayment"),
-          format: (_v, b) => brokerLastPaymentLabel(b),
+          render: (_v, b) => brokerLastPaymentCell(b),
           ...sortHeader("LastPaymentAt"),
         },
         {
@@ -6043,8 +6218,8 @@ async function brokersView() {
           // Calculated by the server from ALL of the broker's batch ranges.
           key: "InactivePolicies",
           label: t("inactive"),
-          cellClass: (b) =>
-            Number(b.InactivePolicies) < 30 ? "cell-broker-alert" : "",
+          // A pill that stays quiet until fewer than 30 blancs are left.
+          render: (_v, b) => brokerInactiveChip(b),
           ...sortHeader("InactivePolicies"),
         },
       ],
@@ -6118,19 +6293,17 @@ async function brokersView() {
 
   renderTableArea();
 
-  // The heading explains the row and cell colours on hover: the highlights are
-  // easy to see but their meaning is not obvious from the table alone.
-  const heading = el("h2", t("brokers"), {
-    class: "heading-hint",
-    title: t("brokersHint"),
-  });
-
-  const children = [heading, toolbar, tableHolder];
+  const view = el("section", null, { class: "brokers-view" });
+  view.appendChild(hero);
+  view.appendChild(stats);
+  view.appendChild(tableCard);
 
   // Soft-deleted brokers (admin only): kept apart from the live list, greyed out,
   // each with a Restore button - the delete is reversible.
   if (isAdmin && deletedBrokers.length) {
-    const deletedHolder = el("div");
+    const deletedHolder = el("section", null, {
+      class: "brokers-deleted brokers-table-card",
+    });
     deletedHolder.appendChild(el("h3", t("deletedBrokers")));
     deletedHolder.appendChild(
       renderTable(
@@ -6158,10 +6331,10 @@ async function brokersView() {
         { revealActions: true }
       )
     );
-    children.push(deletedHolder);
+    view.appendChild(deletedHolder);
   }
 
-  Content.replaceChildren(...children);
+  Content.replaceChildren(view);
 }
 
 // Movement types the server writes FROM a policy (the sale, a price
@@ -7342,26 +7515,6 @@ async function brokerPricingEditor(broker) {
   } catch (err) {
     toast(err.message, "error");
   }
-}
-
-async function downloadBrokersCsv() {
-  const res = await fetch(`${API_BASE}/brokers/export?format=csv`, {
-    headers: { Authorization: `Bearer ${getToken()}` },
-  });
-  if (!res.ok) {
-    toast(t("exportFailed"), "error");
-    return;
-  }
-  const text = await res.text();
-  const blob = new Blob([text], { type: "text/csv" });
-  const url = URL.createObjectURL(blob);
-  const a = el("a", "download");
-  a.href = url;
-  a.download = "brokers.csv";
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
 }
 
 // ---------------------------------------------------------------------------

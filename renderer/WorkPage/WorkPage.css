@@ -722,7 +722,304 @@ tr.broker-name-filtered-out {
   display: none;
 }
 .broker-name-filter-status {
-  margin-top: 8px;
+  margin: 8px 8px 4px;
+}
+
+/* ---------------------------------------------------------------------------
+   Brokers tab: a header with the tab's actions, a strip of at-a-glance figures
+   and the list itself in one rounded card. The palette is the dashboard's own
+   (:root in app.css); only the shapes and spacing are new, so the tab feels
+   calmer without looking like a different application.
+   --------------------------------------------------------------------------- */
+.brokers-view {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.brokers-hero {
+  display: flex;
+  align-items: flex-end;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.brokers-hero-text {
+  min-width: 0;
+}
+.brokers-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  /* The long colour explanation stays a hover tooltip: the subtitle carries the
+     short version, so the tab does not open with a wall of text. */
+  cursor: help;
+}
+.brokers-subtitle {
+  margin: 4px 0 0;
+  max-width: 640px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.brokers-hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+button.brokers-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 16px;
+  border-radius: 999px;
+  font-weight: 600;
+  box-shadow: 0 2px 12px rgba(79, 140, 255, 0.22);
+  transition: background 150ms ease, box-shadow 150ms ease;
+}
+button.brokers-add:hover {
+  box-shadow: 0 4px 16px rgba(79, 140, 255, 0.3);
+}
+.brokers-add-icon {
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 1;
+  margin-top: -1px;
+}
+
+/* At-a-glance figures: a compact grid, using the same card language as the
+   stat cards elsewhere; a figure that needs attention turns red-tinted. */
+.brokers-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px;
+}
+.brokers-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 10px 14px;
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.brokers-kpi-label {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.brokers-kpi-value {
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+.brokers-kpi.is-warn {
+  border-color: rgba(229, 83, 75, 0.45);
+  background: linear-gradient(180deg, rgba(229, 83, 75, 0.1), var(--panel) 70%);
+}
+.brokers-kpi.is-warn .brokers-kpi-value {
+  color: #ffb6c1;
+}
+
+/* The list card. The table keeps its own row/cell colours (app.css); this only
+   rounds the corners, calms the header and gives the rows room to breathe. */
+.brokers-table-card {
+  padding: 4px;
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.brokers-table-card table {
+  border-radius: 9px;
+  background: transparent;
+}
+.brokers-table-card th {
+  padding: 9px 12px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.brokers-table-card td {
+  padding: 10px 12px;
+  vertical-align: middle;
+}
+/* The name filter is typed input, not a label: it keeps its own case. */
+.brokers-table-card .broker-name-filter-input {
+  font-size: 12px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+/* A broker name is an entry point, not underlined text: it turns accent on
+   hover, which reads as a link without underline noise in every row. */
+.broker-name-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+button.broker-name-link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+button.broker-name-link:hover {
+  background: none;
+  color: var(--accent);
+}
+
+/* Small state tags next to the name. */
+.broker-tag {
+  padding: 1px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.6;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.broker-tag.is-cutoff {
+  border-color: rgba(210, 153, 34, 0.45);
+  background: rgba(210, 153, 34, 0.14);
+  color: #ffd9a8;
+}
+.broker-tag.is-noemail {
+  border-color: rgba(229, 83, 75, 0.45);
+  background: rgba(229, 83, 75, 0.14);
+  color: #ffb4af;
+}
+
+/* Broker ID: a monospace chip, like the broker code on an email card. */
+.broker-code {
+  display: inline-block;
+  padding: 1px 8px;
+  border: 1px solid rgba(79, 140, 255, 0.4);
+  border-radius: 6px;
+  background: rgba(79, 140, 255, 0.12);
+  color: var(--accent);
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono",
+    monospace;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.03em;
+}
+.broker-code.is-empty {
+  border-color: var(--panel-border);
+  background: transparent;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+/* Money column: aligned figures; the negative colour stays app.css's pink. */
+td.broker-balance {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Last payment: the amount over its date, so the two never read as one long
+   string. */
+.broker-last-payment {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 1px;
+  line-height: 1.35;
+}
+.broker-last-payment-amount {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.broker-last-payment-date {
+  color: var(--muted);
+  font-size: 11px;
+}
+.broker-last-payment.is-empty {
+  color: var(--muted);
+}
+
+/* Unused blancs: a quiet counter that turns into a warning pill below 30. */
+.broker-inactive {
+  display: inline-block;
+  min-width: 36px;
+  padding: 2px 9px;
+  border: 1px solid var(--panel-border);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.04);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.broker-inactive.is-low {
+  border-color: rgba(229, 83, 75, 0.5);
+  background: rgba(229, 83, 75, 0.14);
+  color: #ffb4af;
+}
+
+/* Row actions inside this tab are outlines: the list is read far more often
+   than it is acted on, so the buttons stay quiet until the row is hovered. The
+   Increase button keeps its accent fill. */
+.brokers-view .row.actions button.small.secondary {
+  border: 1px solid var(--panel-border);
+  background: transparent;
+  color: var(--muted);
+}
+.brokers-view .row.actions button.small.secondary:hover {
+  border-color: var(--accent);
+  background: rgba(79, 140, 255, 0.14);
+  color: var(--text);
+}
+
+/* Empty list: admins get the first-broker button right here. */
+.brokers-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 44px 20px;
+  text-align: center;
+}
+.brokers-empty p {
+  margin: 0;
+  max-width: 420px;
+}
+.brokers-empty-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+.brokers-empty button.brokers-add {
+  margin-top: 12px;
+}
+
+/* Soft-deleted brokers: the same card look as the live list, with its heading
+   inside it. */
+.brokers-deleted {
+  padding: 14px;
+}
+.brokers-deleted h3 {
+  margin: 0 0 10px;
+}
+.brokers-deleted table {
+  background: transparent;
 }
 
 .actions {
@@ -738,14 +1035,6 @@ tr.broker-name-filtered-out {
   padding: 8px 18px;
   font-size: 13px;
   min-width: 96px;
-}
-
-/* A heading whose tooltip explains the colours used below it (Brokers): the
-   dotted underline says the text can be hovered. */
-h2.heading-hint[title] {
-  display: inline-block;
-  cursor: help;
-  border-bottom: 1px dotted var(--muted);
 }
 
 /* Modal */

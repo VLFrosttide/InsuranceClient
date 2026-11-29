@@ -479,9 +479,14 @@ tr.row-deleted.row-broker-retired td {
   white-space: nowrap;
 }
 
+/* A broker without an email address: a red tint plus a thin stripe on its first
+   cell, instead of a solid dark-red block. The tag next to the name says why,
+   so the row stays readable while still standing out. */
 tr.row-broker-alert td {
-  background: #6b0f14;
-  color: #ffd9d6;
+  background: rgba(229, 83, 75, 0.1);
+}
+tr.row-broker-alert td:first-child {
+  box-shadow: inset 3px 0 0 rgba(229, 83, 75, 0.65);
 }
 
 /* Diagnostics tab: a failed request (403 etc.) stands out from recoveries and
@@ -499,14 +504,9 @@ pre.diag-json {
   font-size: 12px;
 }
 
-tr td.cell-broker-alert {
-  background: #6b0f14;
-  color: #ffd9d6;
-}
-
 /* Broker balance is negative: only the balance cell turns light pink, so the
    rest of the row keeps its normal text colour and the negative number stands
-   out on its own. It comes after the row/cell alert rules so a broker that
+   out on its own. It comes after the row-broker-alert rule so a broker that
    also has no email still shows the pink balance. */
 tr td.cell-broker-negative {
   color: #ffb6c1;
