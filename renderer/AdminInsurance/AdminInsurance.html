@@ -35,8 +35,9 @@
           <!-- The three numbers below (car / policy / blanc) are required for
                border insurance only: syncKindPricing clears the attribute for
                medical insurance and civil liability, whose form may be left
-               blank (the server makes up a MED-… / CIV-… reference). -->
-          <div class="field">
+               blank (the server makes up a MED-… / CIV-… reference). A hollow
+               insurance asks for the blanc alone (see syncHollowMode). -->
+          <div class="field" id="CarNumberField">
             <label for="CarNumberInput" data-i18n="add.carNumber"
               >Номер автомобил</label
             >
@@ -47,7 +48,7 @@
               required
             />
           </div>
-          <div class="field">
+          <div class="field" id="PolicyNumberField">
             <label for="PolicyNumberInput" data-i18n="add.policyNumber"
               >Полица номер</label
             >
@@ -58,7 +59,7 @@
               required
             />
           </div>
-          <div class="field">
+          <div class="field" id="BlancNumberField">
             <label for="BlancNumberInput" data-i18n="add.blancNumber"
               >Бланка номер</label
             >
@@ -70,7 +71,7 @@
             />
           </div>
 
-          <div class="field">
+          <div class="field" id="DurationField">
             <label for="DurationInput" data-i18n="add.duration">Срок</label>
             <select id="DurationInput" class="FormInput">
               <option value="15 дена">15 дена</option>
@@ -78,7 +79,7 @@
               <option value="3 месеца">3 месеца</option>
             </select>
           </div>
-          <div class="field">
+          <div class="field" id="AutoTypeField">
             <label for="AutoTypeInput" data-i18n="add.vehicleType"
               >Вид превозно средство</label
             >
@@ -89,7 +90,7 @@
               <option value="Trailer">Ремарке</option>
             </select>
           </div>
-          <div class="field">
+          <div class="field" id="StartDateField">
             <label for="StartDateInput" data-i18n="add.startDate"
               >Начална дата</label
             >
@@ -131,12 +132,23 @@
               празни.
             </div>
           </div>
-          <div class="field">
+          <div class="field" id="CurrencyField">
             <label for="CurrencyInput" data-i18n="add.currency">Валута</label>
             <select id="CurrencyInput" class="FormInput">
               <option value="EUR">EUR</option>
               <option value="TRY">TRY</option>
             </select>
+          </div>
+
+          <!-- Shown only for a hollow insurance (see syncHollowMode): the policy
+               is nothing but the blanc, so the form asks for that and the broker
+               and nothing else. -->
+          <div class="field full hidden" id="HollowNote">
+            <div class="field-note muted" data-i18n="add.hollowHint">
+              Празната застраховка записва само използваната бланка (и брокера, ако
+              бланката е негова) - без цена, срок и номера. Ако е избран брокер,
+              бланката се отчита като използвана от него.
+            </div>
           </div>
 
           <div class="field full">

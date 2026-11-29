@@ -68,11 +68,13 @@ const KIND_LABELS = {
     "kind.border": "Border insurance",
     "kind.medical": "Medical insurance",
     "kind.civil": "Civil liability",
+    "kind.hollow": "Hollow insurance",
   },
   bg: {
     "kind.border": "Гранична застраховка",
     "kind.medical": "Медицинска застраховка",
     "kind.civil": "Гражданска отговорност",
+    "kind.hollow": "Празна застраховка",
   },
 };
 
@@ -187,11 +189,12 @@ const COMMON = fs.readFileSync(COMMON_JS, "utf8");
     ok(/"add\.kind": "Вид застраховка"/.test(COMMON), "Bulgarian label");
   });
 
-  await check("border, medical and civil are translated in both languages", () => {
+  await check("border, medical, civil and hollow are translated in both languages", () => {
     for (const [key, en, bg] of [
       ["kind.border", "Border insurance", "Гранична застраховка"],
       ["kind.medical", "Medical insurance", "Медицинска застраховка"],
       ["kind.civil", "Civil liability", "Гражданска отговорност"],
+      ["kind.hollow", "Hollow insurance", "Празна застраховка"],
     ]) {
       ok(
         new RegExp(`"${key.replace(".", "\\.")}": "${en}"`).test(COMMON),
@@ -207,7 +210,11 @@ const COMMON = fs.readFileSync(COMMON_JS, "utf8");
   await check("the fallback list paints at once and selects border", () => {
     const { CTX, select } = setup({});
     CTX.__render();
-    eq(select.values(), ["border", "medical", "civil"], "offered kinds");
+    eq(
+      select.values(),
+      ["border", "medical", "civil", "hollow"],
+      "offered kinds"
+    );
     eq(select.value, "border", "default choice");
     eq(
       select.labels(),
@@ -215,6 +222,7 @@ const COMMON = fs.readFileSync(COMMON_JS, "utf8");
         "Гранична застраховка",
         "Медицинска застраховка",
         "Гражданска отговорност",
+        "Празна застраховка",
       ],
       "labels follow the language on screen"
     );
@@ -288,15 +296,25 @@ const COMMON = fs.readFileSync(COMMON_JS, "utf8");
   await check("an unreachable server keeps the fallback list", async () => {
     const { CTX, select } = setup({ answer: new Error("offline") });
     await CTX.__load();
-    eq(select.values(), ["border", "medical", "civil"], "fallback kinds");
+    eq(
+      select.values(),
+      ["border", "medical", "civil", "hollow"],
+      "fallback kinds"
+    );
     eq(select.value, "border", "default choice");
   });
   await check("the form saves the chosen kind (never the label)", () => {
+    const js = flat(JS);
     ok(
-      flat(JS).includes(
-        "Kind: String( FormObject.KindInput || defaultInsuranceKind || DEFAULT_INSURANCE_KIND ).trim(),"
+      js.includes(
+        "const selectedKindValue = String( FormObject.KindInput || defaultInsuranceKind || DEFAULT_INSURANCE_KIND ).trim();"
       ),
       "the payload carries the selected value"
+    );
+    // Both payloads - the ordinary one and the hollow one - send that value.
+    ok(
+      (js.match(/Kind: selectedKindValue,/g) || []).length === 2,
+      "both payloads carry the kind"
     );
     ok(
       /option\.value = String\(kind\.value\);/.test(JS),

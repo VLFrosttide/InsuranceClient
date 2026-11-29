@@ -33,11 +33,13 @@ const KIND_LABELS = {
     "kind.border": "Border insurance",
     "kind.medical": "Medical insurance",
     "kind.civil": "Civil liability",
+    "kind.hollow": "Hollow insurance",
   },
   bg: {
     "kind.border": "Гранична застраховка",
     "kind.medical": "Медицинска застраховка",
     "kind.civil": "Гражданска отговорност",
+    "kind.hollow": "Празна застраховка",
   },
 };
 
@@ -95,6 +97,7 @@ function setup({ answer, lang = "bg" } = {}) {
       "\nglobalThis.__tariffs = (v) => kindUsesTariffs(v);" +
       "\nglobalThis.__options = (v) => editKindOptions(v);" +
       "\nglobalThis.__load = () => loadInsuranceKinds();" +
+      "\nglobalThis.__hollow = (i) => isHollowPolicy(i);" +
       "\nglobalThis.__kinds = () => insuranceKinds;",
     CTX,
     { filename: "WorkPage.js#kinds" }
@@ -170,6 +173,16 @@ const flat = (text) => String(text).replace(/\s+/g, " ");
     eq(CTX.__tariffs(undefined), true, "undefined is border");
     eq(CTX.__tariffs("medical"), false, "medical is hand-priced");
     eq(CTX.__tariffs("civil"), false, "civil is hand-priced");
+    eq(CTX.__tariffs("hollow"), false, "a hollow policy has no price");
+  });
+
+  await check("a hollow policy is recognised and labelled", () => {
+    const { CTX } = setup({ lang: "bg" });
+    eq(CTX.__hollow({ Kind: "hollow" }), true, "stored hollow");
+    eq(CTX.__hollow({ Kind: " HOLLOW " }), true, "trimmed and lowercased");
+    eq(CTX.__hollow({ Kind: "border" }), false, "border is not hollow");
+    eq(CTX.__hollow({}), false, "a row without a kind is border");
+    eq(CTX.__label("hollow"), "Празна застраховка", "bg label");
   });
 
   await check("the edit dropdown offers the allowed kinds and keeps the stored one", async () => {
@@ -202,8 +215,8 @@ const flat = (text) => String(text).replace(/\s+/g, " ");
     await offline.CTX.__load();
     eq(
       offline.CTX.__kinds().map((k) => k.value),
-      ["border", "medical", "civil"],
-      "fallback list"
+      ["border", "medical", "civil", "hollow"],
+      "fallback list keeps the labels (hollow is never offered on this form)"
     );
   });
 

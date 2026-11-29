@@ -29,7 +29,7 @@ const ADMIN_JS = path.join(
 );
 
 const START_MARKER = "const NON_TURK_FEE = 5;";
-const END_MARKER = "// Kinds of insurance (border / medical / civil)";
+const END_MARKER = "// Kinds of insurance (border / medical / civil / hollow)";
 
 const src = fs.readFileSync(ADMIN_JS, "utf8");
 const start = src.indexOf(START_MARKER);

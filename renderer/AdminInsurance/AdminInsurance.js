@@ -109,21 +109,34 @@ let tariffPrice = null;
 // apply to a hand-priced policy either.
 const TARIFF_PRICED_KIND = "border";
 
+// A hollow insurance records that a blanc was used without anything else being
+// known about the sale: it carries the blanc (and the broker, when the blanc was
+// that broker's) and nothing else - no price, no duration, no vehicle and no
+// numbers. It is admin-only (see Requests/InsuranceKinds.js on the server, which
+// also serves the dropdown); this constant is what the form recognises by.
+const HOLLOW_KIND = "hollow";
+
 function selectedKind() {
   return String(
     (KindInput && KindInput.value) || defaultInsuranceKind || TARIFF_PRICED_KIND
   ).trim();
 }
 
+// A hollow insurance is neither tariff-priced nor hand-priced: it has no price.
+function isHollowKind() {
+  return selectedKind() === HOLLOW_KIND;
+}
+
 function usesManualPrice() {
-  return selectedKind() !== TARIFF_PRICED_KIND;
+  return !isHollowKind() && selectedKind() !== TARIFF_PRICED_KIND;
 }
 
 // Border insurance carries the border-form details: a blanc number, a car number,
 // a policy number, a start date and the vehicle / duration. Medical insurance and
 // civil liability are priced by hand and have none of them: every field of their
 // form may be left empty, and the server makes up a reference (MED-… / CIV-…) for
-// a blank number so the policy still has its key.
+// a blank number so the policy still has its key. A hollow insurance carries the
+// blanc and nothing else.
 const POLICY_DETAIL_INPUTS = [
   "CarNumberInput",
   "PolicyNumberInput",
@@ -131,18 +144,57 @@ const POLICY_DETAIL_INPUTS = [
 ];
 
 function requiresPolicyDetails() {
-  return !usesManualPrice();
+  return !usesManualPrice() && !isHollowKind();
+}
+
+// A hollow insurance IS its blanc, so that field is the one it demands.
+function requiresBlancNumber() {
+  return isHollowKind() || requiresPolicyDetails();
 }
 
 // Marks the number fields required (and the native browser check with them) only
-// for the kind that carries them.
+// for the kinds that carry them: all three for border insurance, the blanc alone
+// for a hollow insurance, none at all for medical / civil.
 function syncPolicyDetailRequirements() {
-  const required = requiresPolicyDetails();
+  const details = requiresPolicyDetails();
+  const blancRequired = requiresBlancNumber();
   for (const id of POLICY_DETAIL_INPUTS) {
     const input = document.getElementById(id);
-    if (input) input.required = required;
+    if (!input) continue;
+    input.required = id === "BlancNumberInput" ? blancRequired : details;
   }
-  return required;
+  return details;
+}
+
+// The fields a hollow insurance does not carry. They are HIDDEN (not disabled)
+// while that kind is selected, so switching back to another kind shows them
+// again with whatever they held; the blanc, the broker, the creation date and the
+// branch stay, because those are what a hollow policy is made of.
+const HOLLOW_HIDDEN_FIELDS = [
+  "CarNumberField",
+  "PolicyNumberField",
+  "DurationField",
+  "AutoTypeField",
+  "StartDateField",
+  "TariffPriceField",
+  "ManualPriceField",
+  "CurrencyField",
+  "CashField",
+  "NonTurkField",
+  "CardFeeField",
+];
+
+function syncHollowMode() {
+  const hollow = isHollowKind();
+  for (const id of HOLLOW_HIDDEN_FIELDS) {
+    const field = document.getElementById(id);
+    if (field) field.classList.toggle("hidden", hollow);
+  }
+  // The hint that explains what a hollow insurance records is the one thing shown
+  // ONLY for it.
+  const note = document.getElementById("HollowNote");
+  if (note) note.classList.toggle("hidden", !hollow);
+  return hollow;
 }
 
 function round2(n) {
@@ -204,22 +256,33 @@ function renderTotalPrice() {
 }
 
 // Switch the price area between the two ways of pricing a policy: the tariff
-// output for border insurance, the hand-typed amount for medical / civil. The
-// non-Turk and card-fee toggles belong to the border product, so they are hidden
-// (and cleared) for the hand-priced kinds, which are then shown again by
-// syncBrokerMode when border insurance comes back.
+// output for border insurance, the hand-typed amount for medical / civil. A
+// hollow insurance has neither: its price area is hidden and the number fields
+// (except the blanc) go with it. The non-Turk and card-fee toggles belong to the
+// border product, so they are hidden (and cleared) for the hand-priced kinds,
+// which are then shown again by syncBrokerMode when border insurance comes back.
 function syncKindPricing() {
+  const hollow = isHollowKind();
   const manual = usesManualPrice();
-  // The three numbers are required for border insurance only (see
-  // requiresPolicyDetails); the browser's own required check follows along.
+  // The numbers are required for border insurance, and the blanc for a hollow
+  // insurance too (see requiresPolicyDetails / requiresBlancNumber); the
+  // browser's own required check follows along.
   syncPolicyDetailRequirements();
-  if (TariffPriceField) TariffPriceField.classList.toggle("hidden", manual);
-  if (ManualPriceField) ManualPriceField.classList.toggle("hidden", !manual);
+  if (TariffPriceField) {
+    TariffPriceField.classList.toggle("hidden", manual || hollow);
+  }
+  if (ManualPriceField) {
+    ManualPriceField.classList.toggle("hidden", !manual || hollow);
+  }
   if (manual) {
     if (NonTurkInput) NonTurkInput.checked = false;
     if (CardFeeInput) CardFeeInput.checked = false;
   }
   syncBrokerMode();
+  // After syncBrokerMode, so a hollow form keeps everything but the blanc and the
+  // broker hidden even where that function would show the payment boxes again.
+  syncHollowMode();
+  if (hollow) return; // nothing to price
   if (manual) renderTotalPrice();
   else autofillPrice();
 }
@@ -298,7 +361,7 @@ async function loadPricing() {
 }
 
 // ---------------------------------------------------------------------------
-// Kinds of insurance (border / medical / civil)
+// Kinds of insurance (border / medical / civil / hollow)
 // ---------------------------------------------------------------------------
 // The server owns the list of kinds (Requests/InsuranceKinds.js, served by
 // GET /insurance-kinds) and the rules for who may create which one. This form is
@@ -324,6 +387,12 @@ const FALLBACK_INSURANCE_KINDS = [
     value: "civil",
     label: "Civil liability",
     labelBg: "Гражданска отговорност",
+    allowed: true,
+  },
+  {
+    value: "hollow",
+    label: "Hollow insurance",
+    labelBg: "Празна застраховка",
     allowed: true,
   },
 ];
@@ -522,20 +591,23 @@ InsuranceForm.addEventListener("submit", async function (e) {
   }
 
   // Border insurance is written on a blanc for a vehicle, so its three numbers
-  // are required and the policy / blanc numbers have a fixed length. A medical or
-  // civil liability policy is priced by hand and carries none of that: whatever
-  // is typed travels as-is (a blank number gets a reference made up by the
-  // server), so nothing is demanded there.
+  // are required and the policy / blanc numbers have a fixed length. A hollow
+  // insurance is only the blanc, so that one number is demanded and nothing else.
+  // A medical or civil liability policy is priced by hand and carries none of
+  // that: whatever is typed travels as-is (a blank number gets a reference made
+  // up by the server), so nothing is demanded there.
+  const hollow = isHollowKind();
   const needsPolicyDetails = requiresPolicyDetails();
+  const blancRequired = requiresBlancNumber();
   const requiredNumbers = [
-    ["CarNumberInput", "add.carNumberRequired"],
-    ["PolicyNumberInput", "add.policyNumberRequired"],
-    ["BlancNumberInput", "add.blancNumberRequired"],
+    ["CarNumberInput", "add.carNumberRequired", needsPolicyDetails],
+    ["PolicyNumberInput", "add.policyNumberRequired", needsPolicyDetails],
+    ["BlancNumberInput", "add.blancNumberRequired", blancRequired],
   ];
   const trimmed = {};
-  for (const [id, messageKey] of requiredNumbers) {
+  for (const [id, messageKey, required] of requiredNumbers) {
     trimmed[id] = FormObject[id] ? String(FormObject[id]).trim() : "";
-    if (needsPolicyDetails && !trimmed[id]) {
+    if (required && !trimmed[id]) {
       setMessage(t(messageKey), true);
       const inputEl = document.getElementById(id);
       if (inputEl) inputEl.focus();
@@ -579,8 +651,10 @@ InsuranceForm.addEventListener("submit", async function (e) {
     return;
   }
 
-  const totalPrice = currentTotalPrice();
-  if (totalPrice === null) {
+  // A hollow insurance has no price at all: it is neither tariff-priced nor
+  // hand-priced, so the price check (and the payload's Price) is skipped for it.
+  const totalPrice = hollow ? null : currentTotalPrice();
+  if (!hollow && totalPrice === null) {
     const manual = usesManualPrice();
     setMessage(
       manual
@@ -596,33 +670,48 @@ InsuranceForm.addEventListener("submit", async function (e) {
 
   const brokerId = isBrokerMode() ? String(BrokerSelect.value).trim() : "";
 
-  const payload = {
-    PolicyNumber: policyNumber,
-    BlancNumber: blancNumber,
-    CarNumber: carNumber,
-    Duration: FormObject.DurationInput,
-    Branch: localStorage.getItem("branch") || "",
-    Otomobil: FormObject.AutoTypeInput,
-    // Which product the policy is (border / medical / civil). The dropdown is
-    // built from GET /insurance-kinds; an empty select falls back to the default
-    // kind so a policy can never be saved without one.
-    Kind: String(
-      FormObject.KindInput || defaultInsuranceKind || DEFAULT_INSURANCE_KIND
-    ).trim(),
-    StartDate: startDate,
-    Price: totalPrice.toFixed(2),
-    CurrencyType: FormObject.CurrencyInput,
-    PaymentType: brokerId
-      ? "Broker"
-      : FormObject.CashInput === true
-      ? "Cash"
-      : "Card",
-    NonTurk: !brokerId && FormObject.NonTurkInput === true,
-    CardFee: false,
-    BrokerId: brokerId || null,
-    CreationDate: creationDatePayload(),
-    TzOffset: -new Date().getTimezoneOffset(),
-  };
+  // Which product the policy is (border / medical / civil / hollow). The dropdown
+  // is built from GET /insurance-kinds; an empty select falls back to the default
+  // kind so a policy can never be saved without one.
+  const selectedKindValue = String(
+    FormObject.KindInput || defaultInsuranceKind || DEFAULT_INSURANCE_KIND
+  ).trim();
+
+  const payload = hollow
+    ? {
+        // A hollow insurance is the blanc, the broker it belongs to (when the
+        // blanc was that broker's) and the date it was recorded - nothing else.
+        // The server empties the rest of the row anyway; sending only this keeps
+        // a leftover value from the form out of the request altogether.
+        BlancNumber: blancNumber,
+        Kind: selectedKindValue,
+        Branch: localStorage.getItem("branch") || "",
+        BrokerId: brokerId || null,
+        CreationDate: creationDatePayload(),
+        TzOffset: -new Date().getTimezoneOffset(),
+      }
+    : {
+        PolicyNumber: policyNumber,
+        BlancNumber: blancNumber,
+        CarNumber: carNumber,
+        Duration: FormObject.DurationInput,
+        Branch: localStorage.getItem("branch") || "",
+        Otomobil: FormObject.AutoTypeInput,
+        Kind: selectedKindValue,
+        StartDate: startDate,
+        Price: totalPrice.toFixed(2),
+        CurrencyType: FormObject.CurrencyInput,
+        PaymentType: brokerId
+          ? "Broker"
+          : FormObject.CashInput === true
+          ? "Cash"
+          : "Card",
+        NonTurk: !brokerId && FormObject.NonTurkInput === true,
+        CardFee: false,
+        BrokerId: brokerId || null,
+        CreationDate: creationDatePayload(),
+        TzOffset: -new Date().getTimezoneOffset(),
+      };
 
   // A broker-linked insurance whose blanc number is outside the broker's blanc
   // batches is rejected once; the admin is asked whether to create it anyway.

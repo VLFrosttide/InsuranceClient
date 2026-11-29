@@ -893,6 +893,7 @@ const I18N = {
     "kind.border": "Border insurance",
     "kind.medical": "Medical insurance",
     "kind.civil": "Civil liability",
+    "kind.hollow": "Hollow insurance",
     "add.startDate": "Starting date",
     "add.startDateRequired": "Starting date is required",
     "add.price": "Price",
@@ -900,6 +901,8 @@ const I18N = {
     "add.manualPriceHint":
       "Medical insurance and civil liability are not priced from the tariff grid - type the price in. The numbers and the starting date may be left empty for them.",
     "add.manualPriceRequired": "Type the price of this insurance",
+    "add.hollowHint":
+      "A hollow insurance records only the used blanc (and the broker, when the blanc is theirs) - no price, no duration and no numbers. With a broker selected the blanc counts as used by that broker.",
     "add.priceUnavailable":
       "There is no tariff for this vehicle type and duration - the policy cannot be saved.",
     "add.priceLoading": "The price is still loading - try again in a moment.",
@@ -1099,6 +1102,8 @@ const I18N = {
     "err.adminOnlyKindCreate": "Only admins can create this kind of insurance",
     "err.adminOnlyKindEdit": "Only admins can edit this kind of insurance",
     "err.adminOnlyKindAnnul": "Only admins can annul this kind of insurance",
+    "err.hollowAnnul":
+      "A hollow insurance cannot be annulled - delete it instead (that gives the blanc back)",
     "err.senderNotBroker": "The email sender is not linked to a broker",
     "err.brokerNegativeBalance":
       "Broker request rejected: the broker balance would go negative",
@@ -2038,6 +2043,7 @@ const I18N = {
     "kind.border": "Гранична застраховка",
     "kind.medical": "Медицинска застраховка",
     "kind.civil": "Гражданска отговорност",
+    "kind.hollow": "Празна застраховка",
     "add.startDate": "Начална дата",
     "add.startDateRequired": "Началната дата е задължителна",
     "add.price": "Цена",
@@ -2045,6 +2051,8 @@ const I18N = {
     "add.manualPriceHint":
       "Медицинските и гражданските застраховки не се таксуват по тарифа - въведете цената ръчно. Номерата и началната дата могат да останат празни.",
     "add.manualPriceRequired": "Въведете цената на тази застраховка",
+    "add.hollowHint":
+      "Празната застраховка записва само използваната бланка (и брокера, ако бланката е негова) - без цена, срок и номера. Ако е избран брокер, бланката се отчита като използвана от него.",
     "add.priceUnavailable":
       "Няма тарифа за този вид превозно средство и срок - застраховката не може да бъде записана.",
     "add.priceLoading": "Цената още се зарежда - опитайте отново след малко.",
@@ -2251,6 +2259,8 @@ const I18N = {
       "Само администратори могат да редактират този вид застраховка",
     "err.adminOnlyKindAnnul":
       "Само администратори могат да анулират този вид застраховка",
+    "err.hollowAnnul":
+      "Празна застраховка не може да се анулира - изтрийте я (така бланката се връща)",
     "err.senderNotBroker": "Подателят на имейла не е свързан с брокер",
     "err.brokerNegativeBalance":
       "Заявката на брокера е отхвърлена: балансът на брокера ще стане отрицателен",
@@ -2424,6 +2434,12 @@ const SERVER_ERROR_TRANSLATIONS = {
   "Only admins can edit civil liability": "err.adminOnlyKindEdit",
   "Only admins can annul medical insurance": "err.adminOnlyKindAnnul",
   "Only admins can annul civil liability": "err.adminOnlyKindAnnul",
+  "Only admins can create hollow insurance": "err.adminOnlyKindCreate",
+  "Only admins can edit hollow insurance": "err.adminOnlyKindEdit",
+  "Only admins can annul hollow insurance": "err.adminOnlyKindAnnul",
+  // A hollow insurance carries no money at all, so it is deleted (which gives the
+  // blanc back) rather than annulled.
+  "A hollow insurance cannot be annulled; delete it instead": "err.hollowAnnul",
   "Cannot change the broker of an annulled insurance":
     "err.brokerChangeAnnulled",
   "Author is required": "err.authorRequired",

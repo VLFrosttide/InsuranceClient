@@ -546,8 +546,10 @@ check("the table shows the policy's duration next to the numbers", () => {
     "Duration column with the shared label"
   );
   ok(
-    src.includes("format: (v) => insuranceDurationLabel(v),"),
-    "same 15D / 1M / 3M shorthand as the Excel export"
+    src.includes(
+      'format: (v, item) =>\n              isHollowPolicy(item) ? "" : insuranceDurationLabel(v),'
+    ),
+    "same 15D / 1M / 3M shorthand as the Excel export (blank for a hollow policy)"
   );
   ok(
     src.includes('...sortHeader("Duration"),'),

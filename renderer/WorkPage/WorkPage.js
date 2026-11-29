@@ -2397,13 +2397,14 @@ function editFlag(value) {
 }
 
 // ---------------------------------------------------------------------------
-// Kinds of insurance (border / medical / civil)
+// Kinds of insurance (border / medical / civil / hollow)
 // ---------------------------------------------------------------------------
 // The list and the rules live on the server (Requests/InsuranceKinds.js, served
 // by GET /insurance-kinds). The fallback keeps the labels and the edit dropdown
 // usable until that answer arrives; a kind the client does not know is shown
 // with the server's own label.
 const BORDER_KIND = "border";
+const HOLLOW_KIND = "hollow";
 const FALLBACK_INSURANCE_KINDS = [
   {
     value: "border",
@@ -2422,6 +2423,12 @@ const FALLBACK_INSURANCE_KINDS = [
     label: "Civil liability",
     labelBg: "Гражданска отговорност",
     allowed: true,
+  },
+  {
+    value: "hollow",
+    label: "Hollow insurance",
+    labelBg: "Празна застраховка",
+    allowed: false,
   },
 ];
 
@@ -2471,9 +2478,18 @@ function policyKindLabel(value) {
 
 // Border insurance is priced from the tariff grid. Medical insurance and civil
 // liability have no tariff rows: their price is typed by hand (the add form and
-// the edit form both stop recalculating it).
+// the edit form both stop recalculating it). A hollow insurance has no price at
+// all (see isHollowPolicy).
 function kindUsesTariffs(value) {
   return normalizeKind(value) === BORDER_KIND;
+}
+
+// A hollow insurance records a used blanc and nothing else: no price, no
+// duration, no vehicle and no numbers. Its tables and its Excel export show those
+// cells blank instead of 0.00 / 0, and it cannot be annulled (there is no money to
+// refund) - see the row actions of the insurance lookup.
+function isHollowPolicy(insurance) {
+  return normalizeKind(insurance && insurance.Kind) === HOLLOW_KIND;
 }
 
 // Options of the edit form's kind dropdown: every kind the caller may use, plus
@@ -3015,13 +3031,17 @@ function openInsuranceEditor(insurance, onDone) {
       value: insurance.CurrencyType || "EUR",
     },
     // Duration and vehicle type are dropdowns: changing either one
-    // recalculates the price from the tariffs (see wireEditPriceRecalc).
+    // recalculates the price from the tariffs (see wireEditPriceRecalc). A hollow
+    // policy has no term, so its duration dropdown starts empty instead of
+    // offering a "0 days" row.
     {
       key: "Duration",
       label: t("add.duration"),
       type: "select",
-      options: editDurationOptions(insurance.Duration),
-      value: insurance.Duration,
+      options: editDurationOptions(
+        isHollowPolicy(insurance) ? "" : insurance.Duration
+      ),
+      value: isHollowPolicy(insurance) ? "" : insurance.Duration,
     },
     {
       key: "Branch",
@@ -8299,10 +8319,12 @@ async function adminInsurancesByDate(defaultAuthor = "", titleKey = "nav.insuran
           },
           // The policy's term, in the same shift-log shorthand the Excel export
           // uses (15D / 1M / 3M), so a row and its exported sheet always agree.
+          // A hollow insurance has no term at all, so its cell stays blank.
           {
             key: "Duration",
             label: t("add.duration"),
-            format: (v) => insuranceDurationLabel(v),
+            format: (v, item) =>
+              isHollowPolicy(item) ? "" : insuranceDurationLabel(v),
             ...sortHeader("Duration"),
           },
           {
@@ -8313,9 +8335,13 @@ async function adminInsurancesByDate(defaultAuthor = "", titleKey = "nav.insuran
             // card payment the +2 bank fee is shown on top so the worker knows
             // the total to charge (it is never stored). An annulled policy
             // shows the annulment tax (see insuranceExportPrice), never the
-            // original sale price.
+            // original sale price. A hollow insurance has no price: blank.
             format: (_v, item) =>
-              canSeePrice(item) ? money(insuranceExportPrice(item)) : "",
+              isHollowPolicy(item)
+                ? ""
+                : canSeePrice(item)
+                ? money(insuranceExportPrice(item))
+                : "",
             ...sortHeader("Price"),
           },
           { key: "CurrencyType", label: t("currency") },
@@ -8371,7 +8397,7 @@ async function adminInsurancesByDate(defaultAuthor = "", titleKey = "nav.insuran
                   // first (see openInsuranceEditorFor).
                   onClick: () => openInsuranceEditorFor(i, () => runSearch()),
                 },
-                ...(!i.Annulled
+                ...(!i.Annulled && !isHollowPolicy(i)
                   ? [
                       {
                         label: t("annul"),
@@ -8701,8 +8727,10 @@ function insuranceExportSheet(rows, canSeePrice) {
       text(r.PolicyNumber),
       text(r.CarNumber),
       policyKindLabel(policyKindOf(r)),
-      insuranceDurationLabel(r.Duration),
-      showPrice && Number.isFinite(price)
+      // A hollow insurance has no term and no price: those cells stay blank, as
+      // they are in the table.
+      isHollowPolicy(r) ? "" : insuranceDurationLabel(r.Duration),
+      showPrice && !isHollowPolicy(r) && Number.isFinite(price)
         ? { value: price, style: "money" }
         : "",
       text(r.CurrencyType),
