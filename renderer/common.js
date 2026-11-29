@@ -220,6 +220,72 @@ const I18N = {
     "employeeStats.footnote":
       "A shift ends at the last insurance before a pause longer than the one set above, and the next insurance starts a new one. A streak is day or night by where most of its policies fall; a night that starts before the day shift is dated the previous day.",
 
+    // Admin > Employees: the monthly payroll. The base salary, the mistakes and
+    // the history live on the server (Requests/Payroll.js in the server repo), so
+    // every admin PC shows the same money. A salary month runs 11th -> 10th.
+    "nav.employees": "Employees",
+    "salary.hint":
+      "What the branch pays its workers and the people employed outside it - drivers, cleaners and so on. The salaries and the mistakes are kept on the server.",
+    "salary.cycleHint":
+      "A salary month runs from the 11th to the 10th of the next month, and the mistakes start from zero on the 11th. Click a card to record a mistake, the amount to change the base salary, and the mistakes row for the history.",
+    "salary.cardHint": "Click to record a mistake",
+    "salary.editBaseHint": "Click to change the base salary",
+    "salary.lastMistake": "Last",
+    "salary.kindWorker": "Insurance employee",
+    "salary.kindEmployee": "Outside employee",
+    "salary.addEmployee": "Add employee",
+    "salary.employeeName": "Name",
+    "salary.employeeNameHint": "Driver, cleaner, ...",
+    "salary.employeeAdded": "{n} added to the payroll",
+    "salary.employeeRemoved": "{n} removed from the payroll",
+    "salary.removeEmployeeConfirm":
+      "Remove {n} from the payroll? The salary history is kept.",
+    "salary.removeEmployee": "Remove employee",
+    "salary.previousPeriod": "Previous month",
+    "salary.nextPeriod": "Next month",
+    "salary.currentPeriod": "Current month",
+    "salary.currentShort": "current",
+    "salary.employeesCount": "People",
+    "salary.employeesCountHint": "Workers and outside employees on the payroll.",
+    "salary.basePayroll": "Base payroll",
+    "salary.basePayrollHint": "The base salaries of the month, before the mistakes.",
+    "salary.mistakeTotal": "Mistakes",
+    "salary.mistakeTotalHint": "What the mistakes of the month take away.",
+    "salary.toPay": "To pay",
+    "salary.toPayHint": "Base salaries minus the mistakes of the month.",
+    "salary.baseSalary": "Base salary",
+    "salary.mistakes": "Mistakes",
+    "salary.deductions": "Taken away",
+    "salary.net": "To pay",
+    "salary.noMistakes": "No mistakes",
+    "salary.mistakeOne": "1 mistake",
+    "salary.mistakeMany": "{n} mistakes",
+    "salary.addMistake": "Add mistake",
+    "salary.mistakeAmount": "Amount",
+    "salary.mistakeReason": "Reason",
+    "salary.mistakeReasonHint": "What happened",
+    "salary.mistakeDate": "Date",
+    "salary.noReason": "No reason given",
+    "salary.removeMistake": "Remove this mistake",
+    "salary.removeConfirm": "Remove the mistake of {v} from {u}?",
+    "salary.mistakeSaved": "Mistake of {v} recorded for {u}",
+    "salary.mistakeRemoved": "Mistake removed",
+    "salary.baseSaved": "The base salary of {u} is now {v}",
+    "salary.history": "History",
+    "salary.historyHint":
+      "What every salary month of this person came to. Open a month to see its mistakes; the × takes one back.",
+    "salary.periodColumn": "Salary month",
+    "salary.barTitle": "{net} of {base} left",
+    "salary.noEmployees": "Nobody is on the payroll yet.",
+    "salary.errAmount": "Enter an amount greater than zero.",
+    "salary.errBase": "The base salary must be zero or a positive amount.",
+    "salary.errName": "Enter a name.",
+
+    // Account tags (Users panel). Only pre-made tags exist; the server owns the
+    // list and refuses anything else.
+    tags: "Tags",
+    "tag.test": "Test",
+
     // Admin > Diagnostics: the failed requests recorded on every client PC.
     "diag.title": "Client diagnostics",
     "diag.hint":
@@ -482,6 +548,8 @@ const I18N = {
 
     author: "Author",
     date: "Date",
+    dateTo: "To",
+    dateRangeOrder: "The end of the period cannot be before its start.",
     previousDay: "Previous day ({date})",
     nextDay: "Next day ({date})",
     load: "Load",
@@ -1282,6 +1350,72 @@ const I18N = {
     "employeeStats.footnote":
       "Смяната свършва с последната застраховка преди пауза, по-дълга от зададената по-горе, а следващата застраховка започва нова. Поредицата е дневна или нощна според това къде попадат повечето ѝ полици; нощна, започнала преди дневната, се отнася към предишния ден.",
 
+    // Админ > Служители: месечната ведомост. Основната заплата, грешките и
+    // историята са на сървъра (Requests/Payroll.js), така че всеки админски
+    // компютър показва едни и същи суми. Заплатеният месец е от 11-о до 10-о.
+    "nav.employees": "Служители",
+    "salary.hint":
+      "Какво плаща клонът на служителите си по застраховки и на наетите извън него - шофьори, чистачки и други. Заплатите и грешките се пазят на сървъра.",
+    "salary.cycleHint":
+      "Заплатеният месец е от 11-о до 10-о число на следващия месец, а грешките започват от нула на 11-о. Натиснете карта, за да запишете грешка, сумата - за да смените основната заплата, а реда с грешките - за историята.",
+    "salary.cardHint": "Натиснете, за да запишете грешка",
+    "salary.editBaseHint": "Натиснете, за да смените основната заплата",
+    "salary.lastMistake": "Последна",
+    "salary.kindWorker": "Служител по застраховки",
+    "salary.kindEmployee": "Външен служител",
+    "salary.addEmployee": "Добави служител",
+    "salary.employeeName": "Име",
+    "salary.employeeNameHint": "Шофьор, чистачка, ...",
+    "salary.employeeAdded": "{n} е добавен към ведомостта",
+    "salary.employeeRemoved": "{n} е премахнат от ведомостта",
+    "salary.removeEmployeeConfirm":
+      "Да се премахне ли {n} от ведомостта? Историята на заплатата се запазва.",
+    "salary.removeEmployee": "Премахни служителя",
+    "salary.previousPeriod": "Предишен месец",
+    "salary.nextPeriod": "Следващ месец",
+    "salary.currentPeriod": "Текущ месец",
+    "salary.currentShort": "текущ",
+    "salary.employeesCount": "Хора",
+    "salary.employeesCountHint": "Служители и външни хора във ведомостта.",
+    "salary.basePayroll": "Основни заплати",
+    "salary.basePayrollHint": "Основните заплати за месеца, преди грешките.",
+    "salary.mistakeTotal": "Грешки",
+    "salary.mistakeTotalHint": "Колко отнемат грешките за месеца.",
+    "salary.toPay": "За плащане",
+    "salary.toPayHint": "Основни заплати минус грешките за месеца.",
+    "salary.baseSalary": "Основна заплата",
+    "salary.mistakes": "Грешки",
+    "salary.deductions": "Отнети",
+    "salary.net": "За плащане",
+    "salary.noMistakes": "Няма грешки",
+    "salary.mistakeOne": "1 грешка",
+    "salary.mistakeMany": "{n} грешки",
+    "salary.addMistake": "Добави грешка",
+    "salary.mistakeAmount": "Сума",
+    "salary.mistakeReason": "Причина",
+    "salary.mistakeReasonHint": "Какво се е случило",
+    "salary.mistakeDate": "Дата",
+    "salary.noReason": "Без посочена причина",
+    "salary.removeMistake": "Премахни грешката",
+    "salary.removeConfirm": "Да се премахне ли грешката от {v} на {u}?",
+    "salary.mistakeSaved": "Грешка от {v} е записана за {u}",
+    "salary.mistakeRemoved": "Грешката е премахната",
+    "salary.baseSaved": "Основната заплата на {u} вече е {v}",
+    "salary.history": "История",
+    "salary.historyHint":
+      "Какво е излязло всеки заплатен месец на този човек. Отворете месец, за да видите грешките му; × връща една от тях.",
+    "salary.periodColumn": "Заплатен месец",
+    "salary.barTitle": "Остават {net} от {base}",
+    "salary.noEmployees": "Във ведомостта още няма никого.",
+    "salary.errAmount": "Въведете сума, по-голяма от нула.",
+    "salary.errBase": "Основната заплата трябва да е нула или положителна сума.",
+    "salary.errName": "Въведете име.",
+
+    // Тагове на акаунтите (панел Потребители). Съществуват само готови тагове;
+    // списъкът е на сървъра и нищо друго не се приема.
+    tags: "Тагове",
+    "tag.test": "Тестов",
+
     // Админ > Диагностика: неуспешните заявки, записани на всеки клиент.
     "diag.title": "Клиентска диагностика",
     "diag.hint":
@@ -1543,6 +1677,8 @@ const I18N = {
 
     author: "Автор",
     date: "Дата",
+    dateTo: "До",
+    dateRangeOrder: "Краят на периода не може да е преди началото му.",
     previousDay: "Предишен ден ({date})",
     nextDay: "Следващ ден ({date})",
     load: "Зареди",

@@ -52,6 +52,7 @@ const STUBS = {
       },
     }
   ),
+  "./AccountTags.js": require(serverFile("Requests", "AccountTags.js")),
   "./Auth.js": {
     requireAuth: () => (req, res, next) => next(),
     requireRole: () => (req, res, next) => next(),

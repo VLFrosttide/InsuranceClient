@@ -86,6 +86,27 @@ textarea:focus {
   outline: none;
   border-color: var(--accent);
 }
+/* The dashboard is an application, not a document: nothing on it is selectable
+   unless the user would actually copy it - a field, a table cell, or a window
+   with text in it (a modal, an email card). This keeps a double-click on a
+   label, a card or a heading from smearing a selection over the screen. The
+   login and form pages keep their normal selection, so nothing is lost there. */
+#App {
+  -webkit-user-select: none;
+  user-select: none;
+}
+input,
+select,
+textarea,
+td,
+pre,
+code,
+#Modal,
+.email-card,
+.confirm-dialog {
+  -webkit-user-select: text;
+  user-select: text;
+}
 /* Checkboxes are pill toggles, matching the reconcile compare toggles: a round
    tick inside an outlined pill that turns accent when on. The native control is
    kept (checked / disabled / change all still work); only its painting is

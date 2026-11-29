@@ -185,8 +185,11 @@ const fakeRouter = {
 };
 
 const LIVE_COLUMNS = "Username, Role, Balance, Status";
-const LIST_COLUMNS = "Username, Role, Balance, Status, BrokerId, Email, CreatedAt";
-const DELETED_COLUMNS = `${LIST_COLUMNS}, DeletedAt, DeletedBy`;
+// The list now carries the account tags as well (the Users panel shows them).
+const LIST_COLUMNS =
+  "Username, Role, Balance, Status, BrokerId, Email, CreatedAt, Tags";
+const DELETED_COLUMNS =
+  "Username, Role, Balance, Status, BrokerId, Email, CreatedAt, DeletedAt, DeletedBy, Tags";
 
 const byName = (username) =>
   users.find((u) => u.Username === String(username)) || null;
@@ -281,6 +284,7 @@ const STUBS = {
       },
     }
   ),
+  "./AccountTags.js": require(serverFile("Requests", "AccountTags.js")),
   "./Auth.js": {
     requireAuth: () => (req, res, next) => next(),
     requireRole: () => (req, res, next) => next(),

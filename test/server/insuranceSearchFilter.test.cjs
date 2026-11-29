@@ -59,6 +59,7 @@ const STUBS = {
       },
     }
   ),
+  "./AccountTags.js": require(serverFile("Requests", "AccountTags.js")),
   "./Auth.js": {
     requireAuth: () => (req, res, next) => next(),
     requireRole: () => (req, res, next) => next(),
@@ -337,6 +338,83 @@ async function search(query, user = { role: 2, username: "worker1" }) {
     ok(flat(r.sql).includes("DATE(CreationDate) = DATE(?)"), "date condition");
     ok(flat(r.sql).includes("Annulled = 1"), "annulled condition");
     eq(r.params, ["2026-10-01"], "bound params");
+  });
+
+  // -------------------------------------------------------------------------
+  // A date period: ?dateFrom= / ?dateTo= (the second date on the screen).
+  // -------------------------------------------------------------------------
+
+  await check("a date period filters between its two ends, inclusive", async () => {
+    const r = await search({ dateFrom: "2026-10-01", dateTo: "2026-10-15" });
+    eq(r.status, 200, "status");
+    ok(
+      flat(r.sql).includes("DATE(CreationDate) BETWEEN DATE(?) AND DATE(?)"),
+      "range condition: " + flat(r.sql)
+    );
+    eq(r.params, ["2026-10-01", "2026-10-15"], "both ends bound, in order");
+  });
+
+  await check("a period is a search criterion on its own", async () => {
+    const onlyFrom = await search({ dateFrom: "2026-10-01" });
+    eq(onlyFrom.status, 200, "from only");
+    ok(
+      flat(onlyFrom.sql).includes("DATE(CreationDate) >= DATE(?)"),
+      "from condition: " + flat(onlyFrom.sql)
+    );
+    eq(onlyFrom.params, ["2026-10-01"], "one bound param");
+    const onlyTo = await search({ dateTo: "2026-10-15" });
+    eq(onlyTo.status, 200, "to only");
+    ok(
+      flat(onlyTo.sql).includes("DATE(CreationDate) <= DATE(?)"),
+      "to condition: " + flat(onlyTo.sql)
+    );
+    eq(onlyTo.params, ["2026-10-15"], "one bound param");
+  });
+
+  await check("a single date still means exactly that day", async () => {
+    const r = await search({ date: "2026-10-01", dateTo: "" });
+    eq(r.status, 200, "status");
+    ok(
+      flat(r.sql).includes("DATE(CreationDate) = DATE(?)"),
+      "single day: " + flat(r.sql)
+    );
+    eq(r.params, ["2026-10-01"], "bound param");
+  });
+
+  await check("a swapped period is refused instead of returning nothing", async () => {
+    const r = await search({ dateFrom: "2026-10-15", dateTo: "2026-10-01" });
+    eq(r.status, 400, "status");
+    eq(r.queried, false, "must not hit the database");
+    ok(
+      String(r.body && r.body.error).includes("dateTo"),
+      "error names the end: " + JSON.stringify(r.body)
+    );
+  });
+
+  await check("both ends must be real dates", async () => {
+    const badFrom = await search({ dateFrom: "01.10.2026" });
+    eq(badFrom.status, 400, "from");
+    ok(String(badFrom.body.error).includes("dateFrom"), "from message");
+    const badTo = await search({ dateTo: "15/10/2026" });
+    eq(badTo.status, 400, "to");
+    ok(String(badTo.body.error).includes("dateTo"), "to message");
+  });
+
+  await check("a period combines with the other filters", async () => {
+    const r = await search({
+      author: "worker1",
+      dateFrom: "2026-10-01",
+      dateTo: "2026-10-15",
+      annulled: "1",
+    });
+    eq(r.status, 200, "status");
+    ok(flat(r.sql).includes("Author = ?"), "author condition");
+    ok(flat(r.sql).includes("Annulled = 1"), "annulled condition");
+    eq(
+      r.params,
+      ["worker1", "2026-10-01", "2026-10-15"],
+      "the period params follow the author"
+    );
   });
 
   await check("an empty request is still rejected", async () => {

@@ -3450,6 +3450,27 @@ async function loadEnabledBranches() {
 let userSort = { key: null, dir: "desc" };
 let deletedUserSort = { key: null, dir: "desc" };
 
+// The tags of an account, as small chips. Stored as the comma-separated value
+// the server keeps in users.Tags, and only pre-made tags ever appear here (the
+// server refuses anything else, see InsuranceServer/Requests/AccountTags.js).
+function accountTagChips(stored) {
+  const tags = String(stored === undefined || stored === null ? "" : stored)
+    .split(",")
+    .map((tag) => tag.trim().toLowerCase())
+    .filter(Boolean);
+  const wrap = el("span", null, { class: "tag-chips" });
+  if (!tags.length) {
+    wrap.appendChild(el("span", "—", { class: "muted tag-empty" }));
+    return wrap;
+  }
+  for (const tag of tags) {
+    wrap.appendChild(
+      el("span", t(`tag.${tag}`, tag), { class: `tag-chip tag-chip-${tag}` })
+    );
+  }
+  return wrap;
+}
+
 async function adminUsers() {
   // ?includeDeleted=1 also returns the soft-deleted accounts (data.deleted), so
   // the panel can offer Restore; the live list itself never contains them.
@@ -3475,6 +3496,17 @@ async function adminUsers() {
     { label: t("role.2"), value: 2 },
     { label: t("role.3"), value: 3 },
   ];
+  // The tags an admin may put on an account. The server owns the list (only
+  // pre-made tags exist), so the wording comes from the dictionary and the value
+  // from what it sent.
+  const tagOptions = Array.isArray(data && data.tags) && data.tags.length
+    ? data.tags
+    : ["test"];
+  const tagsOf = (user) =>
+    String((user && (user.Tags ?? user.tags)) || "")
+      .split(",")
+      .map((tag) => tag.trim().toLowerCase())
+      .filter(Boolean);
 
   const toolbar = el("div", null, { class: "row" });
   const addUserBtn = el("button", t("newUser"));
@@ -3514,6 +3546,16 @@ async function adminUsers() {
         sortType: "text",
       },
       { key: "Status", label: t("status"), sortType: "text" },
+      {
+        // Account tags (pre-made only, see Requests/AccountTags.js). A "test"
+        // account stays listed here - this is where the tag is set - but the
+        // payroll leaves it out.
+        key: "Tags",
+        label: t("tags"),
+        sortType: "text",
+        sortValue: (u) => tagsOf(u).join(","),
+        render: (value) => accountTagChips(value),
+      },
     ],
     (u) => [
       {
@@ -3580,6 +3622,18 @@ async function adminUsers() {
             value: u.Balance,
           });
 
+          // One pill per pre-made tag: the only tags that can be applied are the
+          // ones the server knows, so nothing is typed here.
+          const currentTags = tagsOf(u);
+          for (const tag of tagOptions) {
+            spec.push({
+              key: `tag.${tag}`,
+              label: t(`tag.${tag}`, tag),
+              type: "checkbox",
+              value: currentTags.includes(tag),
+            });
+          }
+
           const form = buildForm(
             spec,
             async (payload) => {
@@ -3601,6 +3655,16 @@ async function adminUsers() {
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(userPatch),
               });
+
+              // The tags are their own endpoint: only send them when they moved.
+              const wantedTags = tagOptions.filter((tag) => payload[`tag.${tag}`]);
+              if (wantedTags.join(",") !== currentTags.join(",")) {
+                await api(`/admin/users/${u.Username}/tags`, {
+                  method: "PUT",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ tags: wantedTags }),
+                });
+              }
 
               // Update the linked broker's main broker only when it changed;
               // the endpoint also resets sub-broker tariffs when a parent is
@@ -7941,10 +8005,33 @@ function applyBrokerNameFilterToRows(rows, query) {
 }
 
 
+// The date filters of the insurance search, as [key, value] query parameters.
+// The screen has two date pickers: with both filled they scope a period, with
+// only the first they keep the old single-day search, and with only the second
+// they mean "everything up to that day". Kept here so the rule can be tested
+// without a DOM (see test/client/insuranceDateRange.test.cjs).
+function insuranceDateFilterParams(date, dateTo) {
+  const from = String(date || "").trim();
+  const to = String(dateTo || "").trim();
+  if (from && to) {
+    return [
+      ["dateFrom", from],
+      ["dateTo", to],
+    ];
+  }
+  if (from) return [["date", from]];
+  if (to) return [["dateTo", to]];
+  return [];
+}
+
 async function adminInsurancesByDate(defaultAuthor = "", titleKey = "nav.insurancesByDate") {
-  // Admin/worker filtered list: GET /insurances?author=&date=&policyNumber=&blancNumber=&carNumber=&broker=&kind=&annulled=&payment=
+  // Admin/worker filtered list: GET /insurances?author=&date=&dateTo=&policyNumber=&blancNumber=&carNumber=&broker=&kind=&annulled=&payment=
   // All fields are optional, but at least one must be filled in to search. Any
   // single criteria (or any combination of them) can be used.
+  // The date filters scope a period: a date on its own still means exactly that
+  // day (as it always did), while filling in the second date ("To") searches the
+  // whole inclusive period between the two. A "To" without a date means
+  // everything up to that day.
   // The author field is intentionally empty by default so a search by, e.g.,
   // only a car number is not silently narrowed to the current user's own
   // records. Workers reach this view through the "Insurances" tab, which also
@@ -7974,6 +8061,9 @@ async function adminInsurancesByDate(defaultAuthor = "", titleKey = "nav.insuran
   const authorInput = input("text", initial("author", defaultAuthor));
   const brokerInput = input("text", initial("broker"));
   const dateInput = input("date", initial("date"));
+  // The second end of the period. Left empty, the date above keeps its old
+  // meaning (exactly that day); filled in, the two scope a whole period.
+  const dateToInput = input("date", initial("dateTo"));
   const policyNumberInput = input("text", initial("policyNumber"));
   const blancNumberInput = input("text", initial("blancNumber"));
   const carNumberInput = input("text", initial("carNumber"));
@@ -8016,6 +8106,7 @@ async function adminInsurancesByDate(defaultAuthor = "", titleKey = "nav.insuran
   form.appendChild(field(t("author"), authorInput));
   form.appendChild(field(t("broker"), brokerInput));
   form.appendChild(field(t("date"), dateInput));
+  form.appendChild(field(t("dateTo"), dateToInput));
   form.appendChild(field(t("policyNumber"), policyNumberInput));
   form.appendChild(field(t("blankNo"), blancNumberInput));
   form.appendChild(field(t("carNumber"), carNumberInput));
@@ -8158,6 +8249,7 @@ async function adminInsurancesByDate(defaultAuthor = "", titleKey = "nav.insuran
       author: authorInput.value,
       broker: brokerInput.value,
       date: dateInput.value,
+      dateTo: dateToInput.value,
       policyNumber: policyNumberInput.value,
       blancNumber: blancNumberInput.value,
       carNumber: carNumberInput.value,
@@ -8381,6 +8473,7 @@ async function adminInsurancesByDate(defaultAuthor = "", titleKey = "nav.insuran
     const author = authorInput.value.trim();
     const broker = brokerInput.value.trim();
     const date = dateInput.value;
+    const dateTo = dateToInput.value;
     const policyNumber = policyNumberInput.value.trim();
     const blancNumber = blancNumberInput.value.trim();
     const carNumber = carNumberInput.value.trim();
@@ -8392,6 +8485,7 @@ async function adminInsurancesByDate(defaultAuthor = "", titleKey = "nav.insuran
       !author &&
       !broker &&
       !date &&
+      !dateTo &&
       !policyNumber &&
       !blancNumber &&
       !carNumber &&
@@ -8400,6 +8494,13 @@ async function adminInsurancesByDate(defaultAuthor = "", titleKey = "nav.insuran
       !annulled
     ) {
       toast(t("searchCriteriaRequired"), "error");
+      return;
+    }
+
+    // A period that ends before it starts is a typo: say so instead of asking
+    // the server for nothing.
+    if (date && dateTo && dateTo < date) {
+      toast(t("dateRangeOrder"), "error");
       return;
     }
 
@@ -8415,7 +8516,11 @@ async function adminInsurancesByDate(defaultAuthor = "", titleKey = "nav.insuran
     const params = new URLSearchParams();
     if (author) params.set("author", author);
     if (broker) params.set("broker", broker);
-    if (date) params.set("date", date);
+    // Two filled dates scope a period; a single one keeps the old behaviour
+    // (?date= is exactly that day, ?dateTo= alone is "up to then").
+    for (const [key, value] of insuranceDateFilterParams(date, dateTo)) {
+      params.set(key, value);
+    }
     if (policyNumber) params.set("policyNumber", policyNumber);
     if (blancNumber) params.set("blancNumber", blancNumber);
     if (carNumber) params.set("carNumber", carNumber);
@@ -8506,6 +8611,7 @@ async function adminInsurancesByDate(defaultAuthor = "", titleKey = "nav.insuran
     authorInput,
     brokerInput,
     dateInput,
+    dateToInput,
     policyNumberInput,
     blancNumberInput,
     carNumberInput,
@@ -8520,6 +8626,7 @@ async function adminInsurancesByDate(defaultAuthor = "", titleKey = "nav.insuran
     authorInput.value = "";
     brokerInput.value = "";
     dateInput.value = "";
+    dateToInput.value = "";
     policyNumberInput.value = "";
     blancNumberInput.value = "";
     carNumberInput.value = "";
@@ -8551,7 +8658,12 @@ async function adminInsurancesByDate(defaultAuthor = "", titleKey = "nav.insuran
       return;
     }
     try {
-      downloadInsurancesXlsx(sorted, dateInput.value, canSeePrice);
+      // The file is named after the period that was searched.
+      const stamp =
+        dateInput.value && dateToInput.value
+          ? `${dateInput.value}_${dateToInput.value}`
+          : dateInput.value || dateToInput.value;
+      downloadInsurancesXlsx(sorted, stamp, canSeePrice);
     } catch (err) {
       toast(`${t("exportFailed")}: ${err.message}`, "error");
     }
@@ -11636,14 +11748,668 @@ function employeeStatisticsTableNodes(report, average) {
   ];
 }
 
+// ---------------------------------------------------------------------------
+// Employees (admin): the monthly payroll
+//
+// The tab lists everybody the branch pays: its workers (role-2 accounts; the
+// payroll row follows the account) and the people employed outside it - drivers,
+// cleaners and so on - who have no account at all. Each person has a base salary
+// (1700 until an admin changes it) and the mistakes recorded against them; a
+// mistake is an amount the salary is reduced by.
+//
+// A salary month runs from the 11th to the 10th of the next month (so "2026-11"
+// covers 11.11.2026 - 10.12.2026) and the mistakes start from zero on the 11th.
+// The figures live on the server (Requests/Payroll.js): every admin PC shows the
+// same money, and nothing is kept in this window.
+//
+// One card per person, and the whole card is a target:
+//   * the "to pay" amount -> edit the base salary
+//   * the mistakes row    -> the month-by-month history
+//   * anywhere else       -> record a new mistake
+// ---------------------------------------------------------------------------
+let salaryPeriodState = null; // the salary month on screen ("YYYY-MM")
+// Whether the month on screen was the open one when it was picked: after the
+// 11th a window left open overnight follows the new month instead of leaving the
+// admin on a month that is already over.
+let salaryPeriodCurrent = true;
+// The open salary month as the server names it, refreshed with every load.
+let salaryCurrentPeriod = null;
+
+function salaryCurrency() {
+  const settings =
+    profitSettingsCache || (profitSettingsCache = profitLoadSettings());
+  return settings.currency || "EUR";
+}
+
+// "1 700.00 EUR" - the same grouping the Profits report uses.
+function salaryAmount(value) {
+  return `${profitMoney(value)} ${salaryCurrency()}`;
+}
+
+function salaryPeriodText(periodKey) {
+  const range = salaryPeriodRange(periodKey);
+  return `${formatDateOnly(range.from)} – ${formatDateOnly(range.to)}`;
+}
+
+function salaryName(employee) {
+  return String(
+    (employee && (employee.name || employee.username)) || ""
+  ).trim();
+}
+
+function refreshEmployeesView() {
+  employeesView().catch((err) => toast(err.message, "error"));
+}
+
+// Open another salary month (the arrows, "this month", or a form's aftermath).
+function salaryGo(periodKey) {
+  if (!periodKey) return;
+  salaryPeriodState = periodKey;
+  salaryPeriodCurrent =
+    periodKey === (salaryCurrentPeriod || salaryPeriodKey(localDateString()));
+  refreshEmployeesView();
+}
+
+// The four totals above the cards. They add up the figures the server sent, so
+// the strip can never disagree with the cards under it.
+function salarySummaryNodes(employees) {
+  let base = 0;
+  let total = 0;
+  for (const employee of employees || []) {
+    base += Number(employee.base) || 0;
+    total += Number(employee.total) || 0;
+  }
+  const grid = el("div", null, { class: "stat-grid salary-summary" });
+  const card = (label, value, hint, modifier) => {
+    const node = el("div", null, {
+      class: `stat-card salary-stat ${modifier || ""}`.trim(),
+    });
+    node.appendChild(el("h3", label));
+    node.appendChild(el("p", value, { class: "big" }));
+    node.appendChild(el("p", hint, { class: "muted salary-stat-hint" }));
+    grid.appendChild(node);
+  };
+  card(
+    t("salary.employeesCount"),
+    String((employees || []).length),
+    t("salary.employeesCountHint")
+  );
+  card(t("salary.basePayroll"), salaryAmount(base), t("salary.basePayrollHint"));
+  card(
+    t("salary.mistakeTotal"),
+    `− ${salaryAmount(total)}`,
+    t("salary.mistakeTotalHint"),
+    total > 0 ? "salary-stat-docked" : ""
+  );
+  card(
+    t("salary.toPay"),
+    salaryAmount(salaryRound(base - total)),
+    t("salary.toPayHint"),
+    "salary-stat-net"
+  );
+  return grid;
+}
+
+// The heading: what the tab is, the salary month on the right, and the button
+// that adds a person without an account.
+function salaryHeadingNodes(periodKey, currentPeriodKey) {
+  const titleBox = el("div", null, { class: "salary-heading-title" });
+  titleBox.appendChild(el("h2", t("nav.employees")));
+  titleBox.appendChild(el("p", t("salary.hint"), { class: "muted" }));
+
+  const previousBtn = el("button", "‹", {
+    class: "secondary date-step",
+    type: "button",
+    title: t("salary.previousPeriod"),
+  });
+  previousBtn.setAttribute("aria-label", previousBtn.title);
+  previousBtn.addEventListener("click", () =>
+    salaryGo(salaryMonthShift(periodKey, -1))
+  );
+  const nextBtn = el("button", "›", {
+    class: "secondary date-step",
+    type: "button",
+    title: t("salary.nextPeriod"),
+  });
+  nextBtn.setAttribute("aria-label", nextBtn.title);
+  nextBtn.addEventListener("click", () => salaryGo(salaryMonthShift(periodKey, 1)));
+
+  const periodBox = el("div", null, { class: "salary-period" });
+  periodBox.appendChild(previousBtn);
+  const periodLabel = el("span", salaryPeriodText(periodKey), {
+    class: "salary-period-label",
+  });
+  if (periodKey === currentPeriodKey) periodLabel.classList.add("current");
+  periodBox.appendChild(periodLabel);
+  periodBox.appendChild(nextBtn);
+  const currentBtn = el("button", t("salary.currentPeriod"), {
+    class: "secondary small",
+    type: "button",
+  });
+  currentBtn.disabled = periodKey === currentPeriodKey;
+  currentBtn.addEventListener("click", () => salaryGo(currentPeriodKey));
+  periodBox.appendChild(currentBtn);
+  const addBtn = el("button", t("salary.addEmployee"), { type: "button" });
+  addBtn.addEventListener("click", () => salaryEmployeeForm());
+  periodBox.appendChild(addBtn);
+
+  const heading = el("div", null, { class: "salary-heading-row" });
+  heading.appendChild(titleBox);
+  heading.appendChild(periodBox);
+  return heading;
+}
+
+// One person's card for one salary month. The card itself records a mistake; the
+// "to pay" amount and the mistakes row are buttons of their own, so their click
+// never reaches the card.
+function salaryCardNode(employee, periodKey, handlers, index) {
+  const name = salaryName(employee);
+  const actions = handlers || {};
+  const card = el("article", null, {
+    class: "salary-card",
+    tabindex: "0",
+    title: t("salary.cardHint"),
+  });
+  // The tint of the card comes from the employee's name, so the same person is
+  // always the same colour - and the list never has to be memorised.
+  card.style.setProperty("--salary-hue", String(salaryHue(name)));
+  // A short stagger, so the grid settles in instead of snapping in at once.
+  card.style.animationDelay = `${Math.min(index || 0, 11) * 45}ms`;
+  const docked = Number(employee.total) > 0;
+  card.classList.add(docked ? "salary-card-docked" : "salary-card-clean");
+  if (Number(employee.net) <= 0 && Number(employee.base) > 0) {
+    card.classList.add("salary-card-heavy");
+  }
+
+  const openMistake = () => {
+    if (actions.onAddMistake) actions.onAddMistake(employee);
+  };
+  card.addEventListener("click", openMistake);
+  card.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    openMistake();
+  });
+
+  // ---- who
+  const head = el("div", null, { class: "salary-card-head" });
+  head.appendChild(
+    el("span", salaryInitials(name), { class: "salary-avatar", "aria-hidden": "true" })
+  );
+  const ident = el("div", null, { class: "salary-ident" });
+  ident.appendChild(el("h3", name));
+  ident.appendChild(
+    el(
+      "p",
+      employee.kind === "employee"
+        ? t("salary.kindEmployee")
+        : t("salary.kindWorker"),
+      { class: "muted salary-ident-meta" }
+    )
+  );
+  head.appendChild(ident);
+  head.appendChild(
+    el(
+      "span",
+      docked
+        ? fmt(t(employee.count === 1 ? "salary.mistakeOne" : "salary.mistakeMany"), {
+            n: employee.count,
+          })
+        : t("salary.noMistakes"),
+      {
+        class: docked
+          ? "salary-chip salary-chip-docked"
+          : "salary-chip salary-chip-clean",
+      }
+    )
+  );
+  card.appendChild(head);
+
+  // ---- what is left to pay. Clicking it edits the base salary.
+  const net = el("div", null, { class: "salary-net" });
+  const netButton = el("button", null, {
+    class: "salary-net-button",
+    type: "button",
+    title: t("salary.editBaseHint"),
+  });
+  netButton.appendChild(el("span", t("salary.toPay"), { class: "salary-net-label" }));
+  netButton.appendChild(
+    el("strong", salaryAmount(employee.net), { class: "salary-net-value" })
+  );
+  netButton.addEventListener("click", (event) => {
+    // The card would record a mistake; this button edits the salary instead.
+    event.stopPropagation();
+    if (actions.onEditBase) actions.onEditBase(employee);
+  });
+  net.appendChild(netButton);
+  card.appendChild(net);
+
+  const share =
+    Number(employee.base) > 0
+      ? Math.max(0, Math.min(100, (Number(employee.net) / Number(employee.base)) * 100))
+      : 0;
+  const bar = el("div", null, {
+    class: "salary-bar",
+    title: fmt(t("salary.barTitle"), {
+      net: salaryAmount(employee.net),
+      base: salaryAmount(employee.base),
+    }),
+  });
+  const fill = el("span", null, { class: "salary-bar-fill" });
+  fill.style.width = `${share.toFixed(1)}%`;
+  bar.appendChild(fill);
+  card.appendChild(bar);
+
+  // ---- the mistakes: the total, and the last one as a reminder. The whole
+  // block opens the month-by-month history.
+  const history = el("button", null, {
+    class: "salary-history-button",
+    type: "button",
+    title: t("salary.historyHint"),
+  });
+  const figures = el("dl", null, { class: "salary-figures" });
+  const row = el("div", null, { class: "salary-figure" });
+  row.appendChild(el("dt", t("salary.mistakes")));
+  const dd = el("dd");
+  dd.appendChild(
+    docked
+      ? el("span", `− ${salaryAmount(employee.total)}`, {
+          class: "salary-figure-negative",
+        })
+      : el("span", "—", { class: "salary-figure-empty" })
+  );
+  row.appendChild(dd);
+  figures.appendChild(row);
+  history.appendChild(figures);
+
+  const list = Array.isArray(employee.mistakes) ? employee.mistakes : [];
+  const last = list.length ? list[list.length - 1] : null;
+  if (last) {
+    const note = el("p", null, { class: "salary-last-mistake" });
+    note.appendChild(el("span", t("salary.lastMistake"), { class: "salary-last-label" }));
+    note.appendChild(el("span", formatDateOnly(last.date), { class: "salary-last-date" }));
+    note.appendChild(
+      el("span", last.reason || t("salary.noReason"), {
+        class: "salary-last-reason",
+      })
+    );
+    note.appendChild(
+      el("span", `− ${salaryAmount(last.amount)}`, { class: "salary-last-amount" })
+    );
+    history.appendChild(note);
+  }
+  history.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (actions.onHistory) actions.onHistory(employee);
+  });
+  card.appendChild(history);
+
+  return card;
+}
+
+
+// Edit one person's base salary. The open month takes the new figure at once;
+// the months that are already over keep the salary they were worked at.
+function salaryBaseForm(employee) {
+  const name = salaryName(employee);
+  const form = buildForm(
+    [
+      {
+        key: "base",
+        label: t("salary.baseSalary"),
+        type: "number",
+        step: "0.01",
+        min: "0",
+        value: employee.base,
+      },
+    ],
+    async (payload) => {
+      const base = Number(payload.base);
+      if (!Number.isFinite(base) || base < 0) {
+        toast(t("salary.errBase"), "error");
+        return;
+      }
+      await api(`/admin/payroll/employees/${employee.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ baseSalary: base }),
+      });
+      toast(fmt(t("salary.baseSaved"), { u: name, v: salaryAmount(base) }), "success");
+      closeModal();
+      refreshEmployeesView();
+    },
+    t("save")
+  );
+  openModal(`${t("salary.baseSalary")} · ${name}`, form);
+}
+
+// Record a mistake in the salary month on screen. The day defaults to today
+// (kept inside the month) and the reason is free text.
+function salaryMistakeForm(employee, periodKey) {
+  const name = salaryName(employee);
+  const range = salaryPeriodRange(periodKey);
+  const form = buildForm(
+    [
+      {
+        key: "amount",
+        label: t("salary.mistakeAmount"),
+        type: "number",
+        step: "0.01",
+        min: "0.01",
+        value: "",
+      },
+      {
+        key: "reason",
+        label: t("salary.mistakeReason"),
+        type: "text",
+        placeholder: t("salary.mistakeReasonHint"),
+        value: "",
+      },
+      {
+        key: "date",
+        label: t("salary.mistakeDate"),
+        type: "date",
+        value: salaryClampDate(localDateString(), range.from, range.to),
+        min: range.from,
+        max: range.to,
+      },
+    ],
+    async (payload) => {
+      const amount = Number(payload.amount);
+      if (!Number.isFinite(amount) || amount <= 0) {
+        toast(t("salary.errAmount"), "error");
+        return;
+      }
+      await api(`/admin/payroll/employees/${employee.id}/mistakes`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          amount,
+          reason: payload.reason,
+          date: payload.date,
+        }),
+      });
+      toast(
+        fmt(t("salary.mistakeSaved"), { v: salaryAmount(amount), u: name }),
+        "success"
+      );
+      closeModal();
+      refreshEmployeesView();
+    },
+    t("salary.addMistake")
+  );
+  openModal(`${t("salary.addMistake")} · ${name}`, form);
+}
+
+// Take a mistake back (it was recorded twice, or by accident). Resolves true
+// when one was removed, so the history window can repaint itself.
+async function salaryRemoveMistakeAsk(employee, mistake) {
+  const name = salaryName(employee);
+  const confirmed = await appConfirm(
+    fmt(t("salary.removeConfirm"), {
+      v: salaryAmount(mistake.amount),
+      u: name,
+    }),
+    { danger: true, confirmLabel: t("delete") }
+  );
+  if (!confirmed) return false;
+  await api(`/admin/payroll/employees/${employee.id}/mistakes/${mistake.id}`, {
+    method: "DELETE",
+  });
+  toast(t("salary.mistakeRemoved"), "success");
+  refreshEmployeesView();
+  return true;
+}
+
+
+// Every salary month of one person, newest first. Each month folds open to the
+// mistakes behind its total, and one can be taken back right there.
+function salaryHistoryModal(employee) {
+  const name = salaryName(employee);
+  const body = el("div", null, { class: "salary-history" });
+  body.appendChild(el("p", t("salary.historyHint"), { class: "muted" }));
+  const host = el("div", null, { class: "salary-months" });
+  body.appendChild(host);
+  // Somebody hired from outside has no account to suspend, so this is the only
+  // way to take them off the payroll again.
+  if (employee.kind === "employee") {
+    const footer = el("div", null, { class: "salary-history-actions" });
+    const removeBtn = el("button", t("salary.removeEmployee"), {
+      class: "danger small",
+      type: "button",
+    });
+    removeBtn.addEventListener("click", () => {
+      closeModal();
+      salaryEmployeeRemoveAsk(employee).catch((err) => toast(err.message, "error"));
+    });
+    footer.appendChild(removeBtn);
+    body.appendChild(footer);
+  }
+
+  openModal(`${t("salary.history")} · ${name}`, body);
+
+  function paint() {
+    return api(`/admin/payroll/employees/${employee.id}/history`).then((data) => {
+      const months = (data && data.months) || [];
+      host.replaceChildren(months.map(salaryMonthNode));
+      // The card behind the window shows the same month: keep it in step.
+      refreshEmployeesView();
+    });
+  }
+
+  function salaryMonthNode(month, index) {
+    const block = el("details", null, { class: "salary-month" });
+    // The month that is running (or the newest one) is open already.
+    block.open = Boolean(month.current) || index === 0;
+    const summary = el("summary", null, { class: "salary-month-summary" });
+    summary.appendChild(
+      el("span", `${formatDateOnly(month.range.from)} – ${formatDateOnly(month.range.to)}`, {
+        class: "salary-month-range",
+      })
+    );
+    if (month.current) {
+      summary.appendChild(el("span", t("salary.currentShort"), {
+        class: "salary-month-current",
+      }));
+    }
+    summary.appendChild(
+      el("span", `− ${salaryAmount(month.total)}`, { class: "salary-month-total" })
+    );
+    summary.appendChild(el("span", salaryAmount(month.net), { class: "salary-month-net" }));
+    block.appendChild(summary);
+
+    const list = el("ul", null, { class: "salary-month-mistakes" });
+    const mistakes = Array.isArray(month.mistakes) ? month.mistakes : [];
+    if (!mistakes.length) {
+      list.appendChild(el("li", t("salary.noMistakes"), { class: "muted salary-empty" }));
+    }
+    for (const mistake of mistakes) {
+      const item = el("li", null, { class: "salary-mistake" });
+      item.appendChild(
+        el("span", formatDateOnly(mistake.date), { class: "salary-mistake-date" })
+      );
+      item.appendChild(
+        el("span", mistake.reason || t("salary.noReason"), {
+          class: "salary-mistake-reason",
+        })
+      );
+      item.appendChild(
+        el("span", `− ${salaryAmount(mistake.amount)}`, {
+          class: "salary-mistake-amount",
+        })
+      );
+      const remove = el("button", "×", {
+        class: "salary-mistake-remove",
+        type: "button",
+        title: t("salary.removeMistake"),
+        "aria-label": t("salary.removeMistake"),
+      });
+      remove.addEventListener("click", () => {
+        salaryRemoveMistakeAsk(employee, mistake)
+          .then((removed) => {
+            if (removed) return paint();
+            return null;
+          })
+          .catch((err) => toast(err.message, "error"));
+      });
+      item.appendChild(remove);
+      list.appendChild(item);
+    }
+    block.appendChild(list);
+    return block;
+  }
+
+  return paint();
+}
+
+// Add somebody who is paid but has no account (a driver, a cleaner, ...).
+function salaryEmployeeForm() {
+  const form = buildForm(
+    [
+      {
+        key: "name",
+        label: t("salary.employeeName"),
+        type: "text",
+        placeholder: t("salary.employeeNameHint"),
+        value: "",
+      },
+      {
+        key: "base",
+        label: t("salary.baseSalary"),
+        type: "number",
+        step: "0.01",
+        min: "0",
+        value: 1700,
+      },
+    ],
+    async (payload) => {
+      const name = String(payload.name || "").trim();
+      if (!name) {
+        toast(t("salary.errName"), "error");
+        return;
+      }
+      await api("/admin/payroll/employees", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, baseSalary: Number(payload.base) }),
+      });
+      toast(fmt(t("salary.employeeAdded"), { n: name }), "success");
+      closeModal();
+      refreshEmployeesView();
+    },
+    t("salary.addEmployee")
+  );
+  openModal(t("salary.addEmployee"), form);
+}
+
+// Remove an outside employee. A worker cannot be removed here: their payroll
+// follows the account, so the account is what gets suspended.
+async function salaryEmployeeRemoveAsk(employee) {
+  const name = salaryName(employee);
+  const confirmed = await appConfirm(
+    fmt(t("salary.removeEmployeeConfirm"), { n: name }),
+    { danger: true, confirmLabel: t("delete") }
+  );
+  if (!confirmed) return;
+  await api(`/admin/payroll/employees/${employee.id}`, { method: "DELETE" });
+  toast(fmt(t("salary.employeeRemoved"), { n: name }), "success");
+  refreshEmployeesView();
+}
+
+
+// The Employees tab (admins only): one card per person the branch pays, for the
+// salary month on screen. Everything comes from GET /admin/payroll.
+async function employeesView() {
+  const today = localDateString();
+  if (!salaryPeriodState) {
+    salaryPeriodState = salaryPeriodKey(today);
+    salaryPeriodCurrent = true;
+  }
+  const periodKey = salaryPeriodState;
+
+  let data = null;
+  let loadError = null;
+  try {
+    data = await api(`/admin/payroll?period=${encodeURIComponent(periodKey)}`);
+  } catch (err) {
+    loadError = err;
+  }
+
+  // The server owns the clock: its open month decides whether the month on
+  // screen has just ended.
+  const serverCurrent = String(
+    (data && data.currentPeriod) || salaryPeriodKey(today)
+  );
+  salaryCurrentPeriod = serverCurrent;
+  if (!loadError && salaryPeriodCurrent && periodKey !== serverCurrent) {
+    salaryPeriodState = serverCurrent;
+    return employeesView();
+  }
+
+  const heading = salaryHeadingNodes(periodKey, serverCurrent);
+  const hint = el("p", t("salary.cycleHint"), { class: "muted salary-cycle-hint" });
+
+  if (loadError) {
+    Content.replaceChildren(
+      heading,
+      hint,
+      el(
+        "p",
+        `${t("errorPrefix")}: ${translateError(
+          loadError && loadError.message ? loadError.message : ""
+        )}`,
+        { class: "muted" }
+      )
+    );
+    return;
+  }
+
+  const employees = (data && data.employees) || [];
+  if (!employees.length) {
+    Content.replaceChildren(
+      heading,
+      hint,
+      el("p", t("salary.noEmployees"), { class: "muted" })
+    );
+    return;
+  }
+
+  const handlers = {
+    onEditBase: (employee) => salaryBaseForm(employee),
+    onAddMistake: (employee) => salaryMistakeForm(employee, periodKey),
+    onRemoveMistake: (employee, mistake) => {
+      salaryRemoveMistakeAsk(employee, mistake).catch((err) =>
+        toast(err.message, "error")
+      );
+    },
+    onHistory: (employee) => {
+      salaryHistoryModal(employee).catch((err) => toast(err.message, "error"));
+    },
+  };
+  const grid = el("div", null, { class: "salary-grid" });
+  employees.forEach((employee, index) => {
+    grid.appendChild(salaryCardNode(employee, periodKey, handlers, index));
+  });
+
+  Content.replaceChildren(heading, hint, salarySummaryNodes(employees), grid);
+}
+
 // Navigation setup
 // ---------------------------------------------------------------------------
+// The Diagnostics tab is switched off for now: the panel (adminDiagnostics), its
+// endpoints, the diag.js uploads and the collection switch inside it all stay in
+// place - only the nav entry is dropped. Set this to true to bring the tab back.
+const SHOW_DIAGNOSTICS_TAB = false;
+
 const NAV_DEFS = {
   1: [
     // The Dashboard tab shows the unread email cards, so an admin can work an
     // email when no worker is available (the old overview was removed).
     { key: "nav.dashboard", load: emailCardsView },
     { key: "nav.users", load: adminUsers },
+    // Employees: the monthly salaries (base salary, mistakes, what is left).
+    // Admin-only, and kept on this computer (see employeesView).
+    { key: "nav.employees", load: employeesView },
     { key: "nav.branches", load: adminBranches },
     { key: "nav.insurancesByDate", load: adminInsurancesByDate },
     { key: "nav.currentCash", load: currentCashView },
@@ -11658,6 +12424,8 @@ const NAV_DEFS = {
     // the walk-in card insurances behind it are all on the Current cash screen.
     { key: "nav.brokers", load: brokersView },
     { key: "nav.reconcile", load: reconcileView },
+    // Hidden for now (SHOW_DIAGNOSTICS_TAB): the tab is defined, but navDefs()
+    // leaves it out of the bar.
     { key: "nav.diagnostics", load: adminDiagnostics },
   ],
   2: [
@@ -11675,14 +12443,19 @@ const NAV_DEFS = {
 };
 
 // Admin switch: whether client diagnostics are being gathered. It is a
-// server-side setting (see Requests/Diagnostics.js) shown inside the
-// Diagnostics tab itself, so the tab is always part of the admin navigation.
+// server-side setting (see Requests/Diagnostics.js) shown inside the Diagnostics
+// panel itself - the panel stays in place even while the tab is hidden from the
+// navigation (see SHOW_DIAGNOSTICS_TAB).
 let diagnosticsEnabled = true;
 
 // The nav entries of the current role. Kept as a function because several
 // places (rendering, highlighting, init) must see exactly the same list.
 function navDefs() {
-  return NAV_DEFS[userRole] || [];
+  const defs = NAV_DEFS[userRole] || [];
+  // The Diagnostics tab is off for now: the panel and its endpoint stay in
+  // place, the tab is simply not offered.
+  if (SHOW_DIAGNOSTICS_TAB) return defs;
+  return defs.filter((def) => def.key !== "nav.diagnostics");
 }
 
 let activeNav = null;

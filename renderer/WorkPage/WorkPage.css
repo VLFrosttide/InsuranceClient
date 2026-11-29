@@ -1758,3 +1758,530 @@ input[type="file"].hidden {
   color: #e0a64a;
 }
 
+/* ---------------------------------------------------------------------------
+   Employees (admin): the monthly payroll. One card per person, tinted with a hue
+   derived from the name (--salary-hue, set by salaryCardNode), so the grid is
+   colourful but quiet: low saturation, a soft top edge in the person's colour
+   and one accent for the state of the month. The cards settle in with a short
+   stagger and lift a hair under the pointer; all of it is switched off when the
+   system asks for reduced motion.
+
+   The card is a button in everything but the tag: the "to pay" amount (its own
+   button) edits the base salary, the mistakes block (its own button) opens the
+   history, and anywhere else records a new mistake. Nothing in it is text to
+   copy, so it is not selectable.
+   --------------------------------------------------------------------------- */
+.salary-heading-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.salary-heading-title h2 {
+  margin: 0;
+}
+.salary-heading-title p {
+  margin: 4px 0 0;
+  max-width: 620px;
+  font-size: 13px;
+}
+.salary-period {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+.salary-period button.date-step {
+  padding: 0 12px;
+  font-size: 18px;
+  line-height: 1.7;
+}
+.salary-period-label {
+  min-width: 186px;
+  padding: 7px 14px;
+  border: 1px solid var(--panel-border);
+  border-radius: 999px;
+  background: var(--bg-soft);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.salary-period-label.current {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent) inset;
+}
+.salary-cycle-hint {
+  margin: 0 0 16px;
+  max-width: 820px;
+  font-size: 13px;
+}
+
+/* The four totals above the cards. */
+.salary-summary {
+  margin-bottom: 18px;
+}
+.salary-stat {
+  position: relative;
+  overflow: hidden;
+}
+.salary-stat::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--panel-border);
+}
+.salary-stat-docked::before {
+  background: var(--warning);
+}
+.salary-stat-net::before {
+  background: var(--success);
+}
+.salary-stat-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+}
+
+.salary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+  gap: 16px;
+}
+
+.salary-card {
+  --salary-hue: 214;
+  --salary-tint: hsl(var(--salary-hue) 45% 55% / 0.07);
+  --salary-line: hsl(var(--salary-hue) 50% 62% / 0.5);
+  position: relative;
+  overflow: hidden;
+  padding: 16px 16px 14px;
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  background: linear-gradient(160deg, var(--salary-tint), transparent 48%),
+    var(--panel);
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+  /* `backwards`, not `both`: a filled animation would keep overriding the
+     transform and the card could never lift under the pointer. */
+  animation: salary-card-in 320ms ease-out backwards;
+  transition: border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
+}
+/* The person's colour as a thin top edge: enough to tell the cards apart, not
+   enough to compete with the figure they carry. */
+.salary-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--salary-line), transparent);
+}
+.salary-card:hover {
+  border-color: var(--salary-line);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.2);
+  transform: translateY(-1px);
+}
+.salary-card:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent) inset;
+}
+/* Every mistake is already spent: the salary does not cover them. */
+.salary-card-heavy {
+  border-color: rgba(196, 84, 84, 0.55);
+}
+
+.salary-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.salary-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  border: 1px solid hsl(var(--salary-hue) 45% 62% / 0.38);
+  border-radius: 10px;
+  background: hsl(var(--salary-hue) 45% 55% / 0.16);
+  color: hsl(var(--salary-hue) 65% 80%);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+.salary-ident {
+  min-width: 0;
+}
+.salary-ident h3 {
+  margin: 0;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+.salary-ident-meta {
+  margin: 2px 0 0;
+  font-size: 12px;
+}
+.salary-chip {
+  margin-left: auto;
+  flex: 0 0 auto;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.salary-chip-clean {
+  border: 1px solid rgba(63, 185, 80, 0.34);
+  background: rgba(63, 185, 80, 0.12);
+  color: #7fcf8a;
+}
+.salary-chip-docked {
+  border: 1px solid rgba(214, 158, 46, 0.38);
+  background: rgba(214, 158, 46, 0.13);
+  color: #e0b466;
+  animation: salary-chip-in 260ms ease-out both;
+}
+
+/* The "to pay" amount is its own button: it edits the base salary. */
+.salary-net {
+  margin: 16px 0 7px;
+}
+.salary-net-button {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  margin: 0;
+  padding: 0 0 2px;
+  border: none;
+  border-bottom: 1px dashed transparent;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.salary-net-button:hover {
+  background: transparent;
+  border-bottom-color: var(--salary-line);
+}
+.salary-net-button:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 3px;
+}
+.salary-net-label {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+.salary-net-value {
+  font-size: 22px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.salary-net-button:hover .salary-net-value {
+  color: #fff;
+}
+/* How much of the base salary is left: the filled part is the pay, the rest is
+   what the mistakes took. */
+.salary-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+}
+.salary-card-docked .salary-bar {
+  background: rgba(214, 158, 46, 0.22);
+}
+.salary-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(
+    90deg,
+    hsl(var(--salary-hue) 55% 56%),
+    hsl(var(--salary-hue) 50% 44%)
+  );
+  transition: width 260ms ease;
+}
+
+/* The mistakes: the total together with the last one recorded. The whole block
+   is one button that opens the month-by-month history. */
+.salary-history-button {
+  display: block;
+  width: 100%;
+  margin: 14px 0 0;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.salary-history-button:hover {
+  background: transparent;
+}
+.salary-history-button:hover .salary-figure dt {
+  color: var(--text);
+}
+.salary-history-button:hover .salary-last-mistake {
+  background: rgba(255, 255, 255, 0.06);
+}
+.salary-history-button:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 3px;
+}
+.salary-figures {
+  margin: 0;
+  padding: 0;
+}
+.salary-figure {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+}
+.salary-figure dt {
+  color: var(--muted);
+  transition: color 140ms ease;
+}
+.salary-figure dd {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.salary-figure-negative {
+  color: #e0b466;
+  font-weight: 600;
+}
+.salary-figure-empty {
+  color: var(--muted);
+}
+.salary-last-mistake {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--muted);
+  font-size: 12px;
+  transition: background 140ms ease;
+  animation: salary-mistake-in 200ms ease-out both;
+}
+.salary-last-label {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  opacity: 0.75;
+}
+.salary-last-date {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.salary-last-reason {
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.salary-last-amount {
+  color: #e0b466;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+
+/* The history window: one foldable block per salary month, each opening on the
+   mistakes behind its total. */
+.salary-history .salary-months {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+.salary-month {
+  padding: 8px 12px 10px;
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.02);
+}
+.salary-month > summary {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  cursor: pointer;
+  list-style-position: inside;
+}
+.salary-month-range {
+  font-variant-numeric: tabular-nums;
+}
+.salary-month-current {
+  padding: 1px 7px;
+  border: 1px solid rgba(79, 140, 255, 0.4);
+  border-radius: 999px;
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.salary-month-total {
+  margin-left: auto;
+  color: #e0b466;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.salary-month-net {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.salary-month-mistakes {
+  display: grid;
+  gap: 4px;
+  max-height: 220px;
+  margin: 10px 0 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+.salary-empty {
+  padding: 2px 0;
+  font-size: 12px;
+}
+.salary-mistake {
+  display: grid;
+  grid-template-columns: auto 1fr auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  font-size: 12px;
+  animation: salary-mistake-in 200ms ease-out both;
+}
+.salary-mistake-date {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.salary-mistake-reason {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.salary-mistake-amount {
+  color: #e0b466;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.salary-mistake-remove {
+  padding: 0 4px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.2;
+}
+.salary-mistake-remove:hover {
+  background: rgba(229, 83, 75, 0.18);
+  color: var(--danger);
+}
+
+/* Account tags (Users panel). Only pre-made tags exist, so one class per tag is
+   enough; an unknown one still renders as a plain chip. */
+.tag-chips {
+  display: inline-flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.tag-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.tag-chip-test {
+  border: 1px solid rgba(214, 158, 46, 0.4);
+  background: rgba(214, 158, 46, 0.12);
+  color: #e0b466;
+}
+.tag-empty {
+  font-size: 12px;
+}
+/* The history window's footer: the way out of the payroll for a person who has
+   no account to suspend. */
+.salary-history-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+
+
+
+@keyframes salary-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.995);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes salary-chip-in {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes salary-mistake-in {
+  from {
+    opacity: 0;
+    transform: translateX(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .salary-card,
+  .salary-chip-docked,
+  .salary-last-mistake,
+  .salary-mistake {
+    animation: none;
+  }
+  .salary-card {
+    transition: none;
+  }
+  .salary-card:hover {
+    transform: none;
+  }
+  .salary-bar-fill {
+    transition: none;
+  }
+}
+

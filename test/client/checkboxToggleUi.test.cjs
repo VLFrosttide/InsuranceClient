@@ -147,7 +147,8 @@ check("both add-insurance forms use the pill class", () => {
 
 check("the broker toolbar no longer overrides the pill colours", () => {
   ok(
-    !/\.broker-toggle\s*\{[\s\S]*?color:\s*var\(--text\)/.test(WORKPAGE_CSS),
+    // Only the .broker-toggle rule itself: [^}] stops at the end of the block.
+    !/\.broker-toggle[^{}]*\{[^}]*color:\s*var\(--text\)/.test(WORKPAGE_CSS),
     "the old text colour is gone"
   );
   ok(

@@ -36,13 +36,74 @@ const preload = read("renderer", "preload.js");
 const main = read("src", "main.js");
 
 // --- The admin tab ----------------------------------------------------------
+// The tab is switched off for now (SHOW_DIAGNOSTICS_TAB): the entry and the panel
+// stay in place, so flipping the switch brings it back, but the navigation bar
+// leaves it out.
 ok(
   workPage.includes('{ key: "nav.diagnostics", load: adminDiagnostics }'),
   "admin nav entry points at adminDiagnostics"
 );
 ok(
+  workPage.includes("const SHOW_DIAGNOSTICS_TAB = false;"),
+  "the Diagnostics tab is switched off"
+);
+ok(
+  workPage.includes('def.key !== "nav.diagnostics"'),
+  "the navigation drops it while the switch is off"
+);
+ok(
   /async function adminDiagnostics\(\)/.test(workPage),
   "adminDiagnostics() is defined"
+);
+
+// The navigation block itself, run for real: with the switch off the admin bar
+// has no Diagnostics button, and flipping the switch brings it back. The loaders
+// are stubbed - only the list is being read.
+const vm = require("vm");
+const NAV_LOADERS = [
+  "emailCardsView",
+  "adminUsers",
+  "employeesView",
+  "adminBranches",
+  "adminInsurancesByDate",
+  "currentCashView",
+  "profitsView",
+  "employeeStatisticsView",
+  "brokersView",
+  "reconcileView",
+  "adminDiagnostics",
+  "workerInsurances",
+  "clientProfile",
+  "clientInsurances",
+];
+const navBlock = () => {
+  const start = workPage.indexOf("const SHOW_DIAGNOSTICS_TAB");
+  const end = workPage.indexOf("\nlet activeNav");
+  if (start === -1 || end <= start) throw new Error("the navigation block is missing");
+  return workPage.slice(start, end);
+};
+const navKeys = (source) => {
+  const context = { userRole: "1" };
+  vm.createContext(context);
+  vm.runInContext(
+    NAV_LOADERS.map((name) => `const ${name} = () => {};`).join("\n"),
+    context
+  );
+  vm.runInContext(source, context, { filename: "WorkPage-nav.js" });
+  return Array.from(vm.runInContext("navDefs().map((def) => def.key)", context));
+};
+const adminKeys = navKeys(navBlock());
+ok(adminKeys.includes("nav.employees"), "the admin bar still lists its other tabs");
+ok(adminKeys.includes("nav.dashboard"), "the dashboard stays the first tab");
+ok(!adminKeys.includes("nav.diagnostics"), "no Diagnostics button while it is off");
+ok(
+  navKeys(
+    navBlock().replace(
+      "const SHOW_DIAGNOSTICS_TAB = false;",
+      "const SHOW_DIAGNOSTICS_TAB = true;"
+    )
+  ).includes("nav.diagnostics"),
+  "flipping the switch brings the tab back"
 );
 ok(
   workPage.includes('"/admin/diagnostics?limit=100"'),
@@ -103,8 +164,9 @@ ok(
   "the switch saves PUT /admin/diagnostics/settings"
 );
 ok(
-  !workPage.includes('d.key !== "nav.diagnostics"'),
-  "the Diagnostics tab is never hidden from the navigation"
+  workPage.includes('api("/admin/diagnostics/settings")') &&
+    workPage.includes("const SHOW_DIAGNOSTICS_TAB = false;"),
+  "the panel and its switch stay in place while the tab is hidden"
 );
 
 // --- diag.js is loaded before common.js on every page ----------------------
