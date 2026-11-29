@@ -92,20 +92,17 @@ const I18N = {
       "Calculated on this computer only - the prices below are never uploaded to the server.",
     "profits.settings": "Bulins price and profit",
     "profits.settingsHint":
-      "Per policy: Bulins payment = Bulins price - profit. Press Calculate to refresh the report and save the inputs on this computer.",
+      "Per policy: profit = price - Bulins price + the profit entered below. A walk-in uses the walk-in price, a broker policy the broker price. Only policies with a Bulins price are counted; press Calculate to refresh the report and save the inputs on this computer.",
     "profits.bulinsTable": "Bulins price (per policy)",
     "profits.profitTable": "Profit (per policy)",
     "profits.type": "Vehicle type",
     "profits.otherType": "Other",
     "profits.otherDuration": "Other",
     "profits.emptyHint":
-      "Leave a cell empty to leave those policies out of the Bulins payment.",
+      "Leave a cell empty to leave those policies out of the report entirely until a price is filled in.",
     "profits.saved": "Saved on this computer",
     "profits.unsaved": "Not saved - press Calculate",
     "profits.calculate": "Calculate",
-    "profits.reset": "Clear all prices",
-    "profits.resetConfirm":
-      "Clear every Bulins price and profit entered on this computer? The report starts from zero.",
     "profits.period": "Period",
     "profits.day": "Day",
     "profits.month": "Month",
@@ -119,17 +116,32 @@ const I18N = {
     "profits.days": "days",
     "profits.totalIncome": "Total income",
     "profits.totalIncomeHint":
-      "The price of every counted policy, without the annulled and deleted ones.",
+      "The price of every counted policy, without the annulled, deleted and unpriced ones.",
     "profits.bulinsPayment": "Bulins payment",
     "profits.bulinsPaymentHint":
-      "Bulins price minus profit, for every counted policy.",
+      "The Bulins price of every counted policy that has one.",
     "profits.profit": "Profit",
-    "profits.profitHint": "Total income minus the Bulins payment.",
+    "profits.profitHint":
+      "Price minus Bulins price plus the profit input, for every counted policy.",
+    "profits.calcHint":
+      "Profit = price - Bulins price + the profit input. A walk-in uses the walk-in price, a broker policy the broker price.",
+    "profits.scopeHint":
+      "Only border-tariff policies with a Bulins price are counted. Medical and civil liability policies, policies without a Bulins price, annulled or deleted policies, other currencies and cash expenses are never part of the figures.",
+    "profits.walkIn": "Walk-in",
+    "profits.broker": "Broker",
+    "profits.walkInProfit": "Walk-in profit",
+    "profits.walkInProfitHint":
+      "Walk-in price minus Bulins price plus the profit input, for every counted walk-in policy.",
+    "profits.brokerProfit": "Broker profit",
+    "profits.brokerProfitHint":
+      "Broker price minus Bulins price plus the profit input, for every counted broker policy.",
+    "profits.channel": "Payment channel",
+    "profits.byChannel": "By payment channel",
     "profits.policies": "Policies",
     "profits.policiesHint":
-      "Annulled and deleted policies are not counted.",
+      "Annulled, deleted and unpriced policies are not counted.",
     "profits.unpriced":
-      "{n} counted policies have no Bulins price for their type and duration: their income is counted as profit.",
+      "{n} policies in the period have no Bulins price for their type and duration and are not included in any figure.",
     "profits.otherCurrency":
       "{n} policies in the period are in another currency and are not included - switch the currency above to report them.",
     "profits.otherKind":
@@ -1143,20 +1155,17 @@ const I18N = {
       "Изчислява се само на този компютър - цените по-долу никога не се качват на сървъра.",
     "profits.settings": "Цена на Булинс и печалба",
     "profits.settingsHint":
-      "За всяка полица: плащане към Булинс = цена на Булинс - печалба. Натиснете Изчисли, за да се обнови отчетът и да се запазят стойностите на този компютър.",
+      "За всяка полица: печалба = цена - цена на Булинс + печалбата, въведена по-долу. За полиците на място се използва цената на място, а за брокерските - брокерската цена. Броят се само полиците с въведена цена на Булинс; натиснете Изчисли, за да се обнови отчетът и да се запазят стойностите на този компютър.",
     "profits.bulinsTable": "Цена на Булинс (за полица)",
     "profits.profitTable": "Печалба (за полица)",
     "profits.type": "Вид превозно средство",
     "profits.otherType": "Други",
     "profits.otherDuration": "Друга",
     "profits.emptyHint":
-      "Празна клетка означава, че тези полици не участват в плащането към Булинс.",
+      "Празна клетка означава, че тези полици не участват в отчета, докато не се въведе цена.",
     "profits.saved": "Запазено на този компютър",
     "profits.unsaved": "Не е запазено - натиснете Изчисли",
     "profits.calculate": "Изчисли",
-    "profits.reset": "Изчисти всички цени",
-    "profits.resetConfirm":
-      "Да се изчистят ли всички въведени цени на Булинс и печалби на този компютър? Отчетът ще започне от нула.",
     "profits.period": "Период",
     "profits.day": "Ден",
     "profits.month": "Месец",
@@ -1170,17 +1179,32 @@ const I18N = {
     "profits.days": "дни",
     "profits.totalIncome": "Общ приход",
     "profits.totalIncomeHint":
-      "Цената на всяка отчетена полица, без анулираните и изтритите.",
+      "Цената на всяка отчетена полица, без анулираните, изтритите и тези без цена на Булинс.",
     "profits.bulinsPayment": "Плащане към Булинс",
     "profits.bulinsPaymentHint":
-      "Цена на Булинс минус печалба, за всяка отчетена полица.",
+      "Цената на Булинс за всяка отчетена полица, за която има въведена цена.",
     "profits.profit": "Печалба",
-    "profits.profitHint": "Общ приход минус плащането към Булинс.",
+    "profits.profitHint":
+      "Цена минус цена на Булинс плюс въведената печалба, за всяка отчетена полица.",
+    "profits.calcHint":
+      "Печалба = цена - цена на Булинс + въведената печалба. За полиците на място се използва цената на място, а за брокерските - брокерската цена.",
+    "profits.scopeHint":
+      "Броят се само полиците по граничната тарифа с въведена цена на Булинс. Медицинските и гражданските застраховки, полиците без цена на Булинс, анулираните или изтритите полици, другите валути и касовите разходи не участват в цифрите.",
+    "profits.walkIn": "На място",
+    "profits.broker": "Брокер",
+    "profits.walkInProfit": "Печалба на място",
+    "profits.walkInProfitHint":
+      "Цена на място минус цена на Булинс плюс въведената печалба, за всяка отчетена полица на място.",
+    "profits.brokerProfit": "Печалба от брокери",
+    "profits.brokerProfitHint":
+      "Брокерска цена минус цена на Булинс плюс въведената печалба, за всяка отчетена брокерска полица.",
+    "profits.channel": "Канал на плащане",
+    "profits.byChannel": "По канал на плащане",
     "profits.policies": "Полици",
     "profits.policiesHint":
-      "Анулираните и изтритите полици не се броят.",
+      "Анулираните, изтритите и полиците без цена на Булинс не се броят.",
     "profits.unpriced":
-      "{n} отчетени полици нямат цена на Булинс за своя вид и продължителност: приходът им се брои като печалба.",
+      "{n} полици в периода нямат цена на Булинс за своя вид и продължителност и не участват в нито една цифра.",
     "profits.otherCurrency":
       "{n} полици в периода са в друга валута и не са включени - сменете валутата по-горе, за да ги отчетете.",
     "profits.otherKind":

@@ -10109,9 +10109,15 @@ async function adminDiagnostics() {
 // (/admin/insurances) plus these local inputs.
 //
 // Per counted policy (annulled and soft-deleted ones are left out):
-//   Bulins payment = Bulins price (type + duration) - profit (type + duration)
-//   Profit         = the policy's Price - Bulins payment
-// so the report only describes money the company actually kept.
+//   Bulins payment = Bulins price (type + duration)
+//   Profit         = price - Bulins price + profit (type + duration)
+// The price is the walk-in price for a walk-in policy and the broker price for a
+// policy a broker paid for, so the two channels are reported the same way but
+// kept apart in the statistics.
+//
+// Only border-tariff policies with a Bulins price are counted. Medical and civil
+// liability policies (priced by hand), policies with no Bulins price, policies in
+// another currency and cash expenses are never part of any figure.
 // ---------------------------------------------------------------------------
 const PROFIT_SETTINGS_KEY = "profitSettings.v1";
 // The report's vehicle types. "Other" collects every stored value the tariffs
@@ -10131,6 +10137,9 @@ let profitInsurancesCacheAt = 0;
 let profitSettingsCache = null;
 let profitPeriodState = null;
 let profitSettingsOpen = null;
+// Whether the daily table is folded open. The report is rebuilt on every period
+// change (and on Calculate), so the choice cannot live on the <details> node.
+let profitDailyOpen = null;
 // True while the grids hold values the admin has not saved yet: typing only
 // changes the working copy, Calculate is what saves it (and refreshes the
 // report).
@@ -10172,6 +10181,30 @@ function profitRound(value) {
   return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
 }
 
+// The report is read, not recomputed, so its figures group their thousands:
+// 1 234 567.89 can be sized up at a glance, where 1234567.89 is a wall of
+// digits. The separator is a hard space - the figure can never wrap between
+// groups, and it does not clash with the decimal point the rest of the app
+// prints.
+function profitGroupDigits(text) {
+  const [whole, fraction] = String(text).split(".");
+  const sign = whole.startsWith("-") ? "-" : "";
+  const digits = sign ? whole.slice(1) : whole;
+  const grouped = digits.replace(/\B(?=(\d{3})+(?!\d))/g, "\u00A0");
+  return `${sign}${grouped}${fraction === undefined ? "" : `.${fraction}`}`;
+}
+
+// Money of the report, with its thousands grouped: 1 234 567.89 EUR.
+function profitMoney(value) {
+  return profitGroupDigits(money(value));
+}
+
+// A number of policies, grouped the same way: 1 234.
+function profitCount(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? profitGroupDigits(String(Math.round(n))) : "0";
+}
+
 function profitTypeLabel(type) {
   const key = {
     Auto: "vehicle.Automobile",
@@ -10200,6 +10233,23 @@ function profitDurationKey(duration) {
   const days = Number(duration);
   if (days === 15 || days === 30 || days === 90) return String(days);
   return "other";
+}
+
+// Whether a policy was paid from a broker's balance (an email policy, or a
+// back-dated one an admin assigned to a broker). Its stored Price is then the
+// broker price; every other policy is a walk-in with the walk-in price.
+function profitPolicyIsBroker(policy) {
+  if (!policy) return false;
+  const brokerId = policy.BrokerId;
+  if (
+    brokerId !== null &&
+    brokerId !== undefined &&
+    String(brokerId).trim() !== "" &&
+    Number(brokerId) !== 0
+  ) {
+    return true;
+  }
+  return String(policy.PaymentType || "").trim() === "Broker";
 }
 
 // The calendar day of a stored DATETIME ("YYYY-MM-DD HH:mm:ss"), an ISO string
@@ -10292,23 +10342,27 @@ function profitPolicyAmounts(policy, settings) {
   const bulinsPrice = profitNumber(cell("bulins"));
   const profitShare = profitNumber(cell("profit"));
   const priced = Number.isFinite(bulinsPrice);
-  // An unfilled Bulins price leaves the policy out of the Bulins payment (its
-  // income is then counted as profit) and is reported as "unpriced".
-  const bulins = priced
-    ? bulinsPrice - (Number.isFinite(profitShare) ? profitShare : 0)
+  // The Bulins price is what the policy costs us. A policy with no Bulins price
+  // for its type and duration cannot be measured against the tariff, so it is
+  // left out of every figure and only counted for the "not included" note.
+  const bulins = priced ? bulinsPrice : 0;
+  // Profit = price - Bulins price + profit.
+  const profit = priced
+    ? income - bulinsPrice + (Number.isFinite(profitShare) ? profitShare : 0)
     : 0;
   return {
     type,
     durationKey,
+    broker: profitPolicyIsBroker(policy),
     priced,
     income,
     bulins,
-    profit: income - bulins,
+    profit,
   };
 }
 
 function profitEmptyTotals() {
-  return { policies: 0, income: 0, bulins: 0, profit: 0, unpriced: 0 };
+  return { policies: 0, income: 0, bulins: 0, profit: 0 };
 }
 
 function profitAddTotals(totals, amounts) {
@@ -10316,7 +10370,6 @@ function profitAddTotals(totals, amounts) {
   totals.income += amounts.income;
   totals.bulins += amounts.bulins;
   totals.profit += amounts.profit;
-  if (!amounts.priced) totals.unpriced += 1;
   return totals;
 }
 
@@ -10326,7 +10379,6 @@ function profitFinalTotals(totals) {
     income: profitRound(totals.income),
     bulins: profitRound(totals.bulins),
     profit: profitRound(totals.profit),
-    unpriced: totals.unpriced,
   };
 }
 
@@ -10374,6 +10426,10 @@ function profitReport(insurances, settings, from, to) {
     from: start,
     to: end,
     totals: profitEmptyTotals(),
+    // Walk-in and broker policies share the same formula, but their prices come
+    // from different lists, so their profit is also reported apart.
+    walkIn: profitEmptyTotals(),
+    broker: profitEmptyTotals(),
     days: [],
     months: [],
     types: [],
@@ -10383,6 +10439,9 @@ function profitReport(insurances, settings, from, to) {
     // Policies of the period in another currency: they are left out of every
     // figure above, so the view can say how many there are.
     otherCurrency: 0,
+    // Policies of the period with no Bulins price for their type and duration.
+    // They are left out of every figure (not guessed) and only counted here.
+    unpriced: 0,
     // Medical insurance and civil liability policies of the period. This report
     // is the border tariff's margin (the Bulins price list is per vehicle type
     // and duration), and those products have no tariff rows - their price is
@@ -10417,7 +10476,15 @@ function profitReport(insurances, settings, from, to) {
     }
 
     const amounts = profitPolicyAmounts(policy, settings);
+    // No Bulins price for this type and duration: the policy cannot be priced
+    // against the tariff, so it is left out of every figure instead of being
+    // guessed (counted for the "not included" note).
+    if (!amounts.priced) {
+      report.unpriced += 1;
+      continue;
+    }
     profitAddTotals(report.totals, amounts);
+    profitAddTotals(amounts.broker ? report.broker : report.walkIn, amounts);
     profitBucket(dayBuckets, day, amounts);
     profitBucket(monthBuckets, day.slice(0, 7), amounts);
     profitBucket(typeBuckets, amounts.type, amounts);
@@ -10425,6 +10492,8 @@ function profitReport(insurances, settings, from, to) {
   }
 
   report.totals = profitFinalTotals(report.totals);
+  report.walkIn = profitFinalTotals(report.walkIn);
+  report.broker = profitFinalTotals(report.broker);
   report.days = Array.from(dayBuckets.keys())
     .sort()
     .map((date) => ({ date, ...profitFinalTotals(dayBuckets.get(date)) }));
@@ -10598,18 +10667,97 @@ function profitSettingsTable(title, grid, onValue, onEnter) {
   return block;
 }
 
-// The statistics half of the report: best day/month, averages and the two
-// breakdown tables (by vehicle type and by duration).
+// The six columns every breakdown table shares: the row's own name, the counted
+// policies, the money they brought in, the Bulins payment, the profit and the
+// margin that is left of the income.
+function profitBreakdownColumns(currency, labelKey) {
+  const moneyColumn = (key, label) => ({
+    key,
+    label: `${label} (${currency})`,
+    format: (value) => profitMoney(value),
+  });
+  return [
+    { key: "label", label: t(labelKey) },
+    {
+      key: "policies",
+      label: t("profits.policies"),
+      format: (value) => profitCount(value),
+    },
+    moneyColumn("income", t("profits.totalIncome")),
+    moneyColumn("bulins", t("profits.bulinsPayment")),
+    moneyColumn("profit", t("profits.profit")),
+    { key: "margin", label: t("profits.margin") },
+  ];
+}
+
+// A breakdown row carries no margin of its own: it is worked out from the row's
+// own profit and income.
+function profitWithMargin(rows) {
+  return rows.map((row) => ({
+    ...row,
+    margin: profitMargin(row.profit, row.income),
+  }));
+}
+
+// The "By payment channel" card. Walk-in and broker policies share the formula
+// but not the price, so their figures are read side by side - in the row of
+// totals at the top of the report, not in a table at its very bottom.
+function profitChannelCard(report) {
+  const card = el("div", null, { class: "stat-card profit-channel-card" });
+  card.appendChild(el("h3", t("profits.byChannel")));
+  card.appendChild(
+    renderTable(
+      profitWithMargin([
+        { ...report.walkIn, label: t("profits.walkIn") },
+        { ...report.broker, label: t("profits.broker") },
+      ]),
+      profitBreakdownColumns(report.currency, "profits.channel")
+    )
+  );
+  return card;
+}
+
+// The daily table folds into its heading, exactly like the Current cash ledger
+// sections: a month of selling days is the longest table of the tab, while the
+// cards above it already carry the totals. The heading keeps the number of
+// selling days in view, and the fold stays as the admin left it when the period
+// changes (the report nodes are rebuilt on every change).
+function profitDailySection(report, table) {
+  const details = el("details", null, {
+    class: "collapsible-section",
+  });
+  details.open = profitDailyOpen === true;
+  details.addEventListener("toggle", () => {
+    profitDailyOpen = details.open;
+  });
+  const summary = el("summary", t("profits.dailyReport"));
+  summary.appendChild(
+    el("span", ` — ${report.days.length} ${t("profits.days")}`, {
+      class: "collapsible-counts",
+    })
+  );
+  details.appendChild(summary);
+  const body = el("div", null, { class: "collapsible-body" });
+  body.appendChild(table);
+  details.appendChild(body);
+  return details;
+}
+
+// The statistics half of the report: the best day and month, the averages and
+// the two breakdown tables (by vehicle type and by duration). The payment
+// channels are not repeated here - they have their own card at the top.
 function profitStatisticsNodes(report) {
   const currency = report.currency;
-  const amount = (value) => `${money(value)} ${currency}`;
   const nodes = [];
   const days = profitDaysBetween(report.from, report.to);
+  const amount = (value) => `${profitMoney(value)} ${currency}`;
 
   nodes.push(el("h3", t("profits.statistics")));
   const stats = el("div", null, { class: "stat-grid" });
-  const stat = (label, value) => {
-    const box = el("div", null, { class: "stat-card" });
+  const stat = (label, value, hint) => {
+    const attrs = { class: "stat-card" };
+    if (hint) attrs.title = hint;
+    const box = el("div", null, attrs);
     box.appendChild(el("h3", label));
     box.appendChild(el("p", value));
     stats.appendChild(box);
@@ -10655,48 +10803,29 @@ function profitStatisticsNodes(report) {
   );
   nodes.push(stats);
 
-  const moneyColumn = (key, label) => ({
-    key,
-    label: `${label} (${currency})`,
-    format: (value) => money(value),
-  });
-  const breakdownColumns = (labelKey) => [
-    { key: "label", label: t(labelKey) },
-    { key: "policies", label: t("profits.policies") },
-    moneyColumn("income", t("profits.totalIncome")),
-    moneyColumn("bulins", t("profits.bulinsPayment")),
-    moneyColumn("profit", t("profits.profit")),
-    { key: "margin", label: t("profits.margin") },
-  ];
-  const withMargin = (rows) =>
-    rows.map((row) => ({
-      ...row,
-      margin: profitMargin(row.profit, row.income),
-    }));
-
   nodes.push(el("h3", t("profits.byType")));
   nodes.push(
     renderTable(
-      withMargin(
+      profitWithMargin(
         report.types.map((row) => ({
           ...row,
           label: profitTypeLabel(row.type),
         }))
       ),
-      breakdownColumns("profits.type")
+      profitBreakdownColumns(currency, "profits.type")
     )
   );
 
   nodes.push(el("h3", t("profits.byDuration")));
   nodes.push(
     renderTable(
-      withMargin(
+      profitWithMargin(
         report.durations.map((row) => ({
           ...row,
           label: profitDurationLabel(row.duration),
         }))
       ),
-      breakdownColumns("profits.byDuration")
+      profitBreakdownColumns(currency, "profits.byDuration")
     )
   );
 
@@ -10707,7 +10836,7 @@ function profitStatisticsNodes(report) {
 // statistics. Every figure comes from the local inputs + the fetched policies.
 function profitReportNodes(report) {
   const currency = report.currency;
-  const amount = (value) => `${money(value)} ${currency}`;
+  const amount = (value) => `${profitMoney(value)} ${currency}`;
   const nodes = [];
 
   const cards = el("div", null, { class: "stat-grid" });
@@ -10732,9 +10861,12 @@ function profitReportNodes(report) {
   card(t("profits.profit"), amount(report.totals.profit), t("profits.profitHint"));
   card(
     t("profits.policies"),
-    String(report.totals.policies),
+    profitCount(report.totals.policies),
     t("profits.policiesHint")
   );
+  // The payment channels share the row with the totals: the split is read with
+  // the figures it splits, not at the bottom of the report.
+  cards.appendChild(profitChannelCard(report));
   nodes.push(cards);
 
   const days = profitDaysBetween(report.from, report.to);
@@ -10746,9 +10878,22 @@ function profitReportNodes(report) {
       class: "muted profit-period-line",
     })
   );
-  if (report.totals.unpriced > 0) {
+  // The formula in plain words, right under the figures it produced: a walk-in
+  // and a broker policy are both price - Bulins price + profit, only the price
+  // comes from a different place.
+  nodes.push(
+    el("p", t("profits.calcHint"), {
+      class: "muted profit-period-line profit-calc-hint",
+    })
+  );
+  // What the report does and does not count, so nobody expects expenses or
+  // hand-priced products in it.
+  nodes.push(
+    el("p", t("profits.scopeHint"), { class: "muted profit-period-line" })
+  );
+  if (report.unpriced > 0) {
     nodes.push(
-      el("p", fmt(t("profits.unpriced"), { n: report.totals.unpriced }), {
+      el("p", fmt(t("profits.unpriced"), { n: report.unpriced }), {
         class: "profit-warning",
       })
     );
@@ -10771,27 +10916,29 @@ function profitReportNodes(report) {
   const moneyColumn = (key, label) => ({
     key,
     label: `${label} (${currency})`,
-    format: (value) => money(value),
+    format: (value) => profitMoney(value),
   });
-  const warnUnpriced = (row) => (Number(row.unpriced) > 0 ? "warn-row" : "");
 
-  nodes.push(el("h3", t("profits.dailyReport")));
+  // The daily table is the long one, so it folds into its heading; the monthly
+  // table stays out in the open, it has one row per month of the period.
   nodes.push(
-    renderTable(
-      report.days,
-      [
+    profitDailySection(
+      report,
+      renderTable(report.days, [
         {
           key: "date",
           label: t("date"),
           format: (value) => formatDateOnly(value),
         },
-        { key: "policies", label: t("profits.policies") },
+        {
+          key: "policies",
+          label: t("profits.policies"),
+          format: (value) => profitCount(value),
+        },
         moneyColumn("income", t("profits.totalIncome")),
         moneyColumn("bulins", t("profits.bulinsPayment")),
         moneyColumn("profit", t("profits.profit")),
-      ],
-      null,
-      warnUnpriced
+      ])
     )
   );
 
@@ -10805,13 +10952,15 @@ function profitReportNodes(report) {
           label: t("profits.month"),
           format: (value) => dateFieldMonthLabel(`${value}-01`),
         },
-        { key: "policies", label: t("profits.policies") },
+        {
+          key: "policies",
+          label: t("profits.policies"),
+          format: (value) => profitCount(value),
+        },
         moneyColumn("income", t("profits.totalIncome")),
         moneyColumn("bulins", t("profits.bulinsPayment")),
         moneyColumn("profit", t("profits.profit")),
-      ],
-      null,
-      warnUnpriced
+      ]
     )
   );
 
@@ -11026,24 +11175,6 @@ async function profitsView() {
   const calculateBtn = el("button", t("profits.calculate"), { type: "button" });
   calculateBtn.addEventListener("click", runCalculation);
   toolbar.appendChild(calculateBtn);
-
-  const resetBtn = el("button", t("profits.reset"), {
-    type: "button",
-    class: "danger",
-  });
-  resetBtn.addEventListener("click", async () => {
-    const confirmed = await appConfirm(t("profits.resetConfirm"), {
-      danger: true,
-    });
-    if (!confirmed) return;
-    settings.bulins = profitEmptyGrid();
-    settings.profit = profitEmptyGrid();
-    profitSaveSettings(settings);
-    profitSettingsDirty = false;
-    profitSettingsOpen = true;
-    profitsView().catch((err) => toast(err.message, "error"));
-  });
-  toolbar.appendChild(resetBtn);
   settingsBody.appendChild(toolbar);
 
   // Typing only changes the working copy. Nothing is written to localStorage

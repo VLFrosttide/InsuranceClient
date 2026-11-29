@@ -7,9 +7,11 @@
 // is summed in the browser from the policies /admin/insurances already returns.
 // These checks pin:
 //   - the settings round-trip (localStorage, defaults, a broken entry),
-//   - Bulins payment = Bulins price - profit, profit = Price - Bulins payment,
-//   - annulled, deleted and other-currency policies are left out,
-//   - the daily / monthly / per-type / per-duration grouping and totals,
+//   - Bulins payment = Bulins price, profit = price - Bulins price + profit,
+//   - walk-in and broker policies reported apart, each from its own price,
+//   - annulled, deleted, unpriced, other-currency and hand-priced (medical /
+//     civil liability) policies are left out of every figure,
+//   - the daily / monthly / per-type / per-duration / per-channel grouping,
 //   - the day/month/custom period stepping behind the arrow buttons,
 //   - the tab is in the ADMIN navigation only and the section never uploads the
 //     inputs (the single API call is the policy read).
@@ -202,6 +204,8 @@ function policy(overrides) {
     Otomobil: "Automobile",
     Duration: 15,
     CreationDate: "2026-11-02 10:00:00",
+    PaymentType: "Cash",
+    BrokerId: null,
     Annulled: 0,
     Deleted: 0,
     ...overrides,
@@ -254,7 +258,7 @@ check("prices accept a comma and ignore a currency sign", () => {
   eq(Number.isNaN(CTX.profitNumber("  ")), true);
 });
 
-check("Bulins payment = Bulins price - profit; profit = Price - payment", () => {
+check("Bulins payment = Bulins price; profit = price - Bulins price + profit", () => {
   const settings = CTX.profitDefaultSettings();
   settings.bulins.Auto["15"] = "40";
   settings.profit.Auto["15"] = "5";
@@ -262,17 +266,45 @@ check("Bulins payment = Bulins price - profit; profit = Price - payment", () => 
   eq(amounts.type, "Auto");
   eq(amounts.durationKey, "15");
   eq(amounts.priced, true);
+  eq(amounts.broker, false);
   eq(amounts.income, 40);
-  eq(amounts.bulins, 35);
-  eq(amounts.profit, 5);
+  eq(amounts.bulins, 40);
+  eq(amounts.profit, 5, "40 - 40 + 5");
 });
 
-check("a policy with no Bulins price is flagged, not guessed", () => {
+check("a walk-in and a broker policy use their own price", () => {
+  // The example from the shop: a 15-day car policy is 25 EUR for a walk-in and
+  // 21 EUR for the broker Ahmed, Bulins charges 20.45 and our profit is 3.63.
+  const settings = CTX.profitDefaultSettings();
+  settings.bulins.Auto["15"] = "20.45";
+  settings.profit.Auto["15"] = "3.63";
+  const walkIn = CTX.profitPolicyAmounts(policy({ Price: "25.00" }), settings);
+  eq(walkIn.broker, false);
+  eq(walkIn.bulins, 20.45);
+  eq(CTX.profitRound(walkIn.profit), 8.18, "25 - 20.45 + 3.63");
+  const broker = CTX.profitPolicyAmounts(
+    policy({ Price: "21.00", BrokerId: 7, PaymentType: "Broker" }),
+    settings
+  );
+  eq(broker.broker, true);
+  eq(broker.bulins, 20.45);
+  eq(CTX.profitRound(broker.profit), 4.18, "21 - 20.45 + 3.63");
+});
+
+check("a broker is recognised by its id or its payment type", () => {
+  eq(CTX.profitPolicyIsBroker(policy({})), false);
+  eq(CTX.profitPolicyIsBroker(policy({ BrokerId: 7 })), true);
+  eq(CTX.profitPolicyIsBroker(policy({ BrokerId: "7" })), true);
+  eq(CTX.profitPolicyIsBroker(policy({ BrokerId: 0, PaymentType: "Broker" })), true);
+  eq(CTX.profitPolicyIsBroker(policy({ BrokerId: "", PaymentType: "Card" })), false);
+});
+
+check("a policy with no Bulins price is skipped, not guessed", () => {
   const settings = CTX.profitDefaultSettings();
   const amounts = CTX.profitPolicyAmounts(policy({}), settings);
   eq(amounts.priced, false);
   eq(amounts.bulins, 0);
-  eq(amounts.profit, 40, "its income is counted as profit");
+  eq(amounts.profit, 0, "nothing is counted for it");
 });
 
 check("legacy types and durations land in the Other cells", () => {
@@ -285,8 +317,8 @@ check("legacy types and durations land in the Other cells", () => {
   );
   eq(amounts.type, "Other");
   eq(amounts.durationKey, "other");
-  eq(amounts.bulins, 18);
-  eq(amounts.profit, 2);
+  eq(amounts.bulins, 20);
+  eq(amounts.profit, 2, "20 - 20 + 2");
 
   // "Otomobil" is the legacy spelling of a car, so it uses the Auto cells.
   const legacy = CTX.profitPolicyAmounts(
@@ -357,10 +389,41 @@ check("income sums the prices, without annulled, deleted and other currencies", 
   eq(report.currency, "EUR");
   eq(report.totals.policies, 4);
   eq(report.totals.income, 120);
-  eq(report.totals.bulins, 108);
+  eq(report.totals.bulins, 119);
   eq(report.totals.profit, 12);
-  eq(report.totals.unpriced, 0);
+  eq(report.unpriced, 0);
   eq(report.otherCurrency, 1, "the TRY policy is counted separately");
+  // Every fixture policy is a walk-in, so no broker figure is produced.
+  eq(report.walkIn.policies, 4);
+  eq(report.walkIn.profit, 12);
+  eq(report.broker.policies, 0);
+  eq(report.broker.profit, 0);
+});
+
+check("walk-in and broker profit are reported apart", () => {
+  const settings = CTX.profitDefaultSettings();
+  settings.bulins.Auto["15"] = "20.45";
+  settings.profit.Auto["15"] = "3.63";
+  const report = CTX.profitReport(
+    [
+      policy({ BlancNumber: "walk", Price: "25.00" }),
+      policy({
+        BlancNumber: "broker",
+        Price: "21.00",
+        BrokerId: 7,
+        PaymentType: "Broker",
+        CreationDate: "2026-11-02 11:00:00",
+      }),
+    ],
+    settings,
+    "2026-11-02",
+    "2026-11-02"
+  );
+  eq(report.walkIn.profit, 8.18, "25 - 20.45 + 3.63");
+  eq(report.broker.profit, 4.18, "21 - 20.45 + 3.63");
+  eq(report.walkIn.bulins, 20.45);
+  eq(report.broker.bulins, 20.45);
+  eq(report.totals.profit, 12.36, "the two channels add up");
 });
 
 check("medical and civil liability policies are left out of the tariff report", () => {
@@ -386,6 +449,9 @@ check("medical and civil liability policies are left out of the tariff report", 
     40,
     "their hand-typed price is never measured against a border tariff"
   );
+  eq(report.types.length, 1, "no medical / civil row in the breakdowns");
+  eq(report.types[0].type, "Auto");
+  eq(report.walkIn.policies, 1);
   const nodes = CTX.profitReportNodes(report);
   ok(
     nodes.some((node) => node.textContent === "profits.otherKind"),
@@ -405,17 +471,15 @@ check("the daily report groups by calendar day", () => {
     date: "2026-11-02",
     policies: 2,
     income: 80,
-    bulins: 70,
+    bulins: 80,
     profit: 10,
-    unpriced: 0,
   });
   eq(report.days[1], {
     date: "2026-11-05",
     policies: 2,
     income: 40,
-    bulins: 38,
+    bulins: 39,
     profit: 2,
-    unpriced: 0,
   });
   eq(report.bestDay.date, "2026-11-02");
   eq(report.bestDay.profit, 10);
@@ -446,27 +510,100 @@ check("the statistics split the same totals by type and duration", () => {
     "2026-11-30"
   );
   eq(report.types, [
-    { type: "Auto", policies: 3, income: 89, bulins: 79, profit: 10, unpriced: 0 },
-    { type: "Motor", policies: 1, income: 31, bulins: 29, profit: 2, unpriced: 0 },
+    { type: "Auto", policies: 3, income: 89, bulins: 89, profit: 10 },
+    { type: "Motor", policies: 1, income: 31, bulins: 30, profit: 2 },
   ]);
   eq(report.durations, [
-    { duration: "15", policies: 2, income: 80, bulins: 70, profit: 10, unpriced: 0 },
-    { duration: "30", policies: 1, income: 31, bulins: 29, profit: 2, unpriced: 0 },
-    { duration: "90", policies: 1, income: 9, bulins: 9, profit: 0, unpriced: 0 },
+    { duration: "15", policies: 2, income: 80, bulins: 80, profit: 10 },
+    { duration: "30", policies: 1, income: 31, bulins: 30, profit: 2 },
+    { duration: "90", policies: 1, income: 9, bulins: 9, profit: 0 },
   ]);
   eq(CTX.profitMargin(10, 89), "11.2%");
   eq(CTX.profitMargin(0, 0), "");
   eq(CTX.profitRound(2.345), 2.35);
 });
 
-check("unpriced policies are counted and reported", () => {
+check("figures group their thousands so long sums stay readable", () => {
+  eq(CTX.profitMoney(0), "0.00");
+  eq(CTX.profitMoney(999.5), "999.50", "nothing to group below a thousand");
+  eq(CTX.profitMoney(1234.5), "1\u00A0234.50", "a hard space between groups");
+  eq(CTX.profitMoney(1234567.891), "1\u00A0234\u00A0567.89");
+  eq(CTX.profitMoney(-1234.5), "-1\u00A0234.50", "the sign stays in front");
+  eq(CTX.profitCount(1234), "1\u00A0234");
+  eq(CTX.profitCount(12), "12");
+  eq(CTX.profitCount("12"), "12");
+
+  // The same grouping on screen: a seven-figure day shows up grouped in its
+  // card and in its daily row.
   const settings = CTX.profitDefaultSettings();
-  const report = CTX.profitReport([policy({})], settings, "2026-11-02", "2026-11-02");
-  eq(report.totals.policies, 1);
-  eq(report.totals.unpriced, 1);
-  eq(report.totals.bulins, 0);
-  eq(report.totals.profit, 40);
-  eq(report.days[0].unpriced, 1);
+  settings.bulins.Auto["15"] = "0";
+  const report = CTX.profitReport(
+    [policy({ Price: "1234567.89" })],
+    settings,
+    "2026-11-02",
+    "2026-11-02"
+  );
+  const nodes = CTX.profitReportNodes(report);
+  const cards = nodes.find((node) => node.className === "stat-grid");
+  eq(cards.children[0].children[1].textContent, "1\u00A0234\u00A0567.89 EUR");
+  const tables = [];
+  walk({ children: nodes }, (node) => {
+    if (node.tagName === "TABLE") tables.push(node);
+  });
+  // tables[0] is the channel card's; tables[1] is the daily report.
+  eq(
+    tables[1].children[1].children[0].children[2].textContent,
+    "1\u00A0234\u00A0567.89",
+    "the daily income is grouped too"
+  );
+});
+
+check("unpriced policies are left out of every figure", () => {
+  const settings = CTX.profitDefaultSettings();
+  settings.bulins.Auto["15"] = "40";
+  const report = CTX.profitReport(
+    [
+      policy({ BlancNumber: "priced", Price: "45.00" }),
+      // Motor 15 has no Bulins price in these settings.
+      policy({ BlancNumber: "unpriced", Otomobil: "Motor", Price: "80.00" }),
+    ],
+    settings,
+    "2026-11-02",
+    "2026-11-02"
+  );
+  eq(report.unpriced, 1);
+  eq(report.totals, { policies: 1, income: 45, bulins: 40, profit: 5 });
+  eq(report.walkIn, { policies: 1, income: 45, bulins: 40, profit: 5 });
+  eq(report.broker, { policies: 0, income: 0, bulins: 0, profit: 0 });
+  eq(report.days, [
+    {
+      date: "2026-11-02",
+      policies: 1,
+      income: 45,
+      bulins: 40,
+      profit: 5,
+    },
+  ]);
+  eq(report.types, [
+    { type: "Auto", policies: 1, income: 45, bulins: 40, profit: 5 },
+  ]);
+  eq(report.durations, [
+    { duration: "15", policies: 1, income: 45, bulins: 40, profit: 5 },
+  ]);
+  const nodes = CTX.profitReportNodes(report);
+  const warning = nodes.find((node) => node.className === "profit-warning");
+  ok(warning, "the skipped policy is mentioned");
+  ok(String(warning.textContent).includes("1"), "the note carries the count");
+
+  // With no prices at all every figure stays at zero.
+  const empty = CTX.profitReport(
+    [policy({})],
+    CTX.profitDefaultSettings(),
+    "2026-11-02",
+    "2026-11-02"
+  );
+  eq(empty.totals, { policies: 0, income: 0, bulins: 0, profit: 0 });
+  eq(empty.days, []);
 });
 
 // ---------------------------------------------------------------------------
@@ -513,7 +650,7 @@ check("the arrows step a day, a month or a whole custom range", () => {
 // ---------------------------------------------------------------------------
 // Rendering (real builders + real renderTable, on the tiny DOM above)
 // ---------------------------------------------------------------------------
-check("the report renders four summary cards and four tables", () => {
+check("the totals, the channel card, the folded daily table and the statistics render", () => {
   const report = CTX.profitReport(
     policies,
     reportSettings(),
@@ -523,30 +660,119 @@ check("the report renders four summary cards and four tables", () => {
   const nodes = CTX.profitReportNodes(report);
   const grids = nodes.filter((node) => node.className === "stat-grid");
   eq(grids.length, 2, "summary cards + statistics cards");
-  eq(grids[0].children.length, 4, "income, Bulins payment, profit, policies");
+  eq(
+    grids[0].children.length,
+    5,
+    "income, Bulins payment, profit, policies + the channel card"
+  );
   eq(grids[0].children[0].children[0].textContent, "profits.totalIncome");
+  eq(grids[0].children[0].children[1].textContent, "120.00 EUR");
   eq(grids[0].children[1].children[0].textContent, "profits.bulinsPayment");
+  eq(
+    grids[0].children[1].children[1].textContent,
+    "119.00 EUR",
+    "the Bulins payment is the sum of the Bulins prices"
+  );
   eq(grids[0].children[2].children[0].textContent, "profits.profit");
+  eq(grids[0].children[2].children[1].textContent, "12.00 EUR");
+  // The channels are a card of their own in the row of totals, with the same
+  // six columns as the other breakdown tables.
+  const channelCard = grids[0].children[4];
+  ok(
+    String(channelCard.className).includes("profit-channel-card"),
+    "the channel breakdown is a card of the summary grid"
+  );
+  eq(channelCard.children[0].textContent, "profits.byChannel");
+  const channelTable = channelCard.children[1];
+  eq(channelTable.tagName, "TABLE", "the card holds one row per channel");
+  eq(channelTable.children[0].children[0].children.length, 6, "six columns");
+  const channelRows = channelTable.children[1].children;
+  eq(channelRows.length, 2, "walk-ins and brokers, even when one is empty");
+  eq(channelRows[0].children[0].textContent, "profits.walkIn");
+  eq(channelRows[0].children[1].textContent, "4", "all four policies are walk-ins");
+  eq(channelRows[0].children[4].textContent, "12.00", "walk-in profit");
+  eq(channelRows[1].children[0].textContent, "profits.broker");
+  eq(channelRows[1].children[4].textContent, "0.00", "no broker profit");
+  // The statistics do not repeat the channels: they open with the best day.
+  eq(
+    grids[1].children.length,
+    6,
+    "best day, best month, selling days and the three averages"
+  );
+  eq(grids[1].children[0].children[0].textContent, "profits.bestDay");
+  ok(
+    nodes.some(
+      (node) =>
+        typeof node.className === "string" &&
+        node.className.includes("profit-calc-hint") &&
+        node.textContent === "profits.calcHint"
+    ),
+    "the profit formula is spelled out under the cards"
+  );
 
   const tables = [];
   walk({ children: nodes }, (node) => {
     if (node.tagName === "TABLE") tables.push(node);
   });
-  eq(tables.length, 4, "daily, monthly, by type, by duration");
-  const dailyRows = tables[0].children[1].children;
+  eq(
+    tables.length,
+    5,
+    "channel card, daily, monthly, by type, by duration"
+  );
+  ok(tables[0] === channelTable, "the channel card's table comes first");
+  const dailyRows = tables[1].children[1].children;
   eq(dailyRows.length, 2, "the two selling days of the period");
-  eq(dailyRows[0].children[1].textContent, 2, "two policies on 02-11");
+  eq(dailyRows[0].children[1].textContent, "2", "two policies on 02-11");
   eq(dailyRows[0].children[4].textContent, "10.00", "profit on 02-11");
-  const monthlyRows = tables[1].children[1].children;
+  const monthlyRows = tables[2].children[1].children;
   eq(monthlyRows.length, 1, "one month in the period");
   eq(monthlyRows[0].children[4].textContent, "12.00", "the month's profit");
-  const typeRows = tables[2].children[1].children;
+  const typeRows = tables[3].children[1].children;
   eq(typeRows.length, 2, "Auto and Motor");
   eq(typeRows[0].children[0].textContent, "vehicle.Automobile");
   eq(typeRows[0].children[5].textContent, "11.2%", "Auto margin");
+  const durationRows = tables[4].children[1].children;
+  eq(durationRows.length, 3, "the three durations of the fixture");
   ok(
     nodes.some((node) => node.textContent === "profits.otherCurrency"),
     "the excluded other-currency policy is mentioned"
+  );
+});
+
+check("the daily report is a fold that starts closed and keeps its day count", () => {
+  const report = CTX.profitReport(
+    policies,
+    reportSettings(),
+    "2026-11-01",
+    "2026-11-30"
+  );
+  const nodes = CTX.profitReportNodes(report);
+  const fold = nodes.find(
+    (node) =>
+      node.tagName === "DETAILS" &&
+      String(node.className).includes("collapsible-section")
+  );
+  ok(fold, "the daily report is a <details> section");
+  eq(fold.open, false, "it starts folded, like the Current cash sections");
+  eq(fold.children[0].tagName, "SUMMARY", "the heading is the click target");
+  eq(fold.children[0].textContent, "profits.dailyReport");
+  ok(
+    String(fold.children[0].children[0].textContent).includes("2"),
+    "the heading keeps the two selling days in view"
+  );
+  eq(fold.children[1].className, "collapsible-body", "the table sits in the fold");
+  eq(
+    fold.children[1].children.filter((node) => node.tagName === "TABLE").length,
+    1,
+    "one daily table inside the fold"
+  );
+  // The monthly report is not folded: it holds one row per month.
+  ok(
+    nodes.some(
+      (node) =>
+        node.tagName === "H3" && node.textContent === "profits.monthlyReport"
+    ),
+    "the monthly report keeps its heading"
   );
 });
 
@@ -632,6 +858,10 @@ check("the inputs are stored locally and never uploaded", () => {
   );
   ok(!profitsBlock.includes("fetch("), "nothing is posted anywhere");
   ok(
+    !profitsBlock.includes("/cash") && !profitsBlock.includes("/expenses"),
+    "cash expenses are never read into the report"
+  );
+  ok(
     profitsBlock.includes("the local inputs (never uploaded)"),
     "the inputs are marked as local-only"
   );
@@ -668,6 +898,11 @@ check("typing changes the working copy; Calculate saves and recalculates", () =>
     view.includes('t("profits.calculate")'),
     "the button is labelled"
   );
+  // The "Clear all prices" button is gone: the grid is edited and saved in
+  // place, so the report must not be wipeable by one click.
+  ok(!view.includes("resetBtn"), "no reset button is built");
+  ok(!view.includes("profits.reset"), "no reset label is referenced");
+  ok(!common.includes('"profits.reset":'), "the reset strings are gone");
 });
 
 check("the view keeps both pickers and an arrow on each side", () => {
@@ -715,7 +950,19 @@ check("every label exists in both languages and the styles are shipped", () => {
     "profits.otherCurrency",
     "profits.calculate",
     "profits.unsaved",
-    "profits.resetConfirm",
+    "profits.settingsHint",
+    "profits.profitHint",
+    "profits.bulinsPaymentHint",
+    "profits.calcHint",
+    "profits.scopeHint",
+    "profits.walkIn",
+    "profits.broker",
+    "profits.walkInProfit",
+    "profits.walkInProfitHint",
+    "profits.brokerProfit",
+    "profits.brokerProfitHint",
+    "profits.channel",
+    "profits.byChannel",
   ]) {
     const pattern = new RegExp(`"${key.replace(/\./g, "\\.")}":`, "g");
     eq((common.match(pattern) || []).length, 2, `${key} has an EN and a BG string`);
@@ -726,6 +973,8 @@ check("every label exists in both languages and the styles are shipped", () => {
     ".profit-date-nav",
     ".profit-settings-card",
     ".profit-input-table",
+    ".profit-channel-card",
+    ".profit-report .collapsible-section",
   ]) {
     ok(css.includes(rule), `${rule} is styled`);
   }

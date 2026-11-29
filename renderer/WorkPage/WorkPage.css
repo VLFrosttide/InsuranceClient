@@ -1719,6 +1719,36 @@ input[type="file"].hidden {
 .profit-report h3 {
   margin-top: 24px;
 }
+/* A grouped figure ("1 234 567.89 EUR") is one unbreakable run - the hard spaces
+   keep it whole - so it may only split when it would otherwise spill out of its
+   card. */
+.profit-report .stat-card .big {
+  overflow-wrap: anywhere;
+}
+/* The daily table folds into its heading (the Current cash ledger sections do
+   the same): a month of selling days is the longest table of the tab, and the
+   cards above it already carry the totals. */
+.profit-report .collapsible-section {
+  margin: 24px 0 14px;
+}
+/* The "By payment channel" card sits in the row of totals but holds a table, so
+   it takes the whole width of the grid instead of one 220px cell. */
+.profit-channel-card {
+  grid-column: 1 / -1;
+}
+.profit-channel-card table {
+  margin: 0;
+}
+.profit-channel-card th,
+.profit-channel-card td {
+  padding: 6px 8px;
+  font-size: 13px;
+}
+.profit-channel-card tbody th {
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+}
 .profit-period-line {
   margin: -6px 0 12px;
   font-size: 13px;
