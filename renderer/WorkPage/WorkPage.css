@@ -139,9 +139,9 @@ body {
   font-weight: 600;
 }
 
-/* A balance card that starts folded (Hand-over statistics, Drawers, Daily
-   report). The summary is the card's heading; its other children are shown
-   only when it is opened. */
+/* A balance card that starts folded (Hand over statistics, Daily report). The
+   summary is the card's heading; its other children are shown only when it is
+   opened. */
 .balance-card.folded-card {
   padding: 0;
 }
@@ -168,21 +168,40 @@ body {
   color: var(--muted);
 }
 
+/* The cards of the Current cash tab. Every card and column has a fixed
+   width, so folding a report open or shut never rewraps the row: the cards
+   keep their place (and their tops stay aligned) whether they are open or
+   closed, instead of jumping to another line when a figure makes one wider. */
 .cash-cards {
   display: flex;
   flex-wrap: wrap;
   gap: 16px;
   align-items: flex-start;
+  align-content: flex-start;
   margin-bottom: 14px;
 }
-.cash-cards-left {
+.cash-cards-left,
+.cash-cards-stack {
   display: flex;
   flex-direction: column;
-  min-width: 220px;
-  max-width: 360px;
+  flex: 0 0 320px;
+  width: 320px;
+  min-width: 0;
+  max-width: 320px;
 }
-.cash-cards-left .balance-card:last-child {
+.cash-cards-left .balance-card:last-child,
+.cash-cards-stack .balance-card:last-child {
   margin-bottom: 0;
+}
+.cash-cards > .balance-card {
+  flex: 0 0 320px;
+  width: 320px;
+  max-width: 320px;
+}
+.cash-cards-left > .balance-card,
+.cash-cards-stack > .balance-card {
+  width: 100%;
+  max-width: 100%;
 }
 /* The cash cards are navigation, not text: a click must never select their
    figures while it scrolls to the matching table. */
@@ -200,11 +219,10 @@ body {
   box-shadow: 0 0 0 1px var(--accent) inset;
   outline: none;
 }
+/* The folded reports (Hand over statistics, Daily report) keep the same width
+   open or closed: the .cash-cards rules above size them, so they never move. */
 .daily-report {
-  min-width: 260px;
-}
-.drawers-card {
-  min-width: 260px;
+  min-width: 0;
 }
 /* Sub-headings inside the Daily report card split the figures into the
    insurance-number statistic and the insurance-money statistic. */
@@ -352,6 +370,12 @@ body {
    it is tellable from the cash and broker cards at a glance. */
 .balance-card.expenses-card {
   border-color: rgba(196, 84, 84, 0.35);
+}
+
+/* The Hand-overs card borrows the amber of the hand-over rows: money that left
+   the drawer to a person, but is not an expense. */
+.balance-card.handovers-card {
+  border-color: rgba(196, 154, 84, 0.35);
 }
 
 /* Light row tints for the cash ledger tables. Deliberately soft: the colour has

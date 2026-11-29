@@ -2331,10 +2331,10 @@ function collapsibleSection(title, count, nodes, breakdown, foldKey) {
 }
 
 // A balance card that starts FOLDED. The heading is the summary; clicking it
-// unfolds the figures. Used for the three big Current cash reports so a busy
-// day does not fill the screen before anything is asked for. options.foldKey
-// lets the tab keep the card as the user left it across a day/branch change
-// (see applyCashFoldState).
+// unfolds the figures. Used for the big Current cash reports so a busy day does
+// not fill the screen before anything is asked for. options.foldKey lets the tab
+// keep the card as the user left it across a day/branch change (see
+// applyCashFoldState).
 function foldedCard(title, options = {}) {
   const details = el("details", null, {
     class: `balance-card folded-card${options.className ? ` ${options.className}` : ""}`,
@@ -4283,8 +4283,6 @@ const cashTableSort = {
   cashInsurances: { key: null, dir: "desc" },
   resets: { key: null, dir: "desc" },
   handovers: { key: null, dir: "desc" },
-  bankHistory: { key: null, dir: "desc" },
-  bankHandovers: { key: null, dir: "desc" },
 };
 
 // True when a per-currency balance object holds anything besides zero.
@@ -4302,6 +4300,22 @@ function cashRowsTotal(rows) {
   }
   total.EUR = Math.round(total.EUR * 100) / 100;
   total.TRY = Math.round(total.TRY * 100) / 100;
+  return total;
+}
+
+// The day's per-currency total of one cash-ledger type (e.g. "handover"). The
+// rows are the server's `transactions` list of the picked branch and day, so the
+// Hand-overs card and the list under it always show the same money. A type the
+// list does not hold totals to zeros - the card never invents a figure.
+function cashTransactionsTotal(rows, type) {
+  const total = { EUR: 0, TRY: 0 };
+  for (const row of rows || []) {
+    if (!row || String(row.Type) !== type) continue;
+    const currency = String(row.Currency || "EUR").toUpperCase();
+    if (!(currency in total)) total[currency] = 0;
+    const amount = (Number(total[currency]) || 0) + (Number(row.Amount) || 0);
+    total[currency] = Math.round(amount * 100) / 100;
+  }
   return total;
 }
 
@@ -4450,25 +4464,19 @@ async function currentCashView(overrideBranch, overrideDate) {
   const dailyQuery =
     `/currentcash/daily?date=${encodeURIComponent(date)}` +
     `&tzOffset=${tzOffset}`;
-  const [data, daily, dailyAll, bank] = await Promise.all([
+  const [data, daily, dailyAll] = await Promise.all([
     api(
       `/currentcash?branch=${encodeURIComponent(branch)}` +
         `&date=${encodeURIComponent(date)}` +
         `&tzOffset=${tzOffset}`
     ),
-    // Branch-scoped daily figures: the Drawers card needs this branch's
-    // available cash, broker top-ups and card payments.
+    // Branch-scoped daily figures: the Available cash card needs this branch's
+    // available cash.
     api(`${dailyQuery}&branch=${encodeURIComponent(branch)}`),
     // Country-wide daily figures for the Daily report card. The counts were
     // always country-wide; this call makes the money statistic country-wide
     // too instead of showing the selected branch only.
     api(dailyQuery),
-    // The company bank account is admin-only. The server refuses the call for
-    // anyone else, so it is simply not requested. A server that does not have
-    // the endpoint yet must not take the whole cash screen down with it.
-    isAdmin
-      ? api(`/bank?tzOffset=${tzOffset}`).catch(() => null)
-      : Promise.resolve(null),
   ]);
 
   // A newer load (branch or date switch) started while this one was in flight;
@@ -4506,15 +4514,21 @@ async function currentCashView(overrideBranch, overrideDate) {
   }
 
   // Balance cards are shortcuts to the ledger below them. Every role gets the
-  // Available cash and Card balance cards; the card titles carry no branch
-  // name (the heading above the row already says which branch is shown).
+  // Available cash, Card balance and Cash from brokers cards; the card titles
+  // carry no branch name (the heading above the row already says which branch
+  // is shown).
+  //
+  // The cards sit in fixed-width columns so folding one open or shut never
+  // reflows the row: a card keeps its place whether it is open or closed.
   const cardsRow = el("div", null, { class: "cash-cards" });
   const leftCol = el("div", null, { class: "cash-cards-left" });
+  // Expenses and Hand-overs share one column, so the Hand-overs card sits
+  // directly under the Expenses one.
+  const moneyCol = el("div", null, { class: "cash-cards-stack" });
   // Kept in variables (rather than only inside the blocks below) so each card
   // can be wired to its ledger section once the sections exist.
   let balanceCard = null;
   let cardCard = null;
-  let bankCard = null;
 
   // The branch's cash drawer, derived from its cash policies and manual
   // movements for the picked day (the day picker below switches it).
@@ -4523,39 +4537,23 @@ async function currentCashView(overrideBranch, overrideDate) {
   fillBalanceCard(balanceCard, daily.availableCash || {});
   leftCol.appendChild(balanceCard);
 
-  // Cash from brokers: the money brokers handed over at this branch on the
-  // picked day. A top-up counts on the date and time entered when it was
-  // recorded, so a historical correction stays on its own day instead of
-  // raising today's figure. It is kept apart from the cash drawer above (a
-  // broker top-up no longer increases Available cash) and is shown to everyone,
-  // admins included.
-  const brokerCashCard = el("div", null, { class: "balance-card" });
-  brokerCashCard.appendChild(el("h3", t("cashFromBrokers")));
-  fillBalanceCard(brokerCashCard, data.brokerCash);
-  leftCol.appendChild(brokerCashCard);
-
   // The branch's card balance - cleared together with the cash by "Reset to 0".
   cardCard = el("div", null, { class: "balance-card" });
   cardCard.appendChild(el("h3", t("cardBalance")));
   cardCard.appendChild(el("p", money(data.cardBalance), { class: "big" }));
   leftCol.appendChild(cardCard);
 
-  // The company bank account is visible to admins only. It is a monthly figure
-  // and does not follow the branch selector.
-  if (isAdmin && bank) {
-    bankCard = el("div", null, {
-      class: "balance-card bank-card",
-      title: t("bankAccountHint"),
-    });
-    bankCard.appendChild(el("h3", t("bankAccount")));
-    fillBalanceCard(bankCard, bank.balance);
-    bankCard.appendChild(
-      el("p", fmt(t("bankMonthLabel"), { month: bank.month }), {
-        class: "muted",
-      })
-    );
-    leftCol.appendChild(bankCard);
-  }
+  // Cash from brokers: the money brokers handed over at this branch on the
+  // picked day. A top-up counts on the date and time entered when it was
+  // recorded, so a historical correction stays on its own day instead of
+  // raising today's figure. It is kept apart from the cash drawer above (a
+  // broker top-up no longer increases Available cash) and is shown to everyone,
+  // admins included. It is the LAST card of the column, right under the card
+  // balance.
+  const brokerCashCard = el("div", null, { class: "balance-card" });
+  brokerCashCard.appendChild(el("h3", t("cashFromBrokers")));
+  fillBalanceCard(brokerCashCard, data.brokerCash);
+  leftCol.appendChild(brokerCashCard);
   cardsRow.appendChild(leftCol);
 
   // Expenses: the money this branch spent out of its drawer on the picked day
@@ -4571,7 +4569,23 @@ async function currentCashView(overrideBranch, overrideDate) {
   });
   expensesCard.appendChild(el("h3", t("expenses")));
   fillBalanceCard(expensesCard, data.totalExpences);
-  cardsRow.appendChild(expensesCard);
+  moneyCol.appendChild(expensesCard);
+
+  // Hand-overs: the money given to a person out of this branch's drawer on the
+  // picked day. It is neither a sale nor an expense, so it has its own card
+  // directly under the Expenses one; the individual entries stay in the
+  // collapsible Handed over cash list below. Only the hand-overs GIVEN that day
+  // are summed (a returned one is a different ledger row and is not netted
+  // here), and the figure follows the day picker like every other card.
+  const dayHandovers = cashTransactionsTotal(data.transactions, "handover");
+  const handoversCard = el("div", null, {
+    class: "balance-card handovers-card",
+    title: t("dayHandoversHint"),
+  });
+  handoversCard.appendChild(el("h3", t("dayHandovers")));
+  fillBalanceCard(handoversCard, dayHandovers);
+  moneyCol.appendChild(handoversCard);
+  cardsRow.appendChild(moneyCol);
 
   // A row inside a report card. `extraClass` lets a sub-figure be indented
   // under the total it belongs to.
@@ -4709,66 +4723,26 @@ async function currentCashView(overrideBranch, overrideDate) {
     cardsRow.appendChild(handoverCard);
   }
 
-  // Drawers: where this branch's money sits at the end of the picked day -
-  // the cash drawer (derived from its policies), the money brokers handed over,
-  // and the card side (the day's card payments and the live card balance). It
-  // was previously mixed into the Daily report card; keeping it apart lets the
-  // report talk only about insurances.
-  const drawersCard = foldedCard(t("drawers"), {
-    foldKey: "drawers",
-    className: "drawers-card",
-  });
-  drawersCard.appendChild(
-    dailyStat(
-      fmt(t("availableCashBranch"), {
-        branch: branch || t("unknownBranch"),
-      }),
-      renderCashBalances(daily.availableCash || {}),
-      t("availableCashHint")
-    )
-  );
-  drawersCard.appendChild(
-    dailyStat(
-      t("manualBrokerIncreases"),
-      renderCashBalances(daily.cashFromBrokers || {}),
-      t("manualBrokerIncreasesHint")
-    )
-  );
-  // Card payments come back as one row per branch (only the selected branch
-  // when a branch is passed), so sum the rows into a single per-currency line.
-  drawersCard.appendChild(
-    dailyStat(
-      t("cardPayments"),
-      renderCashBalances(cashRowsTotal(daily.cardPayments)),
-      t("cardPaymentsHint")
-    )
-  );
-  // The branch's live card balance (what the removed Card tab used to show).
-  // The day's card payments above explain how much of it came in on that day;
-  // the card balance itself is cleared by the branch's "End shift".
-  drawersCard.appendChild(
-    dailyStat(t("cardBalance"), money(data.cardBalance), t("cardBalanceHint"))
-  );
-  cardsRow.appendChild(drawersCard);
-
   // Daily report: country-wide insurance statistics for the picked day. It is
   // independent of the branch selector above - insurances and money are
   // counted across ALL branches. The two halves are the number of insurances
   // and the money they brought in.
   //
   // Every money line is the price of the policies created on that day, split by
-  // payment channel: walk-in cash, walk-in card and broker-funded. Their sum is
-  // the day's Total daily balance, so the three sub-lines always add up to the
-  // total shown above them.
+  // payment channel: walk-in cash, walk-in card and broker-funded. The walk-in
+  // card line is the plain sum of the prices of the day's walk-in card
+  // insurances (the server sends them at their full price), so it is exactly
+  // that: all walk-in card insurance prices added together.
+  //
+  // The total is the sum of those three lines, so the figures on the card always
+  // add up to the total shown above them.
   const walkInCash = cashRowsTotal(dailyAll.cashPayments);
   const walkInCard = cashRowsTotal(dailyAll.cardPayments);
   const brokerInsuranceMoney = cashRowsTotal(dailyAll.brokerBalance);
-  const totalDailyBalance =
-    dailyAll.totalDailyBalance ||
-    sumCashBalances(
-      sumCashBalances(walkInCash, walkInCard),
-      brokerInsuranceMoney
-    );
+  const totalDailyBalance = sumCashBalances(
+    sumCashBalances(walkInCash, walkInCard),
+    brokerInsuranceMoney
+  );
 
   const dailyCard = foldedCard(t("dailyReport"), {
     foldKey: "dailyReport",
@@ -5119,60 +5093,6 @@ async function currentCashView(overrideBranch, overrideDate) {
       t("undoHandoverSubmit")
     );
     openModal(fmt(t("undoHandoverTitle"), { i: handover.id }), form);
-  }
-
-  // Hand money over OUT of the company bank account. Admin only, like the bank
-  // balance itself. The picked day and 24-hour clock become the hand-over's
-  // CreatedAt, so a correction can be bookkept on the moment it happened.
-  function openBankHandoverForm() {
-    if (!isAdmin) return;
-    const spec = [
-      { key: "amount", label: t("amount"), type: "number", value: "" },
-      {
-        key: "currency",
-        label: t("currency"),
-        type: "select",
-        options: CASH_CURRENCY_OPTIONS,
-        value: "EUR",
-      },
-      {
-        key: "Recipient",
-        label: t("handedTo"),
-        value: "",
-        placeholder: t("handedToPlaceholder"),
-      },
-      { key: "reason", label: t("reason"), value: "" },
-      {
-        key: "date",
-        label: t("handoverDate"),
-        type: "datetime-local",
-        value: localDateTimeInputNow(),
-        max: localDateString(),
-      },
-    ];
-    const form = buildForm(
-      spec,
-      async (payload) => {
-        const picked = payload.date;
-        payload.CreatedAt = brokerMovementCreatedAt(picked);
-        if (picked) {
-          const parts = dateFieldParseDateTime(picked);
-          payload.date = parts.iso;
-          payload.time = parts.time;
-        }
-        payload.TzOffset = -new Date().getTimezoneOffset();
-        await api("/bank/handover", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-        toast(t("bankHandoverRecorded"), "success");
-        closeModal();
-        currentCashView(branch, date);
-      },
-      t("bankHandOver")
-    );
-    openModal(t("bankHandOver"), form);
   }
 
   // The hover "Edit insurance" of every policy row on this screen. The row IS
@@ -5702,111 +5622,6 @@ async function currentCashView(overrideBranch, overrideDate) {
     "resets"
   );
 
-  // The company bank account. Admin only: its balance and hand-overs are never
-  // built for a worker. It is monthly, so it does not follow the day picker.
-  let bankSection = null;
-  if (isAdmin && bank) {
-    const bankHandoversTable = sortableTable(
-      bank.handovers || [],
-      [
-        {
-          key: "Amount",
-          label: t("amount"),
-          format: (v) => money(v),
-          cellClass: amountCellClass,
-          sortType: "number",
-        },
-        { key: "Currency", label: t("currency"), sortType: "text" },
-        { key: "Recipient", label: t("handedTo"), sortType: "text" },
-        { key: "Reason", label: t("reason"), sortType: "text" },
-        { key: "Author", label: t("user"), sortType: "text" },
-        {
-          key: "CreatedAt",
-          label: t("created"),
-          format: (v) => formatDateTime(v),
-          sortType: "date",
-        },
-      ],
-      null,
-      (row) =>
-        cashLedgerRowClass("handover", row.Amount, row.Currency, row.Reason),
-      undefined,
-      { sort: cashTableSort.bankHandovers }
-    );
-    const bankHistoryTable = sortableTable(
-      bank.history || [],
-      [
-        { key: "Month", label: t("bankMonth"), sortType: "text" },
-        {
-          key: "CashKept",
-          label: t("bankCashKept"),
-          format: (v) => renderCashBalances(v),
-          sortType: "text",
-        },
-        {
-          key: "BrokerIncreases",
-          label: t("bankBrokerIncreases"),
-          format: (v) => renderCashBalances(v),
-          sortType: "text",
-        },
-        {
-          key: "HandedOver",
-          label: t("bankHandedOver"),
-          format: (v) => renderCashBalances(v),
-          sortType: "text",
-        },
-        {
-          key: "Balance",
-          label: t("bankClosingBalance"),
-          format: (v) => renderCashBalances(v),
-          sortType: "text",
-        },
-      ],
-      null,
-      undefined,
-      undefined,
-      { sort: cashTableSort.bankHistory }
-    );
-    const bankHandoverBtn = el("button", t("bankHandOver"), {
-      class: "secondary",
-    });
-    bankHandoverBtn.addEventListener("click", openBankHandoverForm);
-    bankSection = collapsibleSection(
-      fmt(t("bankAccountMonth"), { month: bank.month }),
-      (bank.handovers || []).length,
-      [
-        el("p", t("bankAccountHint"), { class: "muted" }),
-        dailyStat(
-          t("bankCashKept"),
-          renderCashBalances(bank.cashKept),
-          t("bankCashKeptHint")
-        ),
-        dailyStat(
-          t("bankBrokerIncreases"),
-          renderCashBalances(bank.brokerIncreases),
-          t("bankBrokerIncreasesHint")
-        ),
-        dailyStat(
-          t("bankHandedOver"),
-          renderCashBalances(bank.handedOver),
-          t("bankHandedOverHint")
-        ),
-        dailyStat(
-          t("bankBalance"),
-          renderCashBalances(bank.balance),
-          t("bankAccountHint")
-        ),
-        bankHandoverBtn,
-        dailyGroup(t("bankHandovers")),
-        bankHandoversTable,
-        dailyGroup(t("bankHistory")),
-        bankHistoryTable,
-      ],
-      undefined,
-      "bank"
-    );
-  }
-
   // A card is a shortcut to its table, but only when it has something to show:
   // a zero balance leaves the card inert.
   activateCashCard(
@@ -5831,17 +5646,17 @@ async function currentCashView(overrideBranch, overrideDate) {
     Number(data.cardBalance) !== 0
   );
   activateCashCard(
-    bankCard,
-    bankSection,
-    Boolean(
-      bank &&
-        (hasNonZeroCash(bank.balance) || (bank.handovers || []).length > 0)
-    )
-  );
-  activateCashCard(
     expensesCard,
     expensesSection,
     hasNonZeroCash(data.totalExpences)
+  );
+  // The Hand-overs card opens the Handed over cash list, which only exists for
+  // admins (it is where a hand-over is undone). For everybody else the card
+  // stays a plain figure.
+  activateCashCard(
+    handoversCard,
+    handoverSection,
+    hasNonZeroCash(dayHandovers)
   );
 
   // Everything is built. Re-open the folds that were open before the rebuild
@@ -5857,7 +5672,6 @@ async function currentCashView(overrideBranch, overrideDate) {
       expensesSection,
       handoverSection,
       resetsSection,
-      bankSection,
     ],
     openFolds,
     refreshing
@@ -5879,8 +5693,7 @@ async function currentCashView(overrideBranch, overrideDate) {
     brokerCashSection,
     expensesSection,
     ...(handoverSection ? [handoverSection] : []),
-    resetsSection,
-    ...(bankSection ? [bankSection] : [])
+    resetsSection
   );
 }
 
@@ -11938,12 +11751,17 @@ function salaryCardNode(employee, periodKey, handlers, index) {
   );
   const ident = el("div", null, { class: "salary-ident" });
   ident.appendChild(el("h3", name));
+  // The position says what the person does (a driver, a cleaner, ...). A
+  // worker whose account is on the payroll may have none, so the kind of
+  // person is shown instead - the card never leaves that line empty.
+  const position = String((employee && employee.position) || "").trim();
   ident.appendChild(
     el(
       "p",
-      employee.kind === "employee"
-        ? t("salary.kindEmployee")
-        : t("salary.kindWorker"),
+      position ||
+        (employee.kind === "employee"
+          ? t("salary.kindEmployee")
+          : t("salary.kindWorker")),
       { class: "muted salary-ident-meta" }
     )
   );
@@ -12191,7 +12009,17 @@ function salaryHistoryModal(employee) {
   function paint() {
     return api(`/admin/payroll/employees/${employee.id}/history`).then((data) => {
       const months = (data && data.months) || [];
-      host.replaceChildren(months.map(salaryMonthNode));
+      // The month blocks are <details> elements, so the array has to be spread:
+      // passing it as one argument to replaceChildren() turns it into a text
+      // node ("[object HTMLDetailsElement]") instead of drawing the months.
+      host.replaceChildren(...months.map(salaryMonthNode));
+      // A person hired now has no finished month yet: say so instead of leaving
+      // an empty window.
+      if (!months.length) {
+        host.appendChild(
+          el("p", t("salary.historyEmpty"), { class: "muted salary-empty" })
+        );
+      }
       // The card behind the window shows the same month: keep it in step.
       refreshEmployeesView();
     });
@@ -12262,7 +12090,8 @@ function salaryHistoryModal(employee) {
   return paint();
 }
 
-// Add somebody who is paid but has no account (a driver, a cleaner, ...).
+// Add somebody who is paid but has no account (a driver, a cleaner, ...). Every
+// person has a name, the position they work in and a base salary.
 function salaryEmployeeForm() {
   const form = buildForm(
     [
@@ -12271,6 +12100,13 @@ function salaryEmployeeForm() {
         label: t("salary.employeeName"),
         type: "text",
         placeholder: t("salary.employeeNameHint"),
+        value: "",
+      },
+      {
+        key: "position",
+        label: t("salary.position"),
+        type: "text",
+        placeholder: t("salary.positionHint"),
         value: "",
       },
       {
@@ -12288,10 +12124,19 @@ function salaryEmployeeForm() {
         toast(t("salary.errName"), "error");
         return;
       }
+      const position = String(payload.position || "").trim();
+      if (!position) {
+        toast(t("salary.errPosition"), "error");
+        return;
+      }
       await api("/admin/payroll/employees", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, baseSalary: Number(payload.base) }),
+        body: JSON.stringify({
+          name,
+          position,
+          baseSalary: Number(payload.base),
+        }),
       });
       toast(fmt(t("salary.employeeAdded"), { n: name }), "success");
       closeModal();

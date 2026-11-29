@@ -80,6 +80,7 @@ function resetFixtures() {
       Kind: "worker",
       Username: "worker1",
       Name: "worker1",
+      Position: "",
       BaseSalary: 2000,
       Active: 1,
       Deleted: 0,
@@ -89,6 +90,7 @@ function resetFixtures() {
       Kind: "employee",
       Username: null,
       Name: "Ivan (driver)",
+      Position: "Driver",
       BaseSalary: 1700,
       Active: 1,
       Deleted: 0,
@@ -132,6 +134,7 @@ function joinedPayrollRow(row) {
     Kind: row.Kind,
     Username: row.Username,
     Name: row.Name,
+    Position: row.Position || "",
     BaseSalary: row.BaseSalary,
     Active: row.Active,
     UserRole: user ? user.Role : null,
@@ -188,8 +191,9 @@ const fakeDb = {
     }
     if (
       q.startsWith(
-        "insert into payroll_employees (kind, username, name, basesalary, createdby)"
-      )
+        "insert into payroll_employees (kind, username, name, position, basesalary, createdby)"
+      ) &&
+      q.includes("('employee'")
     ) {
       const id = nextEmployeeId++;
       payroll.push({
@@ -197,7 +201,9 @@ const fakeDb = {
         Kind: "employee",
         Username: null,
         Name: p[0],
-        BaseSalary: p[1],
+        Position: p[1],
+        BaseSalary: p[2],
+        CreatedBy: p[3],
         Active: 1,
         Deleted: 0,
       });
@@ -225,7 +231,7 @@ const fakeDb = {
       const row = payroll.find((r) => r.id === Number(p[0]) && !r.Deleted);
       return [row ? [{ id: row.id, Kind: row.Kind }] : []];
     }
-    if (q.startsWith("select id, name, username, basesalary from payroll_employees")) {
+    if (q.startsWith("select id, name, username, position, basesalary from payroll_employees")) {
       const row = payroll.find((r) => r.id === Number(p[0]) && !r.Deleted);
       return [row ? [{ ...row }] : []];
     }
@@ -236,9 +242,11 @@ const fakeDb = {
     ) {
       const row = payroll.find((r) => r.id === Number(p[p.length - 1]));
       if (!row) return [{ affectedRows: 0 }];
-      // Only the columns this test looks at are applied.
+      // Only the columns this test looks at are applied, in the order the
+      // server builds the SET list (name, position, base salary, active).
       let at = 0;
       if (q.includes("name = ?")) row.Name = p[at++];
+      if (q.includes("position = ?")) row.Position = p[at++];
       if (q.includes("basesalary = ?")) row.BaseSalary = p[at++];
       if (q.includes("active = ?")) row.Active = p[at++];
       return [{ affectedRows: 1 }];
@@ -434,7 +442,10 @@ const PREVIOUS = (() => {
     eq(worker.mistakes[1].date, "2026-11-20", "the mistakes keep their day");
     eq(r.body.employees[1].id, 2, "an outside employee has no account");
     eq(r.body.employees[1].username, null);
+    eq(r.body.employees[1].position, "Driver", "the position comes with the person");
     eq(r.body.employees[1].total, 0);
+    // A worker's row has no position of its own.
+    eq(r.body.employees[0].position, "", "a worker's position is left empty");
   });
 
   await check("a worker gets a payroll row, a test or suspended account does not", async () => {
@@ -469,19 +480,26 @@ const PREVIOUS = (() => {
     const noName = await call("post", "/admin/payroll/employees", { body: { name: "  " } });
     eq(noName.statusCode, 400, "a name is required");
 
+    const longPosition = await call("post", "/admin/payroll/employees", {
+      body: { name: "Cleaner", position: "x".repeat(121), baseSalary: 1500 },
+    });
+    eq(longPosition.statusCode, 400, "an over-long position is refused");
+
     const badBase = await call("post", "/admin/payroll/employees", {
-      body: { name: "Cleaner", baseSalary: -5 },
+      body: { name: "Cleaner", position: "Cleaner", baseSalary: -5 },
     });
     eq(badBase.statusCode, 400, "a negative salary is refused");
 
     const created = await call("post", "/admin/payroll/employees", {
-      body: { name: "Cleaner", baseSalary: 1500 },
+      body: { name: "Cleaner", position: "  Cleaner  ", baseSalary: 1500 },
     });
     eq(created.statusCode, 201, "created");
+    eq(created.body.employee.position, "Cleaner", "the response carries the position");
     const row = payroll.find((r) => r.Name === "Cleaner");
     ok(row, "the person exists");
     eq(row.Kind, "employee");
     eq(row.Username, null, "with no account");
+    eq(row.Position, "Cleaner", "the position is trimmed and stored");
     eq(row.BaseSalary, 1500);
   });
 
@@ -518,6 +536,32 @@ const PREVIOUS = (() => {
       2200,
       "the open month follows the raise"
     );
+  });
+
+  await check("the position can be corrected", async () => {
+    resetFixtures();
+    const tooLong = await call("patch", "/admin/payroll/employees/:id", {
+      params: { id: "2" },
+      body: { position: "x".repeat(121) },
+    });
+    eq(tooLong.statusCode, 400, "an over-long position is refused");
+    const saved = await call("patch", "/admin/payroll/employees/:id", {
+      params: { id: "2" },
+      body: { position: "  Cleaner  " },
+    });
+    eq(saved.statusCode, 200, "saved");
+    eq(payroll.find((r) => r.id === 2).Position, "Cleaner", "the row keeps it");
+    const list = await call("get", "/admin/payroll", { query: { period: "2026-11" } });
+    eq(
+      list.body.employees.find((e) => e.id === 2).position,
+      "Cleaner",
+      "and the list shows it"
+    );
+    const nothing = await call("patch", "/admin/payroll/employees/:id", {
+      params: { id: "2" },
+      body: {},
+    });
+    eq(nothing.statusCode, 400, "an empty update is refused");
   });
 
   await check("a mistake must be a positive amount on a real day", async () => {

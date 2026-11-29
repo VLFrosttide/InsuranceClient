@@ -439,6 +439,41 @@ check("a clean month shows an outside employee without a mistake line", () => {
   ok(card.classes.includes("salary-card-clean"), "the card is marked as clean");
 });
 
+check("the position is shown on the card when the person has one", () => {
+  const ctx = renderContext();
+  const card = run(ctx, "salaryCardNode(__employee, '2026-11', {}, 0)", {
+    __employee: { ...PAYROLL.employees[1], position: "Driver" },
+  });
+  const meta = findClass(card, "salary-ident-meta")[0];
+  ok(meta, "the line under the name exists");
+  eq(meta.text, "Driver", "the position replaces the kind");
+});
+
+check("adding an employee asks for name, position and salary", () => {
+  const form = flatSalary.slice(
+    flatSalary.indexOf("function salaryEmployeeForm()")
+  );
+  for (const field of ['key: "name"', 'key: "position"', 'key: "base"']) {
+    ok(form.includes(field), field + " is asked for");
+  }
+  ok(form.includes('t("salary.position")'), "the position is labelled");
+  ok(form.includes('t("salary.errPosition")'), "it must be filled in");
+  ok(form.includes("name,\n          position,") || /name,\s*position,\s*baseSalary/.test(form),
+    "the position is sent to the server");
+});
+
+check("a salary history draws its <details> months instead of pasting them as text", () => {
+  ok(
+    flat.includes("host.replaceChildren(...months.map(salaryMonthNode))"),
+    "the month blocks are spread into the window"
+  );
+  ok(
+    !flat.includes("host.replaceChildren(months.map(salaryMonthNode))"),
+    "an array is never passed as one child (it becomes [object HTMLDetailsElement])"
+  );
+  ok(flat.includes('t("salary.historyEmpty")'), "an empty history says so");
+});
+
 check("the three click targets are wired", () => {
   const ctx = renderContext();
   const calls = [];

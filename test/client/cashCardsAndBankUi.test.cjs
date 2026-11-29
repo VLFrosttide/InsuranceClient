@@ -1,8 +1,8 @@
 "use strict";
 
-// UI test for the Current cash cards, the folded reports, the combined
-// Transactions table and the admin-only bank account
-// (renderer/WorkPage/WorkPage.js + renderer/common.js + app.css).
+// UI test for the Current cash cards, the folded reports and the combined
+// Transactions table (renderer/WorkPage/WorkPage.js + renderer/common.js +
+// renderer/WorkPage/WorkPage.css).
 //
 // Run with:  node test/client/cashCardsAndBankUi.test.cjs   (or: npm test)
 
@@ -44,11 +44,10 @@ const COMMON = fs.readFileSync(path.join(ROOT, "renderer", "common.js"), "utf8")
 const flat = WORKPAGE.replace(/\s+/g, " ");
 const flatCommon = COMMON.replace(/\s+/g, " ");
 
-console.log("Current cash cards, folded reports, combined transactions and bank");
+console.log("Current cash cards, folded reports and combined transactions");
 
-check("the three big reports start folded", () => {
+check("the big reports start folded", () => {
   ok(flat.includes('foldedCard(t("handoverStats")'), "hand-over statistics");
-  ok(flat.includes('foldedCard(t("drawers")'), "drawers");
   ok(flat.includes('foldedCard(t("dailyReport")'), "daily report");
   const helper = WORKPAGE.slice(
     WORKPAGE.indexOf("function foldedCard("),
@@ -57,6 +56,17 @@ check("the three big reports start folded", () => {
   ok(helper.includes('el("details"'), "a details element");
   ok(!helper.includes("open = true"), "it is not opened by default");
   ok(CSS.includes(".balance-card.folded-card"), "the folded card is styled");
+});
+
+check("the drawers and the bank account are gone", () => {
+  ok(!flat.includes('foldedCard(t("drawers")'), "no Drawers card");
+  ok(!flat.includes("drawersCard"), "and nothing builds it");
+  ok(!flat.includes("drawers-card"), "its class is gone");
+  ok(!flat.includes("bankSection"), "no bank section");
+  ok(!flat.includes("bankCard"), "no bank card");
+  ok(!flat.includes("/bank?"), "the bank report is not requested");
+  ok(!flat.includes('api("/bank/handover"'), "nor a bank hand-over posted");
+  ok(!flat.includes("openBankHandoverForm"), "the bank hand-over form is gone");
 });
 
 check("Available cash is a card without a branch name and opens walk-in cash", () => {
@@ -135,13 +145,75 @@ check("the combined Transactions list reads every source", () => {
   );
 });
 
-check("the bank account is admin-only and can hand money over", () => {
-  ok(flat.includes("if (isAdmin && bank)"), "the bank card and section are admin-only");
-  ok(flat.includes("isAdmin ? api(`/bank?tzOffset=${tzOffset}`)"), "the report is requested for admins");
-  ok(flat.includes("function openBankHandoverForm()"), "a hand-over form exists");
-  ok(flat.includes('api("/bank/handover"'), "it posts to the bank hand-over endpoint");
-  ok(flat.includes('t("bankHandOver")'), "its action is labelled");
-  ok(flat.includes("activateCashCard( bankCard, bankSection,"), "the bank card opens the bank section");
+check("the hand-overs card sits under the expenses one", () => {
+  ok(
+    flat.includes('const moneyCol = el("div", null, { class: "cash-cards-stack" })'),
+    "Expenses and Hand-overs share a column"
+  );
+  const expenses = flat.indexOf("moneyCol.appendChild(expensesCard)");
+  const handovers = flat.indexOf("moneyCol.appendChild(handoversCard)");
+  ok(expenses >= 0 && handovers > expenses, "the hand-overs card follows the expenses one");
+  ok(
+    flat.includes('cashTransactionsTotal(data.transactions, "handover")'),
+    "it sums the picked day's hand-overs of this branch"
+  );
+  ok(flat.includes("function cashTransactionsTotal("), "with a helper of its own");
+});
+
+check("the cards keep their place, folded or not", () => {
+  const left = WORKPAGE.slice(
+    WORKPAGE.indexOf("const leftCol = el("),
+    WORKPAGE.indexOf("cardsRow.appendChild(leftCol)")
+  );
+  const available = left.indexOf('t("availableCash")');
+  const card = left.indexOf('t("cardBalance")');
+  const brokers = left.indexOf('t("cashFromBrokers")');
+  ok(
+    available >= 0 && card > available && brokers > card,
+    "Available cash, then Card balance, then Cash from brokers last"
+  );
+  ok(CSS.includes(".cash-cards > .balance-card"), "the folded cards are sized");
+  ok(
+    /\.cash-cards > \.balance-card \{[^}]*flex: 0 0 320px/.test(CSS),
+    "by a fixed width, open or closed"
+  );
+  ok(
+    /\.cash-cards-left,\s*\.cash-cards-stack \{[^}]*flex: 0 0 320px/.test(CSS),
+    "and so are the columns"
+  );
+  ok(!CSS.includes(".drawers-card"), "nothing sizes the removed Drawers card");
+});
+
+check("the daily report's walk-in card line sums the card prices", () => {
+  ok(
+    flat.includes("const walkInCard = cashRowsTotal(dailyAll.cardPayments)"),
+    "the day's walk-in card prices are added up"
+  );
+  ok(
+    flatCommon.includes(
+      "all walk-in policies paid by card on this day, added together"
+    ),
+    "the hint says exactly that"
+  );
+});
+
+check("the new labels exist in both languages", () => {
+  for (const key of [
+    "cashInsurances",
+    "cashInsurancesHint",
+    "brokerCashTransactionsHint",
+    "dayHandovers",
+    "dayHandoversHint",
+    "transactionPolicyCash",
+    "transactionPolicyCard",
+    "transactionPolicyBroker",
+  ]) {
+    eq(
+      (COMMON.match(new RegExp(`\\b${key}:`, "g")) || []).length,
+      2,
+      `${key} in EN and BG`
+    );
+  }
 });
 
 check("Cash from brokers list is the same money as the card", () => {
@@ -163,31 +235,6 @@ check("Cash from brokers list is the same money as the card", () => {
     !COMMON.includes("cashFromBrokersSinceReset"),
     "the old since-last-reset figure is gone"
   );
-});
-
-check("the new labels exist in both languages", () => {
-  for (const key of [
-    "cashInsurances",
-    "cashInsurancesHint",
-    "brokerCashTransactionsHint",
-    "bankAccount",
-    "bankAccountHint",
-    "bankHandOver",
-    "bankHandoverRecorded",
-    "bankHandovers",
-    "bankHistory",
-    "bankClosingBalance",
-    "transactionPolicyCash",
-    "transactionPolicyCard",
-    "transactionPolicyBroker",
-  ]) {
-    eq(
-      (COMMON.match(new RegExp(`\\b${key}:`, "g")) || []).length,
-      2,
-      `${key} in EN and BG`
-    );
-  }
-  ok(flatCommon.includes("Only admins see it"), "the bank hint says it is admin-only");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

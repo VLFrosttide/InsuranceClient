@@ -87,7 +87,6 @@ check("both fold builders stamp a stable key", () => {
 check("every folding card of the tab carries its own key", () => {
   const cards = [
     ["const handoverCard = foldedCard(", "handoverStats"],
-    ["const drawersCard = foldedCard(", "drawers"],
     ["const dailyCard = foldedCard(", "dailyReport"],
   ];
   for (const [marker, key] of cards) {
@@ -105,7 +104,6 @@ check("every ledger section carries its own key", () => {
     ["const expensesSection = collapsibleSection(", "expenses"],
     ["const resetsSection = collapsibleSection(", "resets"],
     ["handoverSection = collapsibleSection(", "handovers"],
-    ["bankSection = collapsibleSection(", "bank"],
   ];
   for (const [marker, key] of sections) {
     const block = slice(marker, /\n\s*\);/);
@@ -157,7 +155,6 @@ check("the rebuild re-opens them before it paints", () => {
     "expensesSection",
     "handoverSection",
     "resetsSection",
-    "bankSection",
   ]) {
     ok(args.includes(section), `${section} is reached`);
   }
@@ -280,9 +277,9 @@ check("only the folds left open are remembered", () => {
 check("a rebuild re-opens them and flashes the reloaded figures", () => {
   const cards = makeNode("div", { classes: ["cash-cards"] });
   const available = makeNode("div", { classes: ["balance-card"] });
-  const drawers = fold("drawers", false, ["balance-card"]);
+  const daily = fold("dailyReport", false, ["balance-card"]);
   cards.appendChild(available);
-  cards.appendChild(drawers);
+  cards.appendChild(daily);
   const transactions = fold("transactions", false);
   const resets = fold("resets", false);
 
@@ -294,9 +291,9 @@ check("a rebuild re-opens them and flashes the reloaded figures", () => {
 
   eq(transactions.open, true, "the open table stays open");
   eq(resets.open, false, "a closed table stays closed");
-  eq(drawers.open, false, "a closed card stays folded");
+  eq(daily.open, false, "a closed card stays folded");
   ok(available.classes.has("cash-updated"), "balance cards flash");
-  ok(drawers.classes.has("cash-updated"), "folded cards flash");
+  ok(daily.classes.has("cash-updated"), "folded cards flash");
   ok(transactions.classes.has("cash-updated"), "sections flash");
 });
 

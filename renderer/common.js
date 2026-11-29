@@ -235,7 +235,9 @@ const I18N = {
     "salary.kindEmployee": "Outside employee",
     "salary.addEmployee": "Add employee",
     "salary.employeeName": "Name",
-    "salary.employeeNameHint": "Driver, cleaner, ...",
+    "salary.employeeNameHint": "Ivan Petrov",
+    "salary.position": "Position",
+    "salary.positionHint": "Driver, cleaner, cashier, ...",
     "salary.employeeAdded": "{n} added to the payroll",
     "salary.employeeRemoved": "{n} removed from the payroll",
     "salary.removeEmployeeConfirm":
@@ -274,12 +276,14 @@ const I18N = {
     "salary.history": "History",
     "salary.historyHint":
       "What every salary month of this person came to. Open a month to see its mistakes; the × takes one back.",
+    "salary.historyEmpty": "No salary month has been recorded for this person yet.",
     "salary.periodColumn": "Salary month",
     "salary.barTitle": "{net} of {base} left",
     "salary.noEmployees": "Nobody is on the payroll yet.",
     "salary.errAmount": "Enter an amount greater than zero.",
     "salary.errBase": "The base salary must be zero or a positive amount.",
     "salary.errName": "Enter a name.",
+    "salary.errPosition": "Enter the position.",
 
     // Account tags (Users panel). Only pre-made tags exist; the server owns the
     // list and refuses anything else.
@@ -774,7 +778,7 @@ const I18N = {
       "The price of the walk-in policies paid in cash on this day (annulled ones count with their annulment fee).",
     balanceFromWalkInsCard: "Balance from walk-ins card",
     balanceFromWalkInsCardHint:
-      "The price of the walk-in policies paid by card on this day (annulled ones count with their annulment fee).",
+      "The prices of all walk-in policies paid by card on this day, added together.",
     lastPayment: "Last payment",
     totalInsurances: "Total insurances",
     brokerInsurances: "Broker insurances",
@@ -813,6 +817,9 @@ const I18N = {
     totalExpenses: "Total expenses",
     expensesHint:
       "Money spent from this branch's drawer on this day (the entries recorded with the “Expense” button). Refunds of annulled or deleted insurances reduce the drawer too, but they are policy movements, not money the branch spent, so they are not counted here. Cash handed over to a person (the “Hand over” button) is not counted either: it left the drawer, but the branch did not spend it.",
+    dayHandovers: "Hand-overs",
+    dayHandoversHint:
+      "Money handed to a person at this branch on the picked day (the entries recorded with the “Hand over” button). It left the drawer, but it is not an expense or a sale; the individual hand-overs are listed in the Handed over cash section below.",
 
     annul: "Annul",
     annulled: "Annulled",
@@ -1365,7 +1372,9 @@ const I18N = {
     "salary.kindEmployee": "Външен служител",
     "salary.addEmployee": "Добави служител",
     "salary.employeeName": "Име",
-    "salary.employeeNameHint": "Шофьор, чистачка, ...",
+    "salary.employeeNameHint": "Иван Петров",
+    "salary.position": "Длъжност",
+    "salary.positionHint": "Шофьор, чистачка, касиер, ...",
     "salary.employeeAdded": "{n} е добавен към ведомостта",
     "salary.employeeRemoved": "{n} е премахнат от ведомостта",
     "salary.removeEmployeeConfirm":
@@ -1404,12 +1413,14 @@ const I18N = {
     "salary.history": "История",
     "salary.historyHint":
       "Какво е излязло всеки заплатен месец на този човек. Отворете месец, за да видите грешките му; × връща една от тях.",
+    "salary.historyEmpty": "За този човек още няма записан заплатен месец.",
     "salary.periodColumn": "Заплатен месец",
     "salary.barTitle": "Остават {net} от {base}",
     "salary.noEmployees": "Във ведомостта още няма никого.",
     "salary.errAmount": "Въведете сума, по-голяма от нула.",
     "salary.errBase": "Основната заплата трябва да е нула или положителна сума.",
     "salary.errName": "Въведете име.",
+    "salary.errPosition": "Въведете длъжност.",
 
     // Тагове на акаунтите (панел Потребители). Съществуват само готови тагове;
     // списъкът е на сървъра и нищо друго не се приема.
@@ -1916,7 +1927,7 @@ const I18N = {
       "Цената на застраховките на място, платени в брой на този ден (анулираните се броят с таксата за анулиране).",
     balanceFromWalkInsCard: "Баланс от плащания с карта на място",
     balanceFromWalkInsCardHint:
-      "Цената на застраховките на място, платени с карта на този ден (анулираните се броят с таксата за анулиране).",
+      "Цените на всички застраховки на място, платени с карта на този ден, събрани заедно.",
     lastPayment: "Последно плащане",
     totalInsurances: "Общо застраховки",
     brokerInsurances: "Брокерски застраховки",
@@ -1955,6 +1966,9 @@ const I18N = {
     totalExpenses: "Общо разходи",
     expensesHint:
       "Пари, изразходвани от касата на този клон на този ден (записаните с бутона „Разход“). Върнатите суми за анулирани или изтрити застраховки също намаляват касата, но те са движения по полици, а не пари, изразходвани от клона, и не се броят тук. Преданият на човек кеш (бутонът „Предай пари“) също не се брои: той е излязъл от касата, но клонът не го е изразходвал.",
+    dayHandovers: "Предадени пари",
+    dayHandoversHint:
+      "Пари, предадени на човек в този клон на избрания ден (записаните с бутона „Предай пари“). Те са излезли от касата, но не са разход и не са продажба; отделните предавания са в списъка „Предаден кеш“ по-долу.",
 
     annul: "Анулирай",
     annulled: "Анулирана",

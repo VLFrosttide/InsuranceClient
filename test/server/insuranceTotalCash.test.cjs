@@ -1788,7 +1788,7 @@ const ledger = () =>
   );
 
   await check(
-    "GET /currentcash/daily scopes card/broker to the branch and nets annulments by creation date",
+    "GET /currentcash/daily scopes card/broker to the branch and sums the card prices",
     async () => {
       const routes = [];
       const router = Object.assign({}, fakeRouter, {
@@ -1868,7 +1868,16 @@ const ledger = () =>
       ok(cardQ, "card query issued");
       ok(brokerQ, "broker query issued");
       ok(/BrokerId IS NULL/.test(cardQ.s), "card counts walk-ins only: " + cardQ.s);
-      ok(/CASE WHEN (i\.)?Annulled = 0/.test(cardQ.s), "card nets annulments (fee after annul): " + cardQ.s);
+      // The Daily report's card line is every walk-in card policy price added
+      // up, so an annulled one still counts with the price it was sold at.
+      ok(
+        /ROUND\(SUM\(x\.Price\), 2\) AS Net/.test(cardQ.s),
+        "card sums the full price: " + cardQ.s
+      );
+      ok(
+        !/ROUND\(SUM\(x\.Net\), 2\)/.test(cardQ.s),
+        "the card figure is not netted by annulments: " + cardQ.s
+      );
       ok(/CreationDate >= \?/.test(cardQ.s), "card is keyed on the creation date: " + cardQ.s);
       ok(/AND Branch = \?/.test(cardQ.s), "card query is branch-scoped: " + cardQ.s);
       ok(/AND Branch = \?/.test(brokerQ.s), "broker query is branch-scoped: " + brokerQ.s);
