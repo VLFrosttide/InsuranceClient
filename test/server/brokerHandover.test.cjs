@@ -122,8 +122,8 @@ async function brokerQuery(sql, params = []) {
     return [[]];
   }
   if (
-    s ===
-    "SELECT id, Name, Code, CashBalance, ParentBrokerId, CutOff FROM brokers WHERE id = ?"
+    s.startsWith("SELECT id, Name, Code, CashBalance, ParentBrokerId, CutOff") &&
+    s.includes("WHERE id = ?")
   ) {
     return [db.brokers.filter((b) => b.id === Number(p[0]))];
   }
@@ -322,6 +322,16 @@ const cashFake = {
         byCurrency[m.Currency] = (byCurrency[m.Currency] || 0) + Number(m.Amount);
       }
       return [Object.entries(byCurrency).map(([Currency, Total]) => ({ Currency, Total }))];
+    }
+    // Hand-overs taken FROM the pool (none in this ledger: the fixture's
+    // 'handover' row is a broker-balance hand-over with no branch, not a
+    // drawer row with Pool = 'broker').
+    if (
+      s.startsWith(
+        "SELECT ct.Currency, ROUND(SUM(CASE WHEN ct.Type = 'handover'"
+      )
+    ) {
+      return [[]];
     }
     throw new Error("unexpected SQL in cash fake: " + s);
   },

@@ -202,6 +202,32 @@ function makeDb() {
       ];
     }
 
+    // Hand-overs taken FROM Cash from Brokers (and their returns): drawer rows
+    // tagged Pool = 'broker'. Signed: a hand-over is money out.
+    if (
+      s.startsWith(
+        "SELECT ct.Currency, ROUND(SUM(CASE WHEN ct.Type = 'handover'"
+      ) &&
+      s.includes("FROM cash_transactions ct")
+    ) {
+      const [branch, from, to] = p;
+      const totals = {};
+      for (const row of db.cashTransactions) {
+        if (row.Branch !== branch || Number(row.Deleted) !== 0) continue;
+        if (String(row.Pool || "").trim().toLowerCase() !== "broker") continue;
+        if (!(row.CreatedAt >= from && row.CreatedAt < to)) continue;
+        const sign = String(row.Type) === "handover" ? -1 : 1;
+        totals[row.Currency] =
+          (totals[row.Currency] || 0) + sign * Number(row.Amount);
+      }
+      return [
+        Object.entries(totals).map(([Currency, Total]) => ({
+          Currency,
+          Total: round(Total),
+        })),
+      ];
+    }
+
     // Apply writes ------------------------------------------------------------
     if (s.startsWith("INSERT IGNORE INTO current_cash")) {
       const branch = p[1];

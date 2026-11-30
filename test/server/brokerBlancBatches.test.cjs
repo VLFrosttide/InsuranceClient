@@ -83,13 +83,19 @@ async function query(sql, params = []) {
   if (s.startsWith("SELECT id FROM brokers WHERE id = ?")) {
     return [brokerById(p[0]).map((b) => ({ id: b.id }))];
   }
-  if (s.startsWith("SELECT id, Name, Code, CashBalance, ParentBrokerId, CutOff FROM brokers WHERE id = ?")) {
+  if (
+    s.startsWith("SELECT id, Name, Code, CashBalance, ParentBrokerId, CutOff") &&
+    s.includes("WHERE id = ?")
+  ) {
     return [brokerById(p[0]).map((b) => ({ ...b }))];
   }
   if (s.startsWith("SELECT id, CashBalance FROM brokers WHERE id = ?")) {
     return [brokerById(p[0]).map((b) => ({ id: b.id, CashBalance: b.CashBalance }))];
   }
-  if (s.startsWith("SELECT id, Name, Code, CashBalance, ParentBrokerId, CutOff FROM brokers WHERE Deleted = 0 ORDER BY id")) {
+  if (
+    s.startsWith("SELECT id, Name, Code, CashBalance, ParentBrokerId, CutOff") &&
+    s.includes("WHERE Deleted = 0")
+  ) {
     return [db.brokers.filter((b) => !b.Deleted).map((b) => ({ ...b }))];
   }
   if (s.startsWith("SELECT Email FROM broker_emails WHERE BrokerId = ?")) {
@@ -251,9 +257,8 @@ async function query(sql, params = []) {
     return [{ affectedRows: 1 }];
   }
   if (
-    s.startsWith(
-      "SELECT id, Name, Code, CashBalance, ParentBrokerId, CutOff, DeletedAt, DeletedBy FROM brokers WHERE Deleted = 1 ORDER BY id"
-    )
+    s.startsWith("SELECT id, Name, Code, CashBalance, ParentBrokerId, CutOff") &&
+    s.includes("WHERE Deleted = 1")
   ) {
     return [db.brokers.filter((b) => b.Deleted).map((b) => ({ ...b }))];
   }
@@ -275,11 +280,11 @@ async function query(sql, params = []) {
   ) {
     return [[]];
   }
-  // The brokers list also asks for each broker's newest manual top-up (the
-  // "Last payment" column). This fake has no such rows.
+  // The brokers list also asks for each broker's newest payment (the "Last
+  // payment" column), read from the money table. This fake has no payments.
   if (
     s.startsWith(
-      "SELECT m.BrokerId, m.Amount, m.Currency, m.CreatedAt FROM broker_balance_movements m"
+      "SELECT p.BrokerId, p.Amount, p.Currency, p.CreatedAt FROM broker_payments p"
     )
   ) {
     return [[]];

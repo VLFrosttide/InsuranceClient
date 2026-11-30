@@ -355,10 +355,18 @@ const fakeDb = {
         "UPDATE insurance SET".length,
         flat.indexOf(" WHERE ")
       );
-      const columns = setPart.split(",").map((c) => c.trim().split("=")[0].trim());
-      columns.forEach((column, i) => {
-        row[column] = (params || [])[i];
-      });
+      // Assignments are applied in order: `col = ?` takes the next parameter,
+      // `col = NULL` clears the column and a literal (`Annulled = 1`,
+      // `AnnulDate = NOW()`) is left to the row itself, exactly like SQL binds
+      // them - the naive "parameter per column" mapping put values on the wrong
+      // columns as soon as one SET was a literal.
+      let at = 0;
+      for (const assignment of setPart.split(",")) {
+        const [column, value] = assignment.split("=").map((s) => s.trim());
+        if (value === "?") row[column] = (params || [])[at++];
+        else if (/^-?\d+(\.\d+)?$/.test(value)) row[column] = Number(value);
+        else if (/^NULL$/i.test(value)) row[column] = null;
+      }
       return [{ affectedRows: 1 }];
     }
     return [[]];
@@ -1612,22 +1620,83 @@ async function patch(body, opts = {}) {
     eq(a.body.fee, b.body.fee, "same fee");
   });
 
-  await check("a worker cannot dictate the fee", async () => {
+  await check("a worker's annulment only requests the decision", async () => {
+    // The tax and the fault are the admin's decision (the "Annulled" tab), so a
+    // worker's call stores NEITHER - even when the request carries them - and
+    // moves no money at all. The policy keeps counting as active until an admin
+    // approves it, which is why the cash drawer is untouched here.
     const r = await annul(
-      { payer: "worker", fee: 0, AnnulFee: 0 },
+      { payer: "worker", fee: 3 },
       { StartDate: dayOffset(-1) },
       { role: 2, username: "worker1" }
     );
-    eq(r.body.fee, 9, "fee comes from the start date only");
+    eq(r.status, 202, "status");
+    eq(r.body.pending, true, "the answer says it is a request");
+    eq(r.body.insurance.AnnulPending, 1, "the policy is flagged as pending");
+    eq(r.movements, [], "no money moves");
+    eq(r.storedPayer, undefined, "no fault is stored");
+    eq(r.storedFee, undefined, "no fee is stored");
+    const request = queries.find(
+      (q) =>
+        q.sql.startsWith("UPDATE insurance SET") &&
+        q.sql.includes("AnnulPending = 1")
+    );
+    ok(request, "the request is written on the policy");
+    eq(request.params[1], "worker1", "with the account that asked");
+    eq(row.AnnulPending, 1, "stored on the row");
+    eq(row.Annulled, 0, "the policy is not annulled before the decision");
   });
 
-  await check("an admin can dictate the fee", async () => {
+  await check("asking twice is refused instead of overwriting the request", async () => {
+    const r = await annul(
+      {},
+      { StartDate: dayOffset(-1), AnnulPending: 1 },
+      { role: 2, username: "worker1" }
+    );
+    eq(r.status, 400, "status");
+    eq(
+      r.body,
+      { error: "Insurance is already awaiting the annulment decision" },
+      "error"
+    );
+    eq(r.movements, [], "no money moves");
+  });
+
+  await check("a request with no fee falls back to the suggestion", async () => {
+    // An older client that does not send a fee still gets the pre-filled figure
+    // (1 not started / 9 in effect) - it is a fallback, not a rule.
+    const r = await annul({ payer: "worker" }, { StartDate: dayOffset(-1) });
+    eq(r.body.fee, 9, "the suggested fee is used");
+  });
+
+  await check("re-annulling a row without a stored fee keeps its price", async () => {
+    // A row from before the fee column: Price is the tax, so a re-annulment with
+    // no fee sent keeps that figure instead of inventing the suggested 9.
+    const r = await annul(
+      { payer: "worker" },
+      {
+        Annulled: 1,
+        AnnulReason: "broker",
+        AnnulFee: null,
+        Price: 7,
+        OriginalPrice: 32,
+        StartDate: dayOffset(-1),
+        BrokerId: 7,
+        PaymentType: "Broker",
+      }
+    );
+    eq(r.status, 200, "status");
+    eq(r.body.fee, 7, "the existing tax is kept");
+    eq(r.storedFee, 7, "stored fee");
+  });
+
+  await check("a typed fee is stored exactly as given", async () => {
     const r = await annul(
       { payer: "worker", fee: 5 },
       { StartDate: dayOffset(-1) }
     );
     eq(r.status, 200, "status");
-    eq(r.body.fee, 5, "the admin's fee is used");
+    eq(r.body.fee, 5, "the typed fee is used");
     eq(r.body.refund, 95, "refund = price - manual fee");
     eq(r.storedFee, 5, "stored fee");
   });
@@ -1805,7 +1874,10 @@ async function patch(body, opts = {}) {
     );
   });
 
-  await check("an admin changing fault from none to broker charges the fee back", async () => {
+  await check("changing the fault alone never invents a fee", async () => {
+    // The fee is typed by hand: switching the payer from "no fault" to the
+    // broker does NOT bring the suggested 9 back on its own - the admin must
+    // send the fee with it, otherwise nothing is charged.
     const r = await patch(
       { AnnulReason: "broker" },
       {
@@ -1821,7 +1893,28 @@ async function patch(body, opts = {}) {
     );
     eq(r.status, 200, "status");
     eq(r.row.AnnulReason, "broker", "stored AnnulReason");
-    eq(r.row.AnnulFee, 9, "fee becomes 9");
+    eq(r.row.AnnulFee, 0, "the stored fee is kept");
+    eq(r.movements, [], "no money moves");
+    eq(r.brokerRestores, [], "the broker is not charged");
+  });
+
+  await check("changing the fault with a typed fee charges that fee", async () => {
+    const r = await patch(
+      { AnnulReason: "broker", AnnulFee: 9 },
+      {
+        row: {
+          Annulled: 1,
+          AnnulReason: "none",
+          AnnulFee: 0,
+          StartDate: dayOffset(-1),
+          BrokerId: 7,
+          PaymentType: "Broker",
+        },
+      }
+    );
+    eq(r.status, 200, "status");
+    eq(r.row.AnnulReason, "broker", "stored AnnulReason");
+    eq(r.row.AnnulFee, 9, "the typed fee is stored");
     eq(
       r.movements,
       ["total/Broker increase 9 EUR @ Офис Харманли (Annul 1234567) by admin1"],
@@ -1995,6 +2088,34 @@ async function patch(body, opts = {}) {
     eq(r.movements, [], "no money moves");
   });
 
+  await check("a policy with no start date keeps its hand-set fee on every save", async () => {
+    // The policy stores the MySQL zero date ('0000-00-00') because it has no
+    // start date. A date input cannot show that, so the edit form sends
+    // StartDate: "" back - which is NOT a start-date change. Parsing the zero
+    // date as a real day made every save of such a policy look like the date
+    // had moved, and the fee was then re-decided from scratch: an admin's 0
+    // silently came back as 9 (insurance 150951 in production).
+    const r = await patch(
+      { AnnulReason: "worker", StartDate: "", CarNumber: "CB1234AB" },
+      {
+        row: {
+          Annulled: 1,
+          AnnulReason: "worker",
+          AnnulFee: 0,
+          Price: 0,
+          OriginalPrice: 32,
+          StartDate: "0000-00-00",
+          PaymentType: "Cash",
+        },
+      }
+    );
+    eq(r.status, 200, "status");
+    eq(r.row.AnnulFee, 0, "the fee stays 0");
+    eq(r.row.Price, 0, "the tax in Price stays 0");
+    eq(r.row.CarNumber, "CB1234AB", "the other field was still saved");
+    eq(r.movements, [], "no money moves");
+  });
+
   await check("re-sending an unchanged zero fee keeps it at zero", async () => {
     const r = await patch(
       { AnnulReason: "worker", AnnulFee: 0 },
@@ -2015,9 +2136,10 @@ async function patch(body, opts = {}) {
     eq(r.movements, [], "no money moves");
   });
 
-  await check("correcting the start date still re-decides the fee", async () => {
-    // Only an unchanged date keeps a stored fee; moving it re-decides the fee
-    // from the corrected date, which is the documented server behaviour.
+  await check("correcting the start date never re-decides the fee", async () => {
+    // The fee is a manual decision: moving the start date used to re-decide it
+    // (0 -> 9), which is exactly how a zeroed tax was lost. The date now only
+    // feeds the suggestion the annulment dialog pre-fills.
     const r = await patch(
       { AnnulReason: "worker", StartDate: dayOffset(-1) },
       {
@@ -2033,7 +2155,34 @@ async function patch(body, opts = {}) {
       }
     );
     eq(r.status, 200, "status");
-    eq(r.row.AnnulFee, 9, "the fee follows the corrected start date");
+    eq(r.row.AnnulFee, 0, "the hand-set fee is kept");
+    eq(r.row.Price, 0, "and the tax in Price stays 0");
+    eq(r.movements, [], "no money moves");
+  });
+
+  await check("an annulled legacy row keeps its price as the fee", async () => {
+    // A row written before the fee column has nothing to keep in AnnulFee: while
+    // a policy is annulled its Price IS the tax, so a fault change keeps that
+    // figure instead of inventing a 9.
+    const r = await patch(
+      { AnnulReason: "worker" },
+      {
+        row: {
+          Annulled: 1,
+          AnnulReason: "broker",
+          AnnulFee: null,
+          Price: 7,
+          OriginalPrice: 32,
+          StartDate: dayOffset(-1),
+          BrokerId: 7,
+          PaymentType: "Broker",
+        },
+      }
+    );
+    eq(r.status, 200, "status");
+    eq(r.row.AnnulFee, 7, "the existing tax is stored as the fee");
+    eq(r.row.Price, 7, "Price mirrors the fee");
+    eq(r.brokerRestores, ["7 -> broker 7"], "the kept tax returns to the broker");
   });
 
   await check("a negative fee is rejected on PATCH", async () => {

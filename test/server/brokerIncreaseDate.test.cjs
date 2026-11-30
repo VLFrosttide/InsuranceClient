@@ -123,8 +123,8 @@ async function brokerQuery(sql, params = []) {
     return [[]];
   }
   if (
-    s ===
-    "SELECT id, Name, Code, CashBalance, ParentBrokerId, CutOff FROM brokers WHERE id = ?"
+    s.startsWith("SELECT id, Name, Code, CashBalance, ParentBrokerId, CutOff") &&
+    s.includes("WHERE id = ?")
   ) {
     return [db.brokers.filter((b) => b.id === Number(p[0]))];
   }

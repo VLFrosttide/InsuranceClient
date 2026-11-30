@@ -711,6 +711,80 @@ const PREVIOUS = (() => {
     eq(missing.statusCode, 404, "an unknown account is refused");
   });
 
+  await check("a worker reads only their OWN month", async () => {
+    resetFixtures();
+    const own = await call("get", "/payroll/me", {
+      query: { period: "2026-11" },
+      user: { username: "worker1", role: 2 },
+    });
+    eq(own.statusCode, 200, "status");
+    eq(own.body.period, "2026-11", "the month");
+    eq(own.body.range, { from: "2026-11-11", to: "2026-12-10" }, "its days");
+    const employee = own.body.employee;
+    ok(employee, "their payroll row");
+    eq(employee.name, "worker1", "the signed-in worker");
+    eq(employee.base, 2000, "the base salary");
+    eq(
+      employee.mistakes.map((m) => m.reason),
+      ["Wrong tariff", "Cash short"],
+      "their own mistakes"
+    );
+    eq(employee.total, 230, "the deductions");
+    eq(employee.net, 1770, "what is left to pay");
+    ok(!("employees" in own.body), "nobody else is in the answer");
+  });
+
+  await check("a worker who is not on the payroll gets no invented salary", async () => {
+    resetFixtures();
+    // worker2 is tagged \"test\", so no payroll row follows the account.
+    const own = await call("get", "/payroll/me", {
+      user: { username: "worker2", role: 2 },
+    });
+    eq(own.statusCode, 200, "status");
+    eq(own.body.employee, null, "no row, no salary");
+    ok(own.body.period, "the month is still named");
+  });
+
+  await check("the worker's month defaults to the one running now", async () => {
+    resetFixtures();
+    payroll[0].BaseSalary = 2100;
+    const own = await call("get", "/payroll/me", {
+      user: { username: "worker1", role: 2 },
+    });
+    eq(own.body.currentPeriod, CURRENT, "the server's own month");
+    eq(own.body.period, CURRENT, "which is what is shown");
+    eq(own.body.employee.base, 2100, "the live base salary of an open month");
+    // A mistake of somebody else in the same month never reaches the worker.
+    mistakes.push({
+      id: 90,
+      EmployeeId: 2,
+      Period: CURRENT,
+      Amount: 500,
+      Reason: "Not mine",
+      Day: `${CURRENT}-12`,
+      CreatedBy: "admin1",
+      Deleted: 0,
+    });
+    const again = await call("get", "/payroll/me", {
+      user: { username: "worker1", role: 2 },
+    });
+    ok(
+      !again.body.employee.mistakes.some((m) => m.reason === "Not mine"),
+      "another person's mistake is left out"
+    );
+    eq(
+      again.body.employee.net,
+      Math.round((2100 - again.body.employee.total) * 100) / 100,
+      "base minus the month's own mistakes"
+    );
+  });
+
+  await check("the own-month route is a GET with its middlewares", () => {
+    const route = routes.find((r) => r.method === "get" && r.path === "/payroll/me");
+    ok(route, "GET /payroll/me is mounted");
+    ok(route.handlers.length >= 3, "auth + role + handler");
+  });
+
   await check("every payroll route sits behind the admin check", () => {
     for (const route of routes) {
       ok(route.handlers.length >= 3, `${route.method} ${route.path} has its middlewares`);

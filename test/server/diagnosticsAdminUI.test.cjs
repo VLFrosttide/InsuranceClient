@@ -66,6 +66,7 @@ const NAV_LOADERS = [
   "employeesView",
   "adminBranches",
   "adminInsurancesByDate",
+  "annulledView",
   "currentCashView",
   "profitsView",
   "employeeStatisticsView",

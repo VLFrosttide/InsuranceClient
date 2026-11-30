@@ -2580,21 +2580,522 @@ input[type="file"].hidden {
     transform: none;
   }
 }
+
+/* ---------------------------------------------------------------------------
+   Annulled (admins): one card per annulment waiting for the tax and the fault.
+
+   The cards carry the whole decision (who is at fault, the tax, what it means
+   for the refund and the payroll), so they are wider and taller than the salary
+   cards and are not clickable as a whole: the controls inside are what acts.
+   Amber is the "not decided yet" colour of the app - the same warning tone the
+   annulled rows' pending tint uses in the tables.
+   --------------------------------------------------------------------------- */
+.annulled-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.annulled-heading-title {
+  flex: 1 1 340px;
+  min-width: 0;
+}
+.annulled-heading-title h2 {
+  margin: 0 0 4px;
+}
+.annulled-heading-title p {
+  margin: 0;
+  max-width: 78ch;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.annulled-heading-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid rgba(214, 158, 46, 0.42);
+  border-radius: 999px;
+  background: rgba(214, 158, 46, 0.14);
+  color: #e6bd72;
+  font-size: 13px;
+  font-weight: 700;
+}
+.annulled-summary {
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+}
+.annulled-stat-count .big {
+  color: #e6bd72;
+}
+.annulled-stat-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+}
+
+.annulled-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+  gap: 16px;
+}
+.annulled-card {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  background: linear-gradient(160deg, rgba(214, 158, 46, 0.07), transparent 46%),
+    var(--panel);
+  /* `backwards`, not `both`: the card must be able to lift under the pointer. */
+  animation: annulled-card-in 320ms ease-out backwards;
+  transition: border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
+}
+.annulled-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, rgba(214, 158, 46, 0.65), transparent);
+}
+.annulled-card:hover {
+  border-color: rgba(214, 158, 46, 0.42);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.22);
+}
+.annulled-card-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.annulled-card-blanc-box {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px 10px;
+  border: 1px solid var(--panel-border);
+  border-radius: 9px;
+  background: var(--bg-soft);
+}
+.annulled-card-label {
+  color: var(--muted);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.annulled-card-blanc {
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+.annulled-card-ident {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 140px;
+}
+.annulled-card-author {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.annulled-card-meta {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.annulled-card-sent {
+  margin-left: auto;
+  padding: 3px 9px;
+  border: 1px solid rgba(214, 158, 46, 0.34);
+  border-radius: 999px;
+  background: rgba(214, 158, 46, 0.1);
+  color: #e0b466;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* The policy itself: a compact two-column list of facts. */
+.annulled-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 16px;
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.14);
+}
+.annulled-fact {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+.annulled-fact dt {
+  color: var(--muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.annulled-fact dd {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+/* The decision: fault + tax on one row, then the note and the actions. */
+.annulled-decision {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: auto;
+}
+.annulled-decision-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(120px, 0.8fr);
+  gap: 12px;
+}
+.annulled-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.annulled-field-label {
+  color: var(--muted);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.annulled-field-hint {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.annulled-field select,
+.annulled-field input {
+  width: 100%;
+}
+.annulled-tax-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px 0 0;
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+  background: var(--bg-soft);
+}
+.annulled-tax-box input {
+  border: none;
+  background: transparent;
+  padding: 8px 10px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.annulled-tax-box input:focus {
+  outline: none;
+}
+.annulled-tax-currency {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.annulled-decision-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.annulled-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.annulled-actions button {
+  flex: 1 1 140px;
+}
+
+/* Nothing to decide: a calm, centred card instead of an empty grid. */
+.annulled-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 48px 20px;
+  border: 1px dashed var(--panel-border);
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(63, 185, 80, 0.06), transparent 70%),
+    var(--panel);
+  text-align: center;
+}
+.annulled-empty h3 {
+  margin: 0;
+}
+.annulled-empty p {
+  margin: 0;
+  max-width: 52ch;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.annulled-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border: 1px solid rgba(63, 185, 80, 0.34);
+  border-radius: 50%;
+  background: rgba(63, 185, 80, 0.12);
+  color: #7fcf8a;
+  font-size: 18px;
+}
+
+@keyframes annulled-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* The worker's annulment dialog: the policy's facts, then what will happen. */
+.annul-request-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 16px;
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.14);
+}
+.annul-request-fact {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+.annul-request-fact dt {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.annul-request-fact dd {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.annul-request-hint {
+  margin: 0 0 14px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+/* ---------------------------------------------------------------------------
+   The Employees tab as a worker sees it: one hero card with the month's
+   balance, its bar and the three figures behind it, then the mistakes list.
+
+   It reuses the salary tokens (the person's hue, the docked/clean chip and the
+   bar) so both roles recognise the same screen, but nothing here is clickable:
+   a worker only reads their own month.
+   --------------------------------------------------------------------------- */
+.salary-own-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.salary-own-period {
+  align-self: center;
+}
+.salary-own-period-label {
+  margin-right: 8px;
+  color: var(--muted);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.salary-own-card {
+  --salary-hue: 214;
+  --salary-tint: hsl(var(--salary-hue) 45% 55% / 0.09);
+  --salary-line: hsl(var(--salary-hue) 50% 62% / 0.5);
+  position: relative;
+  overflow: hidden;
+  max-width: 620px;
+  padding: 18px 18px 16px;
+  border: 1px solid var(--panel-border);
+  border-radius: 14px;
+  background: linear-gradient(160deg, var(--salary-tint), transparent 52%),
+    var(--panel);
+  animation: salary-card-in 320ms ease-out backwards;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.salary-own-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--salary-line), transparent);
+}
+.salary-own-card:hover {
+  border-color: var(--salary-line);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.2);
+}
+.salary-own-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.salary-own-net {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 16px 0 12px;
+}
+.salary-own-net .salary-net-value {
+  font-size: 32px;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+.salary-own-net-hint {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.salary-own-figures {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 10px;
+  margin: 14px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--panel-border);
+}
+.salary-own-figures .salary-figure {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.salary-own-figures dt {
+  color: var(--muted);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.salary-own-figures dd {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.salary-figure-net dd {
+  color: #7fcf8a;
+}
+.salary-own-range {
+  margin: 12px 0 0;
+  font-size: 11.5px;
+}
+.salary-own-mistakes {
+  max-width: 620px;
+  margin-top: 16px;
+  padding: 16px 18px;
+  border: 1px solid var(--panel-border);
+  border-radius: 14px;
+  background: var(--panel);
+}
+.salary-own-mistakes h3 {
+  margin: 0 0 10px;
+  font-size: 14px;
+}
+.salary-own-mistake-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.salary-own-mistake {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--panel-border);
+  border-radius: 9px;
+  background: rgba(0, 0, 0, 0.14);
+  font-size: 12.5px;
+  animation: salary-mistake-in 240ms ease-out both;
+}
+.salary-own-mistake .salary-mistake-reason {
+  overflow-wrap: anywhere;
+}
+.salary-own-mistake .salary-mistake-amount {
+  color: #e0b466;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.salary-own-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: 620px;
+  padding: 44px 20px;
+  border: 1px dashed var(--panel-border);
+  border-radius: 14px;
+  background: var(--panel);
+  text-align: center;
+}
+.salary-own-empty h3 {
+  margin: 0;
+}
+.salary-own-empty p {
+  margin: 0;
+  max-width: 48ch;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.salary-own-empty-line {
+  margin: 0;
+  font-size: 12.5px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .salary-card,
+  .salary-own-card,
+  .annulled-card,
   .salary-chip-docked,
   .salary-last-mistake,
-  .salary-mistake {
+  .salary-mistake,
+  .salary-own-mistake {
     animation: none;
   }
-  .salary-card {
+  .salary-card,
+  .salary-own-card,
+  .annulled-card {
     transition: none;
   }
-  .salary-card:hover {
+  .salary-card:hover,
+  .annulled-card:hover {
     transform: none;
   }
   .salary-bar-fill {
     transition: none;
   }
 }
+
+
 

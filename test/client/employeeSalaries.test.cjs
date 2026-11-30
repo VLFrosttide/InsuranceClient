@@ -121,7 +121,7 @@ check("the card colour follows the name", () => {
 // ---------------------------------------------------------------------------
 console.log("\nEmployee payroll tab");
 
-check("only the admin navigation has the tab", () => {
+check("the tab is the admin's payroll and the worker's own month", () => {
   const defs = WORKPAGE.slice(WORKPAGE.indexOf("const NAV_DEFS = {"));
   const role1 = defs.slice(0, defs.indexOf("  2: ["));
   const role2 = defs.slice(defs.indexOf("  2: ["), defs.indexOf("  3: ["));
@@ -130,7 +130,12 @@ check("only the admin navigation has the tab", () => {
     role1.includes('{ key: "nav.employees", load: employeesView }'),
     "the admin tab is registered"
   );
-  ok(!role2.includes("employeesView"), "workers do not see it");
+  // A worker gets the same tab, but employeesView sends a role-2 account to
+  // workerSalaryView: only its OWN balance for the month is shown.
+  ok(
+    role2.includes('{ key: "nav.employees", load: employeesView }'),
+    "workers get the tab for their own balance"
+  );
   ok(!role3.includes("employeesView"), "clients do not see it");
 });
 

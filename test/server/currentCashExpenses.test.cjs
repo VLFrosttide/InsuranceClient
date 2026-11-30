@@ -255,6 +255,18 @@ const row = (id, type, amount, currency, reason, recipient = null) => ({
       if (s.startsWith("SELECT m.id, m.BrokerId, b.Name AS BrokerName")) {
         return [[]]; // no broker top-ups on this day
       }
+      // Hand-overs taken FROM Cash from Brokers: none in these tests.
+      if (
+        s.startsWith(
+          "SELECT ct.Currency, ROUND(SUM(CASE WHEN ct.Type = 'handover'"
+        )
+      ) {
+        return [[]];
+      }
+      // The pool hand-overs listed beside the Cash from Brokers top-ups.
+      if (s.startsWith("SELECT ct.id, NULL AS BrokerId")) {
+        return [[]];
+      }
       throw new Error("fake DB: unhandled SQL -> " + s);
     },
   });

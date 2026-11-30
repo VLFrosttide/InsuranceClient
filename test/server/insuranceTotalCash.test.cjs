@@ -120,10 +120,11 @@ async function query(sql, params = []) {
   }
   if (
     s.startsWith(
-      "INSERT INTO cash_transactions (Branch, Type, Amount, Currency, Username, Reason, Recipient, CreatedAt)"
+      "INSERT INTO cash_transactions (Branch, Type, Amount, Currency, Username, Reason, Recipient, Pool, CreatedAt)"
     )
   ) {
-    // A hand-over: it also names the person who took the money.
+    // A hand-over: it also names the person who took the money and the pool it
+    // was taken from.
     tables.cash_transactions.push({
       id: tables.cash_transactions.length + 1,
       Branch: p[0],
@@ -133,7 +134,8 @@ async function query(sql, params = []) {
       Username: p[4],
       Reason: p[5],
       Recipient: p[6],
-      CreatedAt: p[7],
+      Pool: p[7],
+      CreatedAt: p[8],
       Deleted: 0,
     });
     return [{ insertId: tables.cash_transactions.length }];
@@ -418,6 +420,53 @@ async function query(sql, params = []) {
         Username: m.Author,
         Reason: m.Reason,
         CreatedAt: m.CreatedAt,
+      }));
+    return [rows];
+  }
+  // Hand-overs taken FROM Cash from Brokers (and their returns). They live in
+  // the drawer ledger tagged Pool = 'broker' and are signed: a hand-over is
+  // money out of the pool.
+  if (
+    s.startsWith("SELECT ct.Currency, ROUND(SUM(CASE WHEN ct.Type = 'handover'")
+  ) {
+    const [branch, from, to] = p;
+    const totals = {};
+    for (const row of tables.cash_transactions) {
+      if (row.Branch !== branch || Number(row.Deleted) !== 0) continue;
+      if (String(row.Pool || "").trim().toLowerCase() !== "broker") continue;
+      if (!(row.CreatedAt >= from && row.CreatedAt < to)) continue;
+      const sign = String(row.Type) === "handover" ? -1 : 1;
+      totals[row.Currency] = round(
+        (totals[row.Currency] || 0) + sign * Number(row.Amount)
+      );
+    }
+    return [Object.entries(totals).map(([Currency, Total]) => ({ Currency, Total }))];
+  }
+  // The pool's own hand-overs of the day, listed beside the top-ups.
+  if (s.startsWith("SELECT ct.id, NULL AS BrokerId")) {
+    const rows = tables.cash_transactions
+      .filter(
+        (row) =>
+          row.Branch === p[0] &&
+          Number(row.Deleted) === 0 &&
+          String(row.Pool || "").trim().toLowerCase() === "broker" &&
+          (String(row.Type) === "handover" ||
+            String(row.Type) === "handover_return") &&
+          row.CreatedAt >= p[1] &&
+          row.CreatedAt < p[2]
+      )
+      .sort((a, b) => b.id - a.id)
+      .map((row) => ({
+        id: row.id,
+        BrokerId: null,
+        BrokerName: null,
+        Amount: row.Amount,
+        Currency: row.Currency,
+        Username: row.Username,
+        Reason: row.Reason,
+        Recipient: row.Recipient,
+        Type: row.Type,
+        CreatedAt: row.CreatedAt,
       }));
     return [rows];
   }
@@ -1320,14 +1369,19 @@ const ledger = () =>
     eq(r.code, 200, "status");
     eq(r.body.date, today, "defaults to today");
     eq(r.body.cardBalance, 70, "only the requested branch's card balance");
-    eq(seen.length, 10, "transactions + resets + cash from brokers + insurance lists queried");
+    eq(
+      seen.length,
+      12,
+      "transactions + resets + cash from brokers (top-ups and the pool's own hand-overs) + insurance lists queried"
+    );
     // The day's history: cash movements, cash resets, card resets, the broker
     // top-ups (the sum behind the card and the list itself), the Cash from
-    // Brokers resets and the broker hand-overs.
+    // Brokers resets, the broker hand-overs and the two queries of the pool's
+    // own hand-overs (their sum and their list).
     const dayScoped = seen.filter(
       (q) => q.s.includes("CreatedAt < ?") && q.s.includes("Branch = ?")
     );
-    eq(dayScoped.length, 6, "one day-scoped query per branch history table");
+    eq(dayScoped.length, 8, "one day-scoped query per branch history table");
     for (const q of dayScoped) {
       eq(q.params, [BRANCH, today, CC.addDays(today, 1)], "day bounds: " + q.s);
     }

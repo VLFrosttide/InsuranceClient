@@ -485,6 +485,13 @@ tr.row-annulled-none td {
   background: rgba(92, 184, 92, 0.18);
   color: #c9f2c9;
 }
+/* A policy whose annulment still waits for the admin's decision: it is NOT
+   annulled yet (nothing was refunded), so it gets the amber "pending" tone
+   instead of the red / orange / green fault tints above. */
+tr.row-annul-pending td {
+  background: rgba(214, 158, 46, 0.14);
+  color: #f0d9a8;
+}
 
 /* Soft-deleted policy (admin search with "Include deleted"): greyed out and
    struck through so it cannot be mistaken for a live one. */

@@ -180,6 +180,27 @@ async function query(sql, params = []) {
     };
     return [{ affectedRows: 1 }];
   }
+  // A new ledger row (a sale, a refund, a price delta...). The columns come from
+  // the statement, so a test can assert that no row was appended at all.
+  if (s.startsWith("INSERT INTO broker_balance_movements")) {
+    const columns = /INSERT INTO broker_balance_movements \(([^)]+)\)/.exec(s)[1]
+      .split(",")
+      .map((c) => c.trim());
+    const row = {
+      id: db.nextMovement++,
+      Deleted: 0,
+      DeletedAt: null,
+      DeletedBy: null,
+      Recipient: null,
+      Branch: null,
+      Currency: "EUR",
+    };
+    columns.forEach((column, index) => {
+      row[column] = p[index];
+    });
+    db.movements.push(row);
+    return [{ insertId: row.id, affectedRows: 1 }];
+  }
   // The recalculation reads the source data: every live insurance of the broker
   // (an annulled one at its tax) ...
   if (s.startsWith("SELECT COALESCE(SUM(") && s.includes("AS Charged")) {
@@ -211,7 +232,10 @@ async function query(sql, params = []) {
     );
     return [[{ Paid: rows.reduce((sum, m) => sum + Number(m.Amount), 0) }]];
   }
-  if (s.startsWith("SELECT id, Name, Code, CashBalance, ParentBrokerId, CutOff FROM brokers WHERE id = ?")) {
+  if (
+    s.startsWith("SELECT id, Name, Code, CashBalance, ParentBrokerId, CutOff") &&
+    s.includes("WHERE id = ?")
+  ) {
     return [db.brokers.filter((b) => b.id === Number(p[0]))];
   }
   // Brokers.js helpers that guard on the broker existing before writing.
@@ -220,6 +244,26 @@ async function query(sql, params = []) {
   }
   // The live (not voided) refund row of one policy - the row un-annulling
   // morphs to 0 (or a new annulment fills back in).
+  if (
+    s.startsWith(
+      "SELECT id FROM broker_balance_movements WHERE BrokerId = ? AND BlancNumber = ? AND Type = 'annulment' AND Deleted = 1"
+    )
+  ) {
+    // A VOIDED refund row (the admin deleted it from the history page). It must
+    // not be replaced by a fresh one: the void is deliberate.
+    const rows = db.movements
+      .filter(
+        (m) =>
+          Number(m.BrokerId) === Number(p[0]) &&
+          String(m.BlancNumber ?? "").trim() === String(p[1] ?? "").trim() &&
+          String(m.Type || "").trim() === "annulment" &&
+          Number(m.Deleted) === 1
+      )
+      .sort((a, b) => b.id - a.id)
+      .slice(0, 1)
+      .map((m) => ({ id: m.id }));
+    return [rows];
+  }
   if (
     s.startsWith(
       "SELECT id FROM broker_balance_movements WHERE BrokerId = ? AND BlancNumber = ? AND Type = 'annulment'"
@@ -686,7 +730,9 @@ resetDb();
       "the removal is documented"
     );
     ok(
-      src.includes("AND Type IN ('increase', 'handover')"),
+      fs
+        .readFileSync(serverFile("db", "brokerPayments.js"), "utf8")
+        .includes("Type IN ('increase', 'handover')"),
       "only increases and hand-overs count as payments"
     );
   });
@@ -2185,6 +2231,88 @@ resetDb();
     eq(r.body.movements[0].Type, "policy", "the sale row stays");
     eq(r.body.movements[0].Amount, 0, "the free annulment leaves no charge");
     eq(r.body.movements[0].PolicyAnnulled, true, "the policy is annulled again");
+  });
+
+  await check("a voided refund row is not replaced by a fresh one", async () => {
+    // The policy's sale and its refund were both VOIDED from the history (an
+    // admin deleted them), and a later fee/fault edit must not write a new
+    // refund: the balance formula honours the voids, so a fresh row would show
+    // a bare +32 on the history that the balance does not have (insurance
+    // 150951 in production).
+    resetDb();
+    addPolicy("100025", {
+      Price: 32,
+      OriginalPrice: 32,
+      Annulled: 1,
+      AnnulReason: "broker",
+      AnnulFee: 32,
+    });
+    addMovement(1, -32, "2026-10-12 13:45:26", {
+      Type: "policy",
+      BlancNumber: "100025",
+      Reason: "Insurance 100025",
+      Deleted: true,
+      DeletedBy: "admin",
+    });
+    addMovement(1, 32, "2026-10-26 11:19:00", {
+      Type: "annulment",
+      BlancNumber: "100025",
+      Reason: "Annul 100025",
+      Deleted: true,
+      DeletedBy: "admin",
+    });
+
+    const before = db.movements.length;
+    const balanceBefore = db.brokers[0].CashBalance;
+    const restored = await M.restoreBrokerForAnnulment(fakeDb, 1, 32, {
+      reason: "Annul 100025",
+      author: "admin",
+      blancNumber: "100025",
+      createdAt: "2026-11-29 16:16:09",
+      updateExisting: true,
+      totalRefund: 32,
+    });
+    eq(restored, 0, "nothing is recorded");
+    eq(db.movements.length, before, "no refund row is appended");
+    eq(db.brokers[0].CashBalance, balanceBefore, "and no money moves");
+
+    const r = await call("get", "/brokers/:id/history", {
+      params: { id: "1" },
+      query: WINDOW,
+    });
+    eq(r.body.total, 0, "the history shows nothing for the voided policy");
+  });
+
+  await check("a policy with no refund row at all still gets one", async () => {
+    // The void guard must not stop a legacy policy (no refund row was ever
+    // written) from announcing its refund.
+    resetDb();
+    addPolicy("100026", {
+      Price: 9,
+      OriginalPrice: 32,
+      Annulled: 1,
+      AnnulReason: "worker",
+      AnnulFee: 9,
+    });
+    addMovement(1, -32, "2026-10-12 13:45:26", {
+      Type: "policy",
+      BlancNumber: "100026",
+      Reason: "Insurance 100026",
+    });
+
+    const restored = await M.restoreBrokerForAnnulment(fakeDb, 1, 23, {
+      reason: "Annul 100026",
+      author: "admin",
+      blancNumber: "100026",
+      createdAt: "2026-10-20 09:00:00",
+      updateExisting: true,
+      totalRefund: 23,
+    });
+    eq(restored, 23, "the refund is recorded");
+    const annuls = db.movements.filter((m) => m.Type === "annulment");
+    eq(annuls.length, 1, "one refund row");
+    eq(annuls[0].Amount, 23, "with the refunded amount");
+    eq(db.brokers[0].CashBalance, 93, "70 + 23");
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);

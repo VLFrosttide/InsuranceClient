@@ -285,6 +285,62 @@ const I18N = {
     "salary.errName": "Enter a name.",
     "salary.errPosition": "Enter the position.",
 
+    // The same Employees tab seen by a WORKER (role 2): only their own balance
+    // for the salary month, with the mistakes that made it up. Nothing about
+    // anybody else is ever read for them (GET /payroll/me).
+    "salary.ownTitle": "My month",
+    "salary.ownHint":
+      "Your salary for the month that is running. An annulment tax charged to you appears here as a mistake, described by the blanc number of its insurance.",
+    "salary.ownBalance": "Your balance this month",
+    "salary.ownNetHint": "Base salary minus the mistakes of the month.",
+    "salary.ownBase": "Base salary",
+    "salary.ownMistakes": "Mistakes",
+    "salary.ownList": "This month's mistakes",
+    "salary.ownNoMistakes": "No mistakes this month.",
+    "salary.ownEmptyTitle": "No salary set for you yet",
+    "salary.ownEmptyHint":
+      "The branch sets your salary. As soon as it is, this month appears here.",
+    "salary.ownPeriod": "Salary month",
+
+    // Admin > Annulled: the annulments employees sent, waiting for the tax and
+    // the fault to be decided.
+    "nav.annulled": "Annulled",
+    "annulled.pendingShort": "awaiting decision",
+    "annulled.hint":
+      "Every annulment an employee sends waits here until an admin decides its tax and who is at fault. Nothing is refunded before that decision, so the policy keeps counting as a normal one.",
+    "annulled.emptyTitle": "Nothing to decide",
+    "annulled.emptyHint":
+      "An insurance annulled by an employee appears here, on its own card.",
+    "annulled.count": "Waiting",
+    "annulled.countHint": "Annulments sent by employees and not decided yet.",
+    "annulled.prices": "Sale prices",
+    "annulled.pricesHint": "What the policies in the list were sold for.",
+    "annulled.requested": "Sent",
+    "annulled.requestedBy": "Sent by",
+    "annulled.suggested": "Suggested tax {fee} - the policy is {state}",
+    "annulled.inEffect": "already in effect",
+    "annulled.notInEffect": "not started yet",
+    "annulled.tax": "Annulment tax",
+    "annulled.taxHint": "Kept from the refund. No fault is always free.",
+    "annulled.fault": "At fault",
+    "annulled.submit": "Submit decision",
+    "annulled.submitting": "Submitting…",
+    "annulled.decided": "Annulment decided",
+    "annulled.decidedMistake":
+      "Annulment decided - {v} added as a mistake to {n}'s payroll",
+    "annulled.mistakeNote":
+      "The tax is added as a mistake on {n}'s payroll, described by the blanc number.",
+    "annulled.mistakePending": "Whose payroll the tax would dock is looked up when you submit.",
+    "annulled.mistakeNoPayroll":
+      "{n} is not on the payroll, so no mistake is recorded there.",
+    "annulled.refund": "Refund",
+    "annulled.refundHint": "What goes back to whoever paid the policy.",
+    "annulled.cancel": "Refuse",
+    "annulled.cancelConfirm":
+      "Refuse the annulment of {b}? The policy stays exactly as it is and nothing is charged.",
+    "annulled.cancelled": "Annulment request refused",
+    refresh: "Refresh",
+
     // Account tags (Users panel). Only pre-made tags exist; the server owns the
     // list and refuses anything else.
     tags: "Tags",
@@ -617,13 +673,30 @@ const I18N = {
     handOverCash: "Hand over cash",
     handoverStats: "Hand over statistics",
     handoverStatsHint:
-      "Money handed to a person and not yet back in a drawer or the company bank. The figures cover every branch and every broker; the list under the day picker names the branch of each hand-over of that day.",
+      "Money handed to a person and not yet back in a drawer, the branch's cash from brokers or the company bank. The figures cover every branch and every broker; the list under the day picker names the branch of each hand-over of that day.",
     handoverGroupHandedOver: "Handed over",
     handoverGroupReturns: "Returns and undos",
     handoverGroupOutstanding: "Still handed over",
     handedOverFromDrawer: "From office drawer",
     handedOverFromDrawerHint:
-      "Cash hand-overs recorded with the Hand over button (money physically given to a person).",
+      "Cash hand-overs recorded with the Hand over button that were taken out of the branch's current cash.",
+    handoverPool: "Take the money from",
+    handoverPoolDrawer: "Current cash (office drawer)",
+    handoverPoolBroker: "Cash from brokers",
+    handoverPoolDrawerShort: "Drawer",
+    handoverPoolBrokerShort: "Cash from brokers",
+    handedOverFromBrokerCash: "From cash from brokers",
+    handedOverFromBrokerCashHint:
+      "Hand-overs recorded with the Hand over button that were taken out of the branch's Cash from brokers (money the brokers handed over, kept apart from the drawer).",
+    returnedToBrokerCash: "Returned to cash from brokers",
+    returnedToBrokerCashHint:
+      "Undone hand-overs whose money went back into the branch's Cash from brokers.",
+    handoverBrokerCashOutstanding: "Cash from brokers still handed over",
+    handoverBrokerCashOutstandingHint:
+      "Live hand-overs taken from Cash from brokers, minus the amounts already returned to it or to the bank.",
+    handoverReturnedToBrokerCash: "Returned to the cash from brokers",
+    undoHandoverBrokerCash:
+      "Cash from brokers (back into the broker money)",
     handedOverFromBrokerBalance: "From broker balance",
     handedOverFromBrokerBalanceHint:
       "Broker hand-overs recorded in a broker's balance history (the broker paid the owner directly).",
@@ -638,7 +711,7 @@ const I18N = {
       "Hand-over entries deleted from their ledger (cash and broker balance). Their money was already reversed.",
     handoverCashOutstanding: "Cash still handed over",
     handoverCashOutstandingHint:
-      "Live cash hand-overs minus the amounts already returned to a drawer or the bank.",
+      "Live hand-overs taken from the office drawer, minus the amounts already returned to the drawer or the bank.",
     handoverBalanceOutstanding: "Broker balance still handed over",
     handoverBalanceOutstandingHint:
       "Live broker hand-overs. They are undone from the broker's balance history.",
@@ -823,7 +896,7 @@ const I18N = {
       "Money brokers handed over on this day (broker balance top-ups). Refunds of annulled insurances are not counted.",
     transactionsCashFromBrokers: "Transactions cash from brokers",
     brokerCashTransactionsHint:
-      "Manual broker balance top-ups received at this branch on the selected day. The \"Cash from brokers\" card above shows the same top-ups, so the two always add up to the same money; a top-up counts on the date entered when it was recorded, so a historical correction appears on its own day, not on the day it was typed in.",
+      "Manual broker balance top-ups received at this branch on the selected day, and the hand-overs taken out of that money (they are subtracted, so the rows add up to the \"Cash from brokers\" card above). A top-up counts on the date entered when it was recorded, so a historical correction appears on its own day, not on the day it was typed in.",
 
     expenses: "Expenses",
     totalExpenses: "Total expenses",
@@ -831,7 +904,7 @@ const I18N = {
       "Money spent from this branch's drawer on this day (the entries recorded with the “Expense” button). Refunds of annulled or deleted insurances reduce the drawer too, but they are policy movements, not money the branch spent, so they are not counted here. Cash handed over to a person (the “Hand over” button) is not counted either: it left the drawer, but the branch did not spend it.",
     dayHandovers: "Hand-overs",
     dayHandoversHint:
-      "Money handed to a person at this branch on the picked day (the entries recorded with the “Hand over” button). It left the drawer, but it is not an expense or a sale; the individual hand-overs are listed in the Handed over cash section below.",
+      "Money handed to a person out of this branch's drawer on the picked day (the entries recorded with the “Hand over” button). It left the drawer, but it is not an expense or a sale; the individual hand-overs are listed in the Handed over cash section below. A hand-over taken from Cash from brokers is listed with that money instead, under Cash from brokers.",
 
     annul: "Annul",
     annulled: "Annulled",
@@ -840,18 +913,27 @@ const I18N = {
     "annul.payer.worker": "Worker",
     "annul.payer.none": "No fault",
     annulNoFault: "No fault: no fee, the full price is refunded.",
-    annulInEffect: "The policy is already in effect: fee 9.",
-    annulNotInEffect: "The policy has not started yet: fee 1.",
+    annulInEffect: "The policy is already in effect: suggested fee 9.",
+    annulNotInEffect: "The policy has not started yet: suggested fee 1.",
+    annulFeeKept:
+      "The policy already has its fee - change it only if it should be different.",
     annulFee: "Fee",
     annulRefund: "Refund",
     annulFeeNote:
-      "The fee is 1 if the policy has not started yet, or 9 if it is already in effect (by its start date). No fault: no fee.",
-    annulFeeAdminNote: "Admins can type a different fee.",
+      "The fee is typed by hand: 1 (not started yet) or 9 (already in effect) is only a suggestion - type the amount you actually charge. No fault: no fee.",
+    annulFeeSetNote:
+      "The fee you leave here is stored exactly as shown, and a later correction (start date, car number...) never changes it.",
     annulFeeInvalid: "Fee must be a non-negative number.",
     annulConfirmTitle: "Annul insurance",
     annulSubmit: "Annul insurance",
     insuranceAnnulled: "Insurance annulled",
     alreadyAnnulled: "Already annulled",
+    // A worker cannot decide the tax or the fault: their annulment is a request
+    // an admin decides in the Annulled tab.
+    annulRequestHint:
+      "The annulment tax and who is at fault are decided by an admin, so nothing is refunded yet. The tax of an employee-fault annulment is added to the payroll as a mistake, described by the blanc number.",
+    annulRequestSubmit: "Send to the admins",
+    annulRequestSubmitted: "Insurance sent for the annulment decision",
 
     deleted: "Deleted",
     deletedBy: "Deleted by",
@@ -1086,6 +1168,13 @@ const I18N = {
     "err.cannotAnnulDeleted": "A deleted insurance cannot be annulled",
     "err.alreadyAnnulled": "Insurance already annulled",
     "err.notAnnulled": "Insurance is not annulled",
+    "err.alreadyAwaitingDecision":
+      "This insurance is already waiting for an annulment decision",
+    "err.notAwaitingDecision":
+      "This insurance is not waiting for an annulment decision",
+    "err.decideAnnulmentFailed": "The annulment decision could not be saved",
+    "err.cancelAnnulmentFailed": "The annulment request could not be refused",
+    "err.ownSalaryFailed": "Your salary could not be loaded",
     "err.onlyAdminAnnulFault":
       "Only admins can change the fault of an annulled insurance",
     "err.onlyAdminRestoreAnnul":
@@ -1172,6 +1261,10 @@ const I18N = {
     "err.destinationInvalid": "Destination must be 'drawer' or 'bank'",
     "err.handoverTypeFixed":
       "A hand-over cannot be changed into an increase or an expense (or the other way round); delete the entry and record the right one instead",
+    "err.insufficientBrokerCash":
+      "That is more money than the branch's Cash from brokers holds",
+    "err.handoverPoolFixed":
+      "A hand-over cannot change the pool it was taken from; delete the entry and record the right one instead",
     "err.sourceInvalid": "Source must be 'Card' or 'Broker'",
     "err.movementNotFound": "Balance movement not found",
     "err.movementIdInvalid": "Invalid movement id",
@@ -1438,6 +1531,62 @@ const I18N = {
     "salary.errBase": "Основната заплата трябва да е нула или положителна сума.",
     "salary.errName": "Въведете име.",
     "salary.errPosition": "Въведете длъжност.",
+
+    // Същият раздел „Служители“, видян от СЛУЖИТЕЛ (роля 2): само собственият
+    // му баланс за заплатения месец и грешките, които го оформят.
+    "salary.ownTitle": "Моят месец",
+    "salary.ownHint":
+      "Заплатата ви за текущия месец. Такса за анулирана застраховка, начислена на вас, се появява тук като грешка, описана с номера на бланката.",
+    "salary.ownBalance": "Балансът ви за този месец",
+    "salary.ownNetHint": "Основна заплата минус грешките за месеца.",
+    "salary.ownBase": "Основна заплата",
+    "salary.ownMistakes": "Грешки",
+    "salary.ownList": "Грешките за този месец",
+    "salary.ownNoMistakes": "Няма грешки за този месец.",
+    "salary.ownEmptyTitle": "Още няма зададена заплата за вас",
+    "salary.ownEmptyHint":
+      "Клонът задава заплатата ви. Щом бъде зададена, този месец ще се появи тук.",
+    "salary.ownPeriod": "Заплатен месец",
+
+    // Админ > Анулирани: анулациите, изпратени от служители, чакащи решение за
+    // таксата и вината.
+    "nav.annulled": "Анулирани",
+    "annulled.pendingShort": "чака решение",
+    "annulled.hint":
+      "Всяка анулация, изпратена от служител, чака тук, докато админ реши таксата и кой е виновен. До това решение нищо не се връща, затова застраховката продължава да се брои като обикновена.",
+    "annulled.emptyTitle": "Няма какво да се решава",
+    "annulled.emptyHint":
+      "Застраховка, анулирана от служител, се появява тук на собствена карта.",
+    "annulled.count": "Чакащи",
+    "annulled.countHint": "Анулации, изпратени от служители и още нерешени.",
+    "annulled.prices": "Продажни цени",
+    "annulled.pricesHint": "За колко са били продадени полиците в списъка.",
+    "annulled.requested": "Изпратена",
+    "annulled.requestedBy": "Изпратена от",
+    "annulled.suggested": "Предложена такса {fee} - полицата е {state}",
+    "annulled.inEffect": "вече в сила",
+    "annulled.notInEffect": "още не е започнала",
+    "annulled.tax": "Такса за анулиране",
+    "annulled.taxHint": "Задържа се от връщането. Без вина такса не се дължи.",
+    "annulled.fault": "Виновен",
+    "annulled.submit": "Потвърди решението",
+    "annulled.submitting": "Изпращане…",
+    "annulled.decided": "Анулацията е решена",
+    "annulled.decidedMistake":
+      "Анулацията е решена - {v} е добавено като грешка във ведомостта на {n}",
+    "annulled.mistakeNote":
+      "Таксата се добавя като грешка във ведомостта на {n}, описана с номера на бланката.",
+    "annulled.mistakePending":
+      "Чия ведомост ще поеме таксата се проверява при потвърждаването.",
+    "annulled.mistakeNoPayroll":
+      "{n} не е във ведомостта, затова там не се записва грешка.",
+    "annulled.refund": "Връщане",
+    "annulled.refundHint": "Какво се връща на този, който е платил полицата.",
+    "annulled.cancel": "Откажи",
+    "annulled.cancelConfirm":
+      "Да се откаже ли анулацията на {b}? Полицата остава точно както е и нищо не се начислява.",
+    "annulled.cancelled": "Заявката за анулиране е отказана",
+    refresh: "Опресни",
 
     // Тагове на акаунтите (панел Потребители). Съществуват само готови тагове;
     // списъкът е на сървъра и нищо друго не се приема.
@@ -1768,13 +1917,30 @@ const I18N = {
     handOverCash: "Предаване на пари",
     handoverStats: "Статистика на предаванията",
     handoverStatsHint:
-      "Пари, предадени на човек и още невърнати в каса или във фирмената банкова сметка. Стойностите обхващат всички клонове и всички брокери; списъкът под избора на дата показва клона на всяко предаване от този ден.",
+      "Пари, предадени на човек и още невърнати в каса, в кеша от брокери на клона или във фирмената банкова сметка. Стойностите обхващат всички клонове и всички брокери; списъкът под избора на дата показва клона на всяко предаване от този ден.",
     handoverGroupHandedOver: "Предадено",
     handoverGroupReturns: "Връщания и отмени",
     handoverGroupOutstanding: "Все още предадено",
     handedOverFromDrawer: "От офис касата",
     handedOverFromDrawerHint:
-      "Предавания в брой, записани с бутона „Предай пари“ (пари, физически дадени на човек).",
+      "Предавания в брой, записани с бутона „Предай пари“, взети от наличния кеш на клона.",
+    handoverPool: "Вземи парите от",
+    handoverPoolDrawer: "Наличен кеш (офис каса)",
+    handoverPoolBroker: "Кеш от брокери",
+    handoverPoolDrawerShort: "Каса",
+    handoverPoolBrokerShort: "Кеш от брокери",
+    handedOverFromBrokerCash: "От кеш от брокери",
+    handedOverFromBrokerCashHint:
+      "Предавания, записани с бутона „Предай пари“, взети от кеша от брокери на клона (пари, предадени от брокерите, пазени отделно от касата).",
+    returnedToBrokerCash: "Върнато в кеша от брокери",
+    returnedToBrokerCashHint:
+      "Отменени предавания, чиито пари са върнати в кеша от брокери на клона.",
+    handoverBrokerCashOutstanding: "Кеш от брокери, който все още е предаден",
+    handoverBrokerCashOutstandingHint:
+      "Активни предавания, взети от кеша от брокери, минус вече върнатите в него или в банката.",
+    handoverReturnedToBrokerCash: "Върнато в кеша от брокери",
+    undoHandoverBrokerCash:
+      "Кеш от брокери (обратно при брокерските пари)",
     handedOverFromBrokerBalance: "От баланс на брокер",
     handedOverFromBrokerBalanceHint:
       "Предавания, записани в историята на брокерски баланс (брокерът е платил директно на собственика).",
@@ -1789,7 +1955,7 @@ const I18N = {
       "Изтрити записи за предаване от съответния регистър (кеш и брокерски баланс). Парите им вече са сторнирани.",
     handoverCashOutstanding: "Кеш, който все още е предаден",
     handoverCashOutstandingHint:
-      "Активни предавания в брой минус сумите, вече върнати в каса или в банката.",
+      "Активни предавания, взети от офис касата, минус сумите, вече върнати в касата или в банката.",
     handoverBalanceOutstanding: "Брокерски баланс, който все още е предаден",
     handoverBalanceOutstandingHint:
       "Активни брокерски предавания. Отменят се от историята на брокерския баланс.",
@@ -1989,7 +2155,7 @@ const I18N = {
       "Пари, предадени от брокери на този ден (увеличения на баланс на брокер). Върнатите суми за анулирани застраховки не се броят.",
     transactionsCashFromBrokers: "Транзакции кеш от брокери",
     brokerCashTransactionsHint:
-      "Ръчни увеличения на баланс на брокер, получени в този клон на избрания ден. Картата „Кеш от брокери“ по-горе показва същите увеличения, така че двете винаги дават една и съща сума; всяко увеличение се брои за датата, въведена при записването му, така че историческа корекция се показва на своя ден, а не на деня, в който е въведена.",
+      "Ръчни увеличения на баланс на брокер, получени в този клон на избрания ден, и предаванията, взети от тези пари (изваждат се, така че редовете дават сумата на картата „Кеш от брокери“ по-горе). Всяко увеличение се брои за датата, въведена при записването му, така че историческа корекция се показва на своя ден, а не на деня, в който е въведена.",
 
     expenses: "Разходи",
     totalExpenses: "Общо разходи",
@@ -1997,7 +2163,7 @@ const I18N = {
       "Пари, изразходвани от касата на този клон на този ден (записаните с бутона „Разход“). Върнатите суми за анулирани или изтрити застраховки също намаляват касата, но те са движения по полици, а не пари, изразходвани от клона, и не се броят тук. Преданият на човек кеш (бутонът „Предай пари“) също не се брои: той е излязъл от касата, но клонът не го е изразходвал.",
     dayHandovers: "Предадени пари",
     dayHandoversHint:
-      "Пари, предадени на човек в този клон на избрания ден (записаните с бутона „Предай пари“). Те са излезли от касата, но не са разход и не са продажба; отделните предавания са в списъка „Предаден кеш“ по-долу.",
+      "Пари, предадени на човек от касата на този клон на избрания ден (записаните с бутона „Предай пари“). Те са излезли от касата, но не са разход и не са продажба; отделните предавания са в списъка „Предаден кеш“ по-долу. Предаване, взето от кеша от брокери, е записано при тези пари — в „Кеш от брокери“.",
 
     annul: "Анулирай",
     annulled: "Анулирана",
@@ -2006,18 +2172,27 @@ const I18N = {
     "annul.payer.worker": "Служител",
     "annul.payer.none": "Без вина",
     annulNoFault: "Без вина: без такса, възстановява се цялата сума.",
-    annulInEffect: "Полицата вече е в сила: такса 9.",
-    annulNotInEffect: "Полицата още не е започнала: такса 1.",
+    annulInEffect: "Полицата вече е в сила: предложена такса 9.",
+    annulNotInEffect: "Полицата още не е започнала: предложена такса 1.",
+    annulFeeKept:
+      "Полицата вече има такса - променете я само ако трябва да е друга.",
     annulFee: "Такса",
     annulRefund: "Възстановена сума",
     annulFeeNote:
-      "Таксата е 1, ако полицата още не е започнала, или 9, ако вече е в сила (според началната дата). Без вина: без такса.",
-    annulFeeAdminNote: "Администраторите могат да въведат друга такса.",
+      "Таксата се въвежда ръчно: 1 (още не е започнала) или 9 (вече е в сила) е само предложение - въведете сумата, която реално взимате. Без вина: без такса.",
+    annulFeeSetNote:
+      "Таксата, която оставите тук, се записва точно както е показана и по-късна корекция (начална дата, номер на автомобил...) не я променя.",
     annulFeeInvalid: "Таксата трябва да е неотрицателно число.",
     annulConfirmTitle: "Анулиране на застраховка",
     annulSubmit: "Анулирай застраховката",
     insuranceAnnulled: "Застраховката е анулирана",
     alreadyAnnulled: "Вече е анулирана",
+    // Служителят не решава таксата и вината: анулацията му е заявка, която админ
+    // решава в раздела „Анулирани“.
+    annulRequestHint:
+      "Таксата за анулиране и кой е виновен се решават от админ, затова още нищо не се връща. Таксата при вина на служителя се добавя във ведомостта като грешка, описана с номера на бланката.",
+    annulRequestSubmit: "Изпрати до админите",
+    annulRequestSubmitted: "Застраховката е изпратена за решение за анулиране",
     "add.back": "← Табло",
     "add.title": "Нова застраховка",
     "addAdmin.title": "Нова застраховка (админ)",
@@ -2238,6 +2413,13 @@ const I18N = {
     "err.cannotAnnulDeleted": "Изтрита застраховка не може да се анулира",
     "err.alreadyAnnulled": "Застраховката вече е анулирана",
     "err.notAnnulled": "Застраховката не е анулирана",
+    "err.alreadyAwaitingDecision":
+      "Тази застраховка вече чака решение за анулиране",
+    "err.notAwaitingDecision":
+      "Тази застраховка не чака решение за анулиране",
+    "err.decideAnnulmentFailed": "Решението за анулиране не можа да се запише",
+    "err.cancelAnnulmentFailed": "Заявката за анулиране не можа да бъде отказана",
+    "err.ownSalaryFailed": "Заплатата ви не можа да се зареди",
     "err.onlyAdminAnnulFault":
       "Само администратор може да промени вината на анулирана застраховка",
     "err.onlyAdminRestoreAnnul":
@@ -2332,6 +2514,10 @@ const I18N = {
     "err.destinationInvalid": "Дестинацията трябва да е 'drawer' или 'bank'",
     "err.handoverTypeFixed":
       "Предаването на пари не може да се превърне в увеличение или разход (или обратното); изтрийте записа и въведете правилния",
+    "err.insufficientBrokerCash":
+      "Сумата е повече от наличния кеш от брокери на клона",
+    "err.handoverPoolFixed":
+      "Предаването не може да смени източника си; изтрийте записа и въведете правилния",
     "err.movementNotFound": "Движението не е намерено",
     "err.movementIdInvalid": "Невалидно движение",
     "err.amountNonZero": "Сумата трябва да е число, различно от нула",
@@ -2420,6 +2606,13 @@ const SERVER_ERROR_TRANSLATIONS = {
   "Cannot annul a deleted insurance": "err.cannotAnnulDeleted",
   "Insurance already annulled": "err.alreadyAnnulled",
   "Insurance is not annulled": "err.notAnnulled",
+  "Insurance is already awaiting the annulment decision":
+    "err.alreadyAwaitingDecision",
+  "Insurance is not awaiting the annulment decision":
+    "err.notAwaitingDecision",
+  "Failed to decide the annulment": "err.decideAnnulmentFailed",
+  "Failed to cancel the annulment request": "err.cancelAnnulmentFailed",
+  "Failed to fetch your salary": "err.ownSalaryFailed",
   "Only admins can change the fault of an annulled insurance":
     "err.onlyAdminAnnulFault",
   "Only admins can restore an annulled insurance": "err.onlyAdminRestoreAnnul",
@@ -2518,6 +2711,9 @@ const SERVER_ERROR_TRANSLATIONS = {
   "amount is below what was already returned": "err.amountBelowReturned",
   "a hand-over cannot be changed into an increase or an expense, or the other way round":
     "err.handoverTypeFixed",
+  "insufficient cash from brokers for this hand-over": "err.insufficientBrokerCash",
+  "a hand-over cannot change the pool it was taken from; delete the entry and record the right one instead":
+    "err.handoverPoolFixed",
   "source must be 'Card' or 'Broker'": "err.sourceInvalid",
   "Movement not found": "err.movementNotFound",
   "Invalid movement id": "err.movementIdInvalid",

@@ -95,7 +95,12 @@ const USER = "worker1";
 // Only the statements a hand-over (and the correction/deletion of one) needs. A
 // Total cash insert would hit the "unhandled SQL" error, which is exactly what
 // the test wants to catch.
-function makeDb({ cash = 100, rows = [] } = {}) {
+function makeDb({
+  cash = 100,
+  rows = [],
+  brokerCash = [],
+  poolHandovers = [],
+} = {}) {
   const state = { cash };
   const ledger = []; // rows written to cash_transactions
   const updates = []; // UPDATE current_cash ...
@@ -111,6 +116,18 @@ function makeDb({ cash = 100, rows = [] } = {}) {
     if (s.startsWith("INSERT IGNORE INTO current_cash")) return [[]];
     if (s.startsWith("SELECT CurrentCash FROM current_cash")) {
       return [[{ CurrentCash: state.cash }]];
+    }
+    // The live Cash from Brokers pool a "broker" hand-over draws on: the
+    // period opens at the last reset of that pool.
+    if (s.startsWith("SELECT CreatedAt FROM broker_cash_resets")) return [[]];
+    if (
+      s.startsWith("SELECT m.Currency") &&
+      s.includes("FROM broker_balance_movements")
+    ) {
+      return [brokerCash];
+    }
+    if (s.startsWith("SELECT ct.Currency") && s.includes("Pool")) {
+      return [poolHandovers];
     }
     if (s.startsWith("UPDATE current_cash SET CurrentCash = CurrentCash - ?")) {
       if (Number(p[0]) > state.cash) {
@@ -155,7 +172,7 @@ function makeDb({ cash = 100, rows = [] } = {}) {
     }
     if (
       s.startsWith(
-        "INSERT INTO cash_transactions (Branch, Type, Amount, Currency, Username, Reason, Recipient, CreatedAt)"
+        "INSERT INTO cash_transactions (Branch, Type, Amount, Currency, Username, Reason, Recipient, Pool, CreatedAt)"
       )
     ) {
       ledger.push({
@@ -166,7 +183,8 @@ function makeDb({ cash = 100, rows = [] } = {}) {
         Username: p[4],
         Reason: p[5],
         Recipient: p[6],
-        CreatedAt: p[7],
+        Pool: p[7],
+        CreatedAt: p[8],
       });
       return [{ insertId: ledger.length }];
     }
@@ -258,12 +276,97 @@ const callHandover = (db, body, user = USER) =>
           Username: USER,
           Reason: "Runner to the safe",
           Recipient: "Ivan",
+          Pool: "drawer",
           CreatedAt: "2026-10-20 18:30:00",
         },
       ],
-      "one ledger row, with the recipient and the client's CreatedAt"
+      "one ledger row, tagged with the drawer pool, the recipient and the client's CreatedAt"
     );
   });
+
+  await check(
+    "a hand-over taken from Cash from Brokers never touches the drawer",
+    async () => {
+      const db = makeDb({
+        cash: 100,
+        brokerCash: [
+          { Currency: "EUR", Total: 70 },
+          { Currency: "TRY", Total: 1000 },
+        ],
+      });
+      const applied = await CC.recordCashHandover(
+        db,
+        BRANCH,
+        USER,
+        40,
+        "Owner collected the broker money",
+        "Ivan",
+        "EUR",
+        "2026-10-20 18:30:00",
+        "broker"
+      );
+
+      eq(applied, 40, "the applied amount");
+      eq(db.state.cash, 100, "the drawer is untouched");
+      eq(db.updates, [], "no current_cash update");
+      eq(
+        db.ledger,
+        [
+          {
+            Branch: BRANCH,
+            Type: "handover",
+            Amount: 40,
+            Currency: "EUR",
+            Username: USER,
+            Reason: "Owner collected the broker money",
+            Recipient: "Ivan",
+            Pool: "broker",
+            CreatedAt: "2026-10-20 18:30:00",
+          },
+        ],
+        "the entry names the broker pool"
+      );
+      eq(
+        db.sql.filter((q) => /total_cash/i.test(q.sql)),
+        [],
+        "still no Total cash row"
+      );
+    }
+  );
+
+  await check(
+    "a hand-over from Cash from Brokers cannot take more than the pool holds",
+    async () => {
+      // 30 EUR of broker money, minus 10 EUR already handed over from the pool.
+      const db = makeDb({
+        brokerCash: [{ Currency: "EUR", Total: 30 }],
+        poolHandovers: [{ Currency: "EUR", Total: -10 }],
+      });
+      let error = null;
+      try {
+        await CC.recordCashHandover(
+          db,
+          BRANCH,
+          USER,
+          25,
+          "Owner",
+          "Ivan",
+          "EUR",
+          "",
+          "broker"
+        );
+      } catch (err) {
+        error = err.message;
+      }
+      eq(
+        error,
+        "insufficient cash from brokers for this hand-over",
+        "the pool's own limit is enforced"
+      );
+      eq(db.ledger, [], "nothing is recorded");
+      eq(db.updates, [], "the drawer is untouched");
+    }
+  );
 
   await check("a hand-over writes nothing to the Total cash ledger", async () => {
     const db = makeDb({ cash: 100 });
@@ -371,16 +474,62 @@ const callHandover = (db, body, user = USER) =>
         amount: 25,
         currency: "EUR",
         branch: BRANCH,
+        pool: "drawer",
         author: USER,
         reason: "Courier to the bank",
         recipient: "Maria",
       },
-      "the response names the person who took the money"
+      "the response names the person who took the money and the pool it came from"
     );
     eq(db.state.cash, 75, "the drawer drops");
     eq(db.ledger[0].Type, "handover", "stored as a hand-over");
     eq(db.ledger[0].Recipient, "Maria", "with the recipient");
   });
+
+  await check(
+    "POST /currentcash/handover takes the money from Cash from Brokers when asked",
+    async () => {
+      const db = makeDb({
+        cash: 100,
+        brokerCash: [{ Currency: "EUR", Total: 60 }],
+      });
+      const res = await callHandover(db, {
+        amount: 50,
+        reason: "Owner collected the broker money",
+        Recipient: "Maria",
+        currency: "EUR",
+        branch: BRANCH,
+        Pool: "broker",
+      });
+      eq(res.code, 201, "created");
+      eq(res.body.pool, "broker", "the response names the pool");
+      eq(db.state.cash, 100, "the drawer is untouched");
+      eq(db.updates, [], "no drawer movement");
+      eq(db.ledger[0].Pool, "broker", "stored against the broker pool");
+    }
+  );
+
+  await check(
+    "the route refuses a hand-over bigger than the Cash from Brokers pool",
+    async () => {
+      const db = makeDb({ brokerCash: [{ Currency: "EUR", Total: 20 }] });
+      const res = await callHandover(db, {
+        amount: 50,
+        reason: "Owner collected the broker money",
+        Recipient: "Maria",
+        currency: "EUR",
+        branch: BRANCH,
+        pool: "broker",
+      });
+      eq(res.code, 400, "bad request");
+      eq(
+        res.body,
+        { error: "insufficient cash from brokers for this hand-over" },
+        "the pool's own limit"
+      );
+      eq(db.ledger, [], "nothing is recorded");
+    }
+  );
 
   await check("the lowercase 'recipient' is accepted too", async () => {
     const db = makeDb({ cash: 100 });
@@ -560,16 +709,93 @@ const callHandover = (db, body, user = USER) =>
       "a hand-over has no Total cash rows to correct"
     );
     eq(
-      [
-        db.txRows[0].Type,
-        db.txRows[0].Amount,
-        db.txRows[0].Reason,
-        db.txRows[0].Recipient,
-      ],
+      [db.txRows[0].Type, db.txRows[0].Amount, db.txRows[0].Reason, db.txRows[0].Recipient],
       ["handover", 45, "Courier to the bank", "Maria"],
       "the entry keeps its type and takes the new recipient"
     );
   });
+
+  await check(
+    "a broker-pool hand-over is corrected without touching the drawer",
+    async () => {
+      const db = makeDb({
+        cash: 100,
+        rows: [handoverRow({ Pool: "broker" })],
+        // The pool still holds the money the hand-over took (100 = 60 left + 40
+        // of this row), so a correction up to that is allowed.
+        brokerCash: [{ Currency: "EUR", Total: 60 }],
+      });
+      const res = await callRoute(
+        "patch",
+        "/currentcash/transactions/:id",
+        db,
+        {
+          body: {
+            id: 7,
+            Amount: 70,
+            Reason: "Owner took the broker money",
+            Recipient: "Maria",
+            CreatedAt: "2026-10-20 19:00:00",
+          },
+        }
+      );
+      eq(res.code, 200, "updated");
+      eq(db.state.cash, 100, "the drawer is untouched");
+      eq(db.updates, [], "no current_cash movement at all");
+      eq(
+        [db.txRows[0].Amount, db.txRows[0].Recipient, db.txRows[0].Pool],
+        [70, "Maria", "broker"],
+        "only the row itself changes"
+      );
+    }
+  );
+
+  await check(
+    "a broker-pool correction cannot take more than the pool holds",
+    async () => {
+      const db = makeDb({
+        cash: 100,
+        rows: [handoverRow({ Pool: "broker" })],
+        brokerCash: [{ Currency: "EUR", Total: 60 }],
+      });
+      const res = await callRoute(
+        "patch",
+        "/currentcash/transactions/:id",
+        db,
+        {
+          body: { id: 7, Amount: 500, Reason: "Owner", Recipient: "Maria" },
+        }
+      );
+      eq(res.code, 400, "refused");
+      eq(
+        res.body,
+        { error: "insufficient cash from brokers for this hand-over" },
+        "a clear reason"
+      );
+      eq(db.txRows[0].Amount, 40, "the entry is unchanged");
+      eq(db.updates, [], "the drawer is untouched");
+    }
+  );
+
+  await check(
+    "a broker-pool hand-over cannot move to the drawer pool",
+    async () => {
+      const db = makeDb({ cash: 100, rows: [handoverRow({ Pool: "broker" })] });
+      const res = await callRoute(
+        "patch",
+        "/currentcash/transactions/:id",
+        db,
+        { body: { id: 7, Amount: 40, Pool: "drawer" } }
+      );
+      eq(res.code, 400, "refused");
+      eq(
+        res.body.error,
+        "a hand-over cannot change the pool it was taken from; delete the entry and record the right one instead",
+        "a clear reason"
+      );
+      eq(db.txRows[0].Pool, "broker", "the entry keeps its pool");
+    }
+  );
 
   await check("an admin can change the day a hand-over is recorded on", async () => {
     const db = makeDb({
@@ -773,6 +999,28 @@ const callHandover = (db, body, user = USER) =>
     );
     eq(db.txRows[0].Deleted, 1, "the entry is soft-deleted");
   });
+
+  await check(
+    "deleting a broker-pool hand-over leaves the drawer alone",
+    async () => {
+      const db = makeDb({ cash: 100, rows: [handoverRow({ Pool: "broker" })] });
+      const res = await callRoute(
+        "delete",
+        "/currentcash/transactions/:id",
+        db,
+        { body: { id: 7, CreatedAt: "2026-10-20 20:00:00" } }
+      );
+      eq(res.code, 200, "deleted");
+      eq(db.state.cash, 100, "the drawer is untouched");
+      eq(db.updates, [], "no drawer movement");
+      eq(db.txRows[0].Deleted, 1, "the entry is soft-deleted");
+      eq(
+        db.sql.filter((q) => /total_cash/i.test(q.sql)),
+        [],
+        "no Total cash reversal row"
+      );
+    }
+  );
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

@@ -141,7 +141,7 @@ function makeReturnDb({ cash = 100, returned = 0, rows = [] } = {}) {
     }
     if (
       s.startsWith(
-        "INSERT INTO cash_transactions (Branch, Type, Amount, Currency, Username, Reason, Recipient, CreatedAt)"
+        "INSERT INTO cash_transactions (Branch, Type, Amount, Currency, Username, Reason, Recipient, Pool, CreatedAt)"
       )
     ) {
       ledger.push({
@@ -152,7 +152,8 @@ function makeReturnDb({ cash = 100, returned = 0, rows = [] } = {}) {
         Username: p[4],
         Reason: p[5],
         Recipient: p[6],
-        CreatedAt: p[7],
+        Pool: p[7],
+        CreatedAt: p[8],
       });
       return [{ insertId: ledger.length }];
     }
@@ -190,9 +191,11 @@ function makeReturnDb({ cash = 100, returned = 0, rows = [] } = {}) {
 // --- fake MySQL for the statistics -----------------------------------------
 function makeStatsDb({
   cashLive = [],
+  brokerCashLive = [],
   cashDeleted = [],
   drawerReturns = [],
   bankReturns = [],
+  returnDetails = [],
   brokerLive = [],
   brokerDeleted = [],
   handovers = [],
@@ -201,6 +204,10 @@ function makeStatsDb({
     const s = String(text).replace(/\s+/g, " ").trim();
     if (s.includes("LEFT JOIN") && s.includes("FROM cash_transactions h")) {
       return [handovers];
+    }
+    // The one grouped returns query: Pool + Destination + Currency.
+    if (s.includes("FROM cash_handover_returns r")) {
+      return [returnDetails];
     }
     if (s.includes("FROM cash_handover_returns")) {
       if (s.includes("Destination = 'drawer'")) return [drawerReturns];
@@ -212,6 +219,11 @@ function makeStatsDb({
     }
     if (s.includes("FROM cash_transactions")) {
       if (s.includes("Deleted = 1")) return [cashDeleted];
+      if (s.includes("Pool")) {
+        // The drawer pool is the one WITHOUT the broker condition.
+        if (s.includes("<> 'broker'")) return [cashLive];
+        return [brokerCashLive];
+      }
       return [cashLive];
     }
     throw new Error("fake DB: unhandled SQL -> " + s);
@@ -342,6 +354,34 @@ async function rejects(fn, message) {
 
 
   await check(
+    "a return of a broker-pool hand-over goes back to Cash from Brokers",
+    async () => {
+      const db = makeReturnDb({ cash: 100 });
+      const result = await CC.recordCashHandoverReturn(
+        db,
+        handover({ Pool: "broker" }),
+        USER,
+        15,
+        "drawer",
+        "",
+        "2026-11-17 10:00:00"
+      );
+      eq(db.state.cash, 100, "the drawer is untouched");
+      eq(db.cashUpdates, [], "no drawer movement");
+      eq(db.ledger.length, 1, "one ledger row");
+      eq(db.ledger[0].Type, "handover_return", "stored as a return");
+      eq(db.ledger[0].Pool, "broker", "tagged back to the broker pool");
+      eq(result.destination, "drawer", "the money stays in the branch");
+      eq(result.remaining, 25, "what is left out");
+      eq(
+        db.sql.filter((q) => /total_cash/i.test(q.sql)),
+        [],
+        "no Total cash rows"
+      );
+    }
+  );
+
+  await check(
     "a hand-over can only be returned up to what is still out",
     async () => {
       const db = makeReturnDb({ returned: 30 });
@@ -467,8 +507,10 @@ async function rejects(fn, message) {
           { Currency: "TRY", Total: 1000 },
         ],
         cashDeleted: [{ Currency: "EUR", Total: 40 }],
-        drawerReturns: [{ Currency: "EUR", Total: 10 }],
-        bankReturns: [{ Currency: "TRY", Total: 200 }],
+        returnDetails: [
+          { Pool: null, Destination: "drawer", Currency: "EUR", Total: 10 },
+          { Pool: null, Destination: "bank", Currency: "TRY", Total: 200 },
+        ],
         brokerLive: [{ Currency: "EUR", Total: 50 }],
         brokerDeleted: [{ Currency: "EUR", Total: 5 }],
         handovers: [
@@ -480,6 +522,7 @@ async function rejects(fn, message) {
             Username: "worker1",
             Reason: "Runner",
             Recipient: "Ivan",
+            Pool: null,
             CreatedAt: "2026-11-16 10:00:00",
             Returned: "10.00",
           },
@@ -491,6 +534,7 @@ async function rejects(fn, message) {
             Username: "worker1",
             Reason: "Runner",
             Recipient: "Maria",
+            Pool: null,
             CreatedAt: "2026-11-15 10:00:00",
             Returned: "20.00",
           },
@@ -498,10 +542,31 @@ async function rejects(fn, message) {
       });
       const stats = await CC.getHandoverStats(db);
       eq(stats.cash.handedOver, { EUR: 60, TRY: 1000 }, "cash handed over");
+      eq(
+        stats.cash.handedOverFromDrawer,
+        { EUR: 60, TRY: 1000 },
+        "all of it came from the drawer"
+      );
+      eq(
+        stats.cash.handedOverFromBrokerCash,
+        { EUR: 0, TRY: 0 },
+        "nothing came from the broker pool"
+      );
       eq(stats.cash.undone, { EUR: 40, TRY: 0 }, "cash undone");
       eq(stats.cash.returnedToDrawer, { EUR: 10, TRY: 0 }, "to drawer");
+      eq(stats.cash.returnedToBrokerCash, { EUR: 0, TRY: 0 }, "to broker cash");
       eq(stats.cash.returnedToBank, { EUR: 0, TRY: 200 }, "to bank");
       eq(stats.cash.outstanding, { EUR: 50, TRY: 800 }, "still out");
+      eq(
+        stats.cash.drawerOutstanding,
+        { EUR: 50, TRY: 800 },
+        "drawer still out"
+      );
+      eq(
+        stats.cash.brokerCashOutstanding,
+        { EUR: 0, TRY: 0 },
+        "broker cash still out"
+      );
       eq(stats.balance.handedOver, { EUR: 50, TRY: 0 }, "broker handed over");
       eq(stats.balance.undone, { EUR: 5, TRY: 0 }, "broker undone");
       eq(stats.balance.outstanding, { EUR: 50, TRY: 0 }, "broker still out");
@@ -511,17 +576,71 @@ async function rejects(fn, message) {
         {
           id: 9,
           Branch: BRANCH,
+          Type: "handover",
           Amount: 60,
           Currency: "EUR",
           Username: "worker1",
           Reason: "Runner",
           Recipient: "Ivan",
+          Pool: "drawer",
           CreatedAt: "2026-11-16 10:00:00",
           Returned: 10,
           Remaining: 50,
         },
         "the list shows what is still out"
       );
+    }
+  );
+
+  await check(
+    "the statistics keep the two cash pools apart",
+    async () => {
+      const db = makeStatsDb({
+        cashLive: [{ Currency: "EUR", Total: 100 }],
+        brokerCashLive: [{ Currency: "EUR", Total: 30 }],
+        returnDetails: [
+          { Pool: "broker", Destination: "drawer", Currency: "EUR", Total: 5 },
+        ],
+        handovers: [
+          {
+            id: 12,
+            Branch: BRANCH,
+            Amount: "30.00",
+            Currency: "EUR",
+            Username: "worker1",
+            Reason: "Owner took the broker money",
+            Recipient: "Ivan",
+            Pool: "broker",
+            CreatedAt: "2026-11-16 10:00:00",
+            Returned: "5.00",
+          },
+        ],
+      });
+      const stats = await CC.getHandoverStats(db);
+      eq(stats.cash.handedOver, { EUR: 130, TRY: 0 }, "both pools together");
+      eq(
+        stats.cash.handedOverFromDrawer,
+        { EUR: 100, TRY: 0 },
+        "drawer pool"
+      );
+      eq(
+        stats.cash.handedOverFromBrokerCash,
+        { EUR: 30, TRY: 0 },
+        "broker pool"
+      );
+      eq(
+        stats.cash.returnedToBrokerCash,
+        { EUR: 5, TRY: 0 },
+        "the return went back to the broker pool"
+      );
+      eq(
+        stats.cash.brokerCashOutstanding,
+        { EUR: 25, TRY: 0 },
+        "broker cash still out"
+      );
+      eq(stats.cash.drawerOutstanding, { EUR: 100, TRY: 0 }, "drawer still out");
+      eq(stats.cash.outstanding, { EUR: 125, TRY: 0 }, "still out in total");
+      eq(stats.handovers[0].Pool, "broker", "the list names the pool");
     }
   );
 

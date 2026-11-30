@@ -224,7 +224,8 @@ check("Cash from brokers list is the same money as the card", () => {
     "the day's top-up list carries a hint"
   );
   ok(
-    flatCommon.includes("card above shows the same top-ups"),
+    flatCommon.includes("hand-overs taken out of that money") &&
+      flatCommon.includes("add up to the"),
     "the hint says the card and the list are the same money"
   );
   ok(

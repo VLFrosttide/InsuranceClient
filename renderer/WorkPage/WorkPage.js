@@ -1572,7 +1572,20 @@ function combinedCashTransactions(data) {
     rows.push(policyTransactionRow(policy, "policy_broker"));
   }
   for (const tx of source.brokerCashTransactions || []) {
-    rows.push({ ...tx, Type: "broker_increase", Source: "broker" });
+    // A top-up, or a hand-over taken FROM Cash from Brokers (and its return).
+    // The row keeps the server's own Type, so a hand-over is not mistaken for
+    // money in.
+    const kind = String((tx && tx.Type) || "increase");
+    rows.push({
+      ...tx,
+      Type:
+        kind === "handover"
+          ? "broker_cash_handover"
+          : kind === "handover_return"
+          ? "broker_cash_handover_return"
+          : "broker_increase",
+      Source: "broker",
+    });
   }
   for (const tx of source.brokerHandovers || []) {
     rows.push({ ...tx, Type: "broker_handover", Source: "broker" });
@@ -1595,6 +1608,8 @@ function transactionTypeLabel(row) {
   if (kind === "policy_broker") return t("transactionPolicyBroker");
   if (kind === "broker_increase") return t("increase");
   if (kind === "broker_handover") return t("handOver");
+  if (kind === "broker_cash_handover") return t("handOver");
+  if (kind === "broker_cash_handover_return") return t("handoverReturn");
   return cashTypeLabel(kind);
 }
 
@@ -1628,6 +1643,22 @@ function transactionRowClass(row) {
   if (kind === "broker_handover") {
     return cashLedgerRowClass(
       "handover",
+      row && row.Amount,
+      row && row.Currency,
+      row && row.Reason
+    );
+  }
+  if (kind === "broker_cash_handover") {
+    return cashLedgerRowClass(
+      "handover",
+      row && row.Amount,
+      row && row.Currency,
+      row && row.Reason
+    );
+  }
+  if (kind === "broker_cash_handover_return") {
+    return cashLedgerRowClass(
+      "handover_return",
       row && row.Amount,
       row && row.Currency,
       row && row.Reason
@@ -3209,9 +3240,10 @@ function openInsuranceEditor(insurance, onDone) {
         if (payload.Annulled) delete payload.Annulled;
       }
       // Only send the annulment fee when the admin actually changed it: an empty
-      // field means "keep the stored fee" (or let the server compute it for rows
-      // that predate the fee), and an unchanged value keeps the server's own
-      // fault/fee logic (e.g. re-deciding it after a start-date correction).
+      // field (or the stored value sent back unchanged) means "keep the stored
+      // fee". The fee is a manual decision - the server never re-decides it (not
+      // even after a start-date correction), so leaving it out is what preserves
+      // a hand-set 0.
       if ("AnnulFee" in payload) {
         const raw = String(payload.AnnulFee ?? "").trim();
         if (raw === "") {
@@ -3271,7 +3303,9 @@ function openInsuranceEditor(insurance, onDone) {
 const ANNUL_FEE_NOT_IN_EFFECT = 1;
 const ANNUL_FEE_IN_EFFECT = 9;
 
-// Local midnight of the policy's start date, or null when it has none.
+// Local midnight of the policy's start date, or null when it has none. The
+// MySQL zero date ("0000-00-00") means "no start date", so it parses to null
+// exactly like the server does - it is never a real day in 1898.
 function annulStartDate(value) {
   if (value === undefined || value === null || value === "") return null;
   if (value instanceof Date) {
@@ -3282,7 +3316,11 @@ function annulStartDate(value) {
     .trim()
     .match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (!m) return null;
-  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (year === 0 || month === 0 || day === 0) return null;
+  return new Date(year, month - 1, day);
 }
 
 // A policy without a start date is treated as in effect (the higher fee).
@@ -3292,8 +3330,79 @@ function isPolicyInEffect(insurance, now = new Date()) {
   return now.getTime() >= start.getTime();
 }
 
+// A worker cannot decide the annulment tax or who is at fault, so their dialog
+// only explains what is about to happen: the policy is sent to the admins (the
+// "Annulled" tab) and nothing is refunded until they decide. The tax of an
+// employee-fault annulment is then added to the payroll as a mistake, described
+// by the blanc number.
+function openAnnulRequestForm(insurance, onDone) {
+  const form = el("form");
+  const facts = el("dl", null, { class: "annul-request-facts" });
+  const fact = (label, value) => {
+    if (!value) return;
+    const row = el("div", null, { class: "annul-request-fact" });
+    row.appendChild(el("dt", label));
+    row.appendChild(el("dd", String(value)));
+    facts.appendChild(row);
+  };
+  fact(t("add.blancNumber"), insurance.BlancNumber);
+  fact(t("add.policyNumber"), insurance.PolicyNumber);
+  fact(t("add.carNumber"), insurance.CarNumber);
+  fact(t("add.branch"), insurance.Branch);
+  fact(t("author"), insurance.Author);
+  form.appendChild(facts);
+  form.appendChild(el("p", t("annulRequestHint"), { class: "annul-request-hint" }));
+
+  const submit = el("button", t("annulRequestSubmit"), { class: "danger" });
+  submit.type = "submit";
+  form.appendChild(submit);
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    submit.disabled = true;
+    try {
+      // `pending` tells the server this is a request, not a decision. It refuses
+      // a fault or a fee from a worker anyway - the role comes from the token.
+      const data = await api(`/insurances/${insurance.BlancNumber}/annul`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          pending: true,
+          CreatedAt: localDateTimeNow(),
+        }),
+      });
+      if (data && data.insurance) Object.assign(insurance, data.insurance);
+      toast(t("annulRequestSubmitted"), "success");
+      closeModal();
+      if (onDone) onDone(data);
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      submit.disabled = false;
+    }
+  });
+
+  openModal(`${t("annulConfirmTitle")} ${insurance.BlancNumber}`, form);
+}
+
 function openAnnulForm(insurance, onDone) {
-  const price = Number(insurance.Price) || 0;
+  // An admin decides the tax and the fault right here; a worker only sends the
+  // request (see above).
+  if (userRole !== "1") return openAnnulRequestForm(insurance, onDone);
+
+  // While a policy is annulled its Price IS the annulment tax; the sale price a
+  // refund is computed from is kept in OriginalPrice (older rows fall back to
+  // Price). Re-annulling (e.g. to correct who pays the fee) must preview the
+  // refund against the sale price, exactly like the server computes it.
+  const originalPrice = insurance.OriginalPrice;
+  const salePrice =
+    Number(insurance.Annulled) === 1 &&
+    originalPrice !== null &&
+    originalPrice !== undefined &&
+    originalPrice !== ""
+      ? originalPrice
+      : insurance.Price;
+  const price = Number(salePrice) || 0;
   const currency = insurance.CurrencyType || "";
   // A broker-linked (email) policy is funded by the broker's own balance, so its
   // refund goes back to the broker rather than out of the cash drawer / card.
@@ -3302,18 +3411,28 @@ function openAnnulForm(insurance, onDone) {
     insurance.BrokerId !== undefined &&
     insurance.BrokerId !== "";
 
-  const isAdmin = userRole === "1";
-
-  // The automatic fee (1 before the start date, 9 once in effect). Admins can
-  // override it by typing their own value; workers always get this fee.
+  // The suggested fee (1 before the start date, 9 once it is in effect). It only
+  // PRE-FILLS the field below: the fee that gets stored is the one a person
+  // leaves there (a worker or an admin), and nothing re-decides it later.
   const autoFee = () =>
     isPolicyInEffect(insurance) ? ANNUL_FEE_IN_EFFECT : ANNUL_FEE_NOT_IN_EFFECT;
 
-  const feeInput = isAdmin ? input("number", "0", "0") : null;
-  if (feeInput) {
-    feeInput.min = "0";
-    feeInput.step = "0.01";
-  }
+  const feeInput = input("number", "0", "0");
+  feeInput.min = "0";
+  feeInput.step = "0.01";
+
+  // What the field starts with: the fee the policy already has (a stored 0
+  // included) when it is annulled, otherwise the suggestion. Re-annulling to
+  // correct the fault therefore never changes the fee unless someone types it.
+  const storedFeeRaw = insurance.AnnulFee;
+  const storedFee =
+    Number(insurance.Annulled) === 1 &&
+    storedFeeRaw !== undefined &&
+    storedFeeRaw !== null &&
+    storedFeeRaw !== "" &&
+    Number.isFinite(Number(storedFeeRaw))
+      ? Number(storedFeeRaw)
+      : null;
 
   const storedPayer = String(insurance.AnnulReason || "")
     .trim()
@@ -3331,45 +3450,36 @@ function openAnnulForm(insurance, onDone) {
   const feeLine = el("p", "", { class: "muted" });
   const refundLine = el("p", "", { class: "big" });
 
-  // Keep the fee field in step with the automatic suggestion: pre-filled with
-  // the computed fee, cleared and locked for a "no fault" annulment (which is
-  // always free).
+  // Keep the fee field in step with the suggestion: pre-filled with the stored
+  // fee (an annulled policy) or the 1/9 suggestion (a fresh annulment), and
+  // cleared and locked for a "no fault" annulment (which is always free).
   function syncFeeInput() {
-    if (!feeInput) return;
     if (payerSelect.value === "none") {
       feeInput.disabled = true;
       feeInput.value = "";
     } else {
       feeInput.disabled = false;
-      feeInput.value = String(autoFee());
+      feeInput.value = String(storedFee === null ? autoFee() : storedFee);
     }
   }
 
-  // The fee shown in the preview: the admin's typed value when it is valid,
-  // otherwise the automatic one (and always 0 for no fault).
+  // The fee shown in the dialog: the typed value when it is valid, otherwise the
+  // figure the field started with (and always 0 for no fault).
   function previewFee() {
     if (payerSelect.value === "none") return 0;
-    if (!feeInput) return autoFee();
     const raw = String(feeInput.value ?? "").trim().replace(",", ".");
-    if (raw === "") return autoFee();
+    if (raw === "") return storedFee === null ? autoFee() : storedFee;
     const n = Number(raw);
-    return Number.isFinite(n) && n >= 0 ? n : autoFee();
-  }
-
-  // The fee an admin explicitly typed (null when nothing valid was entered, so
-  // the server keeps computing it). Workers never send one.
-  function manualFee() {
-    if (!isAdmin || !feeInput || payerSelect.value === "none") return null;
-    const raw = String(feeInput.value ?? "").trim().replace(",", ".");
-    if (raw === "") return null;
-    const n = Number(raw);
-    return Number.isFinite(n) && n >= 0 ? n : null;
+    return Number.isFinite(n) && n >= 0
+      ? n
+      : storedFee === null
+      ? autoFee()
+      : storedFee;
   }
 
   function updatePreview() {
     const inEffect = isPolicyInEffect(insurance);
-    // No fault is always free; otherwise the start date decides (or the admin's
-    // typed fee).
+    // No fault is always free; otherwise the suggestion (or the typed fee).
     const noFault = payerSelect.value === "none";
     const fee = previewFee();
     // The broker is refunded the full price unless the broker itself is at
@@ -3380,8 +3490,17 @@ function openAnnulForm(insurance, onDone) {
         ? Math.max(0, Math.round((price - fee) * 100) / 100)
         : price
       : Math.max(0, Math.round((price - fee) * 100) / 100);
+    // The status line explains the SUGGESTION. A policy that already has a fee
+    // keeps it, so the suggested 1/9 is only explained when the field starts
+    // from it - otherwise the line would sit next to a different fee.
     statusLine.textContent = t(
-      noFault ? "annulNoFault" : inEffect ? "annulInEffect" : "annulNotInEffect"
+      noFault
+        ? "annulNoFault"
+        : storedFee !== null
+        ? "annulFeeKept"
+        : inEffect
+        ? "annulInEffect"
+        : "annulNotInEffect"
     );
     // Show who pays next to the fee; a no-fault annulment has no payer.
     feeLine.textContent = noFault
@@ -3403,10 +3522,8 @@ function openAnnulForm(insurance, onDone) {
 
   const form = el("form");
   form.appendChild(field(t("annulPayer"), payerSelect));
-  if (feeInput) {
-    form.appendChild(field(t("annulFee"), feeInput));
-    form.appendChild(el("p", t("annulFeeAdminNote"), { class: "muted" }));
-  }
+  form.appendChild(field(t("annulFee"), feeInput));
+  form.appendChild(el("p", t("annulFeeSetNote"), { class: "muted" }));
   form.appendChild(el("p", t("annulFeeNote"), { class: "muted" }));
   form.appendChild(statusLine);
   form.appendChild(feeLine);
@@ -3418,14 +3535,25 @@ function openAnnulForm(insurance, onDone) {
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
+    const noFault = payerSelect.value === "none";
+    // The fee is a human decision: whatever the field shows is exactly what gets
+    // stored (the typed amount, or the suggestion it was pre-filled with). The
+    // server never re-decides or overrides a fee that was sent.
+    const rawFee = String(feeInput.value ?? "").trim().replace(",", ".");
+    if (!noFault && rawFee !== "") {
+      const entered = Number(rawFee);
+      if (!Number.isFinite(entered) || entered < 0) {
+        toast(t("annulFeeInvalid"), "error");
+        return;
+      }
+    }
     submit.disabled = true;
     try {
       const body = {
         payer: payerSelect.value,
         CreatedAt: localDateTimeNow(),
       };
-      const fee = manualFee();
-      if (fee !== null) body.fee = fee;
+      if (!noFault) body.fee = previewFee();
       const data = await api(`/insurances/${insurance.BlancNumber}/annul`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -4685,8 +4813,18 @@ async function currentCashView(overrideBranch, overrideDate) {
     handoverCard.appendChild(
       dailyStat(
         t("handedOverFromDrawer"),
-        renderCashBalances(stats.cash && stats.cash.handedOver),
+        renderCashBalances(
+          stats.cash &&
+            (stats.cash.handedOverFromDrawer || stats.cash.handedOver)
+        ),
         t("handedOverFromDrawerHint")
+      )
+    );
+    handoverCard.appendChild(
+      dailyStat(
+        t("handedOverFromBrokerCash"),
+        renderCashBalances(stats.cash && stats.cash.handedOverFromBrokerCash),
+        t("handedOverFromBrokerCashHint")
       )
     );
     handoverCard.appendChild(
@@ -4703,6 +4841,13 @@ async function currentCashView(overrideBranch, overrideDate) {
         t("returnedToDrawer"),
         renderCashBalances(stats.cash && stats.cash.returnedToDrawer),
         t("returnedToDrawerHint")
+      )
+    );
+    handoverCard.appendChild(
+      dailyStat(
+        t("returnedToBrokerCash"),
+        renderCashBalances(stats.cash && stats.cash.returnedToBrokerCash),
+        t("returnedToBrokerCashHint")
       )
     );
     handoverCard.appendChild(
@@ -4729,8 +4874,18 @@ async function currentCashView(overrideBranch, overrideDate) {
     handoverCard.appendChild(
       dailyStat(
         t("handoverCashOutstanding"),
-        renderCashBalances(stats.cash && stats.cash.outstanding),
+        renderCashBalances(
+          stats.cash &&
+            (stats.cash.drawerOutstanding || stats.cash.outstanding)
+        ),
         t("handoverCashOutstandingHint")
+      )
+    );
+    handoverCard.appendChild(
+      dailyStat(
+        t("handoverBrokerCashOutstanding"),
+        renderCashBalances(stats.cash && stats.cash.brokerCashOutstanding),
+        t("handoverBrokerCashOutstandingHint")
       )
     );
     handoverCard.appendChild(
@@ -4842,9 +4997,10 @@ async function currentCashView(overrideBranch, overrideDate) {
   // expense (the server records it as Type "reduce"). The day's Total daily
   // balance is insurance money only, so an expense never changes it.
   const expenseBtn = el("button", t("expense"), { class: "secondary" });
-  // "Hand over": money given to a person. It leaves the drawer (Available cash)
-  // but is not a sale and not an expense, so the Total daily balance and the
-  // expenses stay untouched. The person who took it is recorded with the entry.
+  // "Hand over": money given to a person. The popup asks which pool it comes
+  // from - the drawer (Available cash) or the branch's Cash from brokers - and
+  // it is recorded with the person who took it. Either way it is not a sale and
+  // not an expense, so the Total daily balance and the expenses stay untouched.
   const handOverBtn = el("button", t("handOver"), { class: "secondary" });
   const resetBtn = el("button", t("resetTo0"), { class: "danger" });
   actions.appendChild(incBtn);
@@ -4872,10 +5028,27 @@ async function currentCashView(overrideBranch, overrideDate) {
 
   // The move-cash form shared by the three buttons. `kind` is the API path
   // segment AND the ledger type the server records: "increase", "reduce" (the
-  // "Expense" button) or "handover". A hand-over additionally asks who received
-  // the money - the server requires it.
+  // "Expense" button) or "handover". A hand-over additionally asks WHICH money
+  // is given away - the branch's current cash (the drawer) or its Cash from
+  // Brokers, which is kept apart from the drawer - and who received it.
   function cashForm(kind, title) {
-    const spec = [
+    const spec = [];
+    // A hand-over may take the money from either pool. The drawer is the
+    // default, exactly as before; "Cash from brokers" never touches the
+    // drawer and is limited to what the brokers actually handed over.
+    if (kind === "handover") {
+      spec.push({
+        key: "Pool",
+        label: t("handoverPool"),
+        type: "select",
+        options: [
+          { label: t("handoverPoolDrawer"), value: "drawer" },
+          { label: t("handoverPoolBroker"), value: "broker" },
+        ],
+        value: "drawer",
+      });
+    }
+    spec.push(
       { key: "amount", label: t("amount"), type: "number", value: "" },
       {
         key: "currency",
@@ -4885,8 +5058,8 @@ async function currentCashView(overrideBranch, overrideDate) {
         // A new movement (hand-over included) defaults to euros.
         value: "EUR",
       },
-      { key: "reason", label: t("reason"), value: "" },
-    ];
+      { key: "reason", label: t("reason"), value: "" }
+    );
     if (kind === "handover") {
       spec.push({
         key: "Recipient",
@@ -5063,14 +5236,38 @@ async function currentCashView(overrideBranch, overrideDate) {
       },
       t("saveChanges")
     );
+    if (isHandover) {
+      // A hand-over keeps the pool it came from (the server refuses to move the
+      // money between current cash and Cash from Brokers), so the pool is shown
+      // as a note instead of an editable field.
+      const body = el("div");
+      body.appendChild(
+        el(
+          "p",
+          `${t("handoverPool")}: ${
+            String(tx.Pool || "drawer") === "broker"
+              ? t("handoverPoolBroker")
+              : t("handoverPoolDrawer")
+          }`,
+          { class: "muted" }
+        )
+      );
+      body.appendChild(form);
+      openModal(`${t("editTransaction")} #${tx.id}`, body);
+      return;
+    }
     openModal(`${t("editTransaction")} #${tx.id}`, form);
   }
 
   // Undo a hand-over: ask how much came back and where it went. "Office
   // drawer" puts it back into available cash (a 'handover_return' ledger row);
-  // "Company bank account" touches no drawer and only lowers the handed-over
-  // total. The server refuses more than is still out.
+  // a hand-over taken from Cash from Brokers goes back into THAT pool instead
+  // (its option says so; the destination is still "drawer" - the money stays in
+  // the branch). "Company bank account" touches neither and only lowers the
+  // handed-over total. The server refuses more than is still out.
   function openUndoHandover(handover) {
+    const fromBrokerCash =
+      String((handover && handover.Pool) || "drawer") === "broker";
     const spec = [
       {
         key: "Amount",
@@ -5084,7 +5281,12 @@ async function currentCashView(overrideBranch, overrideDate) {
         label: t("undoHandoverDestination"),
         type: "select",
         options: [
-          { label: t("undoHandoverDrawer"), value: "drawer" },
+          {
+            label: fromBrokerCash
+              ? t("undoHandoverBrokerCash")
+              : t("undoHandoverDrawer"),
+            value: "drawer",
+          },
           { label: t("undoHandoverBank"), value: "bank" },
         ],
         value: "drawer",
@@ -5104,6 +5306,8 @@ async function currentCashView(overrideBranch, overrideDate) {
         toast(
           payload.Destination === "bank"
             ? t("handoverReturnedToBank")
+            : fromBrokerCash
+            ? t("handoverReturnedToBrokerCash")
             : t("handoverReturnedToDrawer"),
           "success"
         );
@@ -5230,6 +5434,19 @@ async function currentCashView(overrideBranch, overrideDate) {
       outstandingHandovers,
       [
         { key: "Branch", label: t("branch"), sortType: "text" },
+        {
+          key: "Pool",
+          label: t("handoverPool"),
+          format: (_v, h) =>
+            String((h && h.Pool) || "drawer") === "broker"
+              ? t("handoverPoolBrokerShort")
+              : t("handoverPoolDrawerShort"),
+          sortValue: (h) =>
+            String((h && h.Pool) || "drawer") === "broker"
+              ? t("handoverPoolBrokerShort")
+              : t("handoverPoolDrawerShort"),
+          sortType: "text",
+        },
         { key: "Recipient", label: t("handedTo"), sortType: "text" },
         {
           key: "Amount",
@@ -5260,6 +5477,15 @@ async function currentCashView(overrideBranch, overrideDate) {
         },
       ],
       (h) => [
+        {
+          // The admin may correct a hand-over (amount, recipient, day) from
+          // here as well - including one taken from Cash from brokers, which is
+          // not listed in the drawer's own transactions table.
+          label: t("edit"),
+          class: "",
+          onClick: () =>
+            openTransactionEditor({ ...h, Type: "handover", Source: "cash" }),
+        },
         {
           label: t("undoHandover"),
           class: "danger",
@@ -5328,6 +5554,15 @@ async function currentCashView(overrideBranch, overrideDate) {
   const brokerCashTable = sortableTable(
     data.brokerCashTransactions,
     [
+      {
+        key: "Type",
+        label: t("type"),
+        // A top-up (increase), a hand-over taken FROM the pool or money
+        // returned to it. The server names the type of each row.
+        format: (_v, tx) => cashTypeLabel((tx && tx.Type) || "increase"),
+        sortValue: (tx) => cashTypeLabel((tx && tx.Type) || "increase"),
+        sortType: "text",
+      },
       { key: "BrokerName", label: t("broker"), sortType: "text" },
       {
         key: "Amount",
@@ -5347,8 +5582,17 @@ async function currentCashView(overrideBranch, overrideDate) {
       },
     ],
     null,
-    // Broker top-ups are money in, so they carry the green hue.
-    (tx) => cashLedgerRowClass("increase", tx.Amount, tx.Currency, tx.Reason),
+    // A top-up is money in (green); a hand-over taken from the pool is money
+    // out and carries the amber hand-over hue, like the drawer's hand-overs.
+    (tx) =>
+      cashLedgerRowClass(
+        String((tx && tx.Type) || "increase") === "handover"
+          ? "handover"
+          : "increase",
+        tx.Amount,
+        tx.Currency,
+        tx.Reason
+      ),
     undefined,
     { sort: cashTableSort.brokerCash }
   );
@@ -7792,15 +8036,25 @@ function insuranceStatusLabel(item) {
     const by = item.DeletedBy ? ` (${item.DeletedBy})` : "";
     return `${t("deleted")}${by}`;
   }
-  if (!item.Annulled) return "";
+  if (!item.Annulled) {
+    // An employee's annulment is only a REQUEST: the policy stays active until
+    // an admin decides its tax and fault in the Annulled tab.
+    return Number(item.AnnulPending) === 1
+      ? `${t("annulled")} · ${t("annulled.pendingShort")}`
+      : "";
+  }
   return `${t("annulled")}${annulPayerSuffix(item.AnnulReason)}`;
 }
 
 // Row tint for a policy in a table. Annulled rows are tinted by who was at
 // fault (worker / broker / no fault); unknown/legacy reasons fall back to a
-// plain annulled tint.
+// plain annulled tint. A policy whose annulment still waits for the admin's
+// decision gets its own (amber) tint: it is not annulled yet.
 function annulledRowClass(item) {
-  if (!item || !item.Annulled) return "";
+  if (!item) return "";
+  if (!item.Annulled) {
+    return Number(item.AnnulPending) === 1 ? "row-annul-pending" : "";
+  }
   const payer = annulPayerKey(item.AnnulReason);
   return payer ? `row-annulled-${payer}` : "row-annulled";
 }
@@ -8416,14 +8670,17 @@ async function adminInsurancesByDate(defaultAuthor = "", titleKey = "nav.insuran
                   // first (see openInsuranceEditorFor).
                   onClick: () => openInsuranceEditorFor(i, () => runSearch()),
                 },
-                ...(!i.Annulled && !isHollowPolicy(i)
+                ...(!i.Annulled && !Number(i.AnnulPending) && !isHollowPolicy(i)
                   ? [
                       {
                         label: t("annul"),
                         class: "danger",
                         onClick: () =>
-                          openAnnulForm(i, () => {
-                            i.Annulled = 1;
+                          openAnnulForm(i, (data) => {
+                            // A worker only SENT the request, so the policy is
+                            // not annulled yet - it waits in the admins' tab.
+                            if (data && data.pending) i.AnnulPending = 1;
+                            else i.Annulled = 1;
                             runSearch();
                           }),
                       },
@@ -12362,9 +12619,12 @@ async function salaryEmployeeRemoveAsk(employee) {
 }
 
 
-// The Employees tab (admins only): one card per person the branch pays, for the
-// salary month on screen. Everything comes from GET /admin/payroll.
+// The Employees tab: one card per person the branch pays, for the salary month
+// on screen. Everything comes from GET /admin/payroll - except for a WORKER,
+// who sees only their own balance for the month (GET /payroll/me).
 async function employeesView() {
+  if (salaryIsWorkerAccount()) return workerSalaryView();
+
   const today = localDateString();
   if (!salaryPeriodState) {
     salaryPeriodState = salaryPeriodKey(today);
@@ -12439,6 +12699,200 @@ async function employeesView() {
   Content.replaceChildren(heading, hint, salarySummaryNodes(employees), grid);
 }
 
+// The Employees tab as a WORKER sees it: only their own balance for the salary
+// month. GET /payroll/me answers with that one person and nothing else, so this
+// screen can never even ask for somebody else's salary.
+//
+// `typeof userRole` is checked because this file's salary section is also run
+// in a Node test harness that has no dashboard globals at all.
+function salaryIsWorkerAccount() {
+  return typeof userRole !== "undefined" && String(userRole) === "2";
+}
+
+async function workerSalaryView() {
+  const data = await api("/payroll/me");
+  const employee = data && data.employee;
+  const periodKey = String(
+    (data && data.period) || salaryPeriodKey(localDateString())
+  );
+  const currentPeriod = String((data && data.currentPeriod) || periodKey);
+
+  const heading = el("div", null, { class: "salary-own-heading" });
+  heading.appendChild(salaryOwnTitleNode());
+  heading.appendChild(salaryOwnPeriodNode(periodKey, currentPeriod));
+
+  if (!employee) {
+    const empty = el("div", null, { class: "salary-own-empty" });
+    empty.appendChild(el("h3", t("salary.ownEmptyTitle")));
+    empty.appendChild(el("p", t("salary.ownEmptyHint"), { class: "muted" }));
+    Content.replaceChildren(heading, empty);
+    return;
+  }
+
+  Content.replaceChildren(
+    heading,
+    salaryOwnCardNode(employee, periodKey),
+    salaryOwnMistakesNode(employee)
+  );
+}
+
+function salaryOwnTitleNode() {
+  const box = el("div", null, { class: "salary-heading-title" });
+  box.appendChild(el("h2", t("nav.employees")));
+  box.appendChild(el("p", t("salary.ownHint"), { class: "muted" }));
+  return box;
+}
+
+// The salary month on the right, said in days (11.11 - 10.12) so the worker
+// knows which month the balance belongs to.
+function salaryOwnPeriodNode(periodKey, currentPeriod) {
+  const box = el("div", null, { class: "salary-period salary-own-period" });
+  const label = el("span", salaryPeriodText(periodKey), {
+    class: "salary-period-label",
+  });
+  if (periodKey === currentPeriod) label.classList.add("current");
+  box.appendChild(
+    el("span", t("salary.ownPeriod"), { class: "salary-own-period-label" })
+  );
+  box.appendChild(label);
+  return box;
+}
+
+// The one card of the worker: who they are, what the month comes to, and the
+// three figures behind it.
+function salaryOwnCardNode(employee, periodKey) {
+  const name =
+    salaryName(employee) || (typeof username === "string" ? username : "");
+  const card = el("article", null, { class: "salary-own-card" });
+  card.style.setProperty("--salary-hue", String(salaryHue(name)));
+  const docked = Number(employee.total) > 0;
+  card.classList.add(docked ? "salary-card-docked" : "salary-card-clean");
+
+  const head = el("div", null, { class: "salary-own-head" });
+  head.appendChild(
+    el("span", salaryInitials(name), {
+      class: "salary-avatar",
+      "aria-hidden": "true",
+    })
+  );
+  const ident = el("div", null, { class: "salary-ident" });
+  ident.appendChild(el("h3", name));
+  ident.appendChild(
+    el(
+      "p",
+      String(employee.position || "").trim() || t("salary.kindWorker"),
+      { class: "muted salary-ident-meta" }
+    )
+  );
+  head.appendChild(ident);
+  head.appendChild(
+    el(
+      "span",
+      docked
+        ? fmt(
+            t(employee.count === 1 ? "salary.mistakeOne" : "salary.mistakeMany"),
+            { n: employee.count }
+          )
+        : t("salary.noMistakes"),
+      {
+        class: docked
+          ? "salary-chip salary-chip-docked"
+          : "salary-chip salary-chip-clean",
+      }
+    )
+  );
+  card.appendChild(head);
+
+  const net = el("div", null, { class: "salary-own-net" });
+  net.appendChild(
+    el("span", t("salary.ownBalance"), { class: "salary-net-label" })
+  );
+  net.appendChild(
+    el("strong", salaryAmount(employee.net), { class: "salary-net-value" })
+  );
+  net.appendChild(
+    el("span", t("salary.ownNetHint"), { class: "salary-own-net-hint" })
+  );
+  card.appendChild(net);
+
+  const share =
+    Number(employee.base) > 0
+      ? Math.max(
+          0,
+          Math.min(100, (Number(employee.net) / Number(employee.base)) * 100)
+        )
+      : 0;
+  const bar = el("div", null, {
+    class: "salary-bar",
+    title: fmt(t("salary.barTitle"), {
+      net: salaryAmount(employee.net),
+      base: salaryAmount(employee.base),
+    }),
+  });
+  const fill = el("span", null, { class: "salary-bar-fill" });
+  fill.style.width = `${share.toFixed(1)}%`;
+  bar.appendChild(fill);
+  card.appendChild(bar);
+
+  const figures = el("dl", null, { class: "salary-own-figures" });
+  const figure = (label, value, modifier) => {
+    const row = el("div", null, {
+      class: `salary-figure ${modifier || ""}`.trim(),
+    });
+    row.appendChild(el("dt", label));
+    row.appendChild(el("dd", value));
+    figures.appendChild(row);
+  };
+  figure(t("salary.ownBase"), salaryAmount(employee.base));
+  figure(
+    t("salary.ownMistakes"),
+    docked ? `− ${salaryAmount(employee.total)}` : "—",
+    docked ? "salary-figure-negative" : ""
+  );
+  figure(t("salary.toPay"), salaryAmount(employee.net), "salary-figure-net");
+  card.appendChild(figures);
+  card.appendChild(
+    el("p", salaryPeriodText(periodKey), { class: "salary-own-range muted" })
+  );
+  return card;
+}
+
+// The mistakes of the month, each with the blanc number of the annulment that
+// caused it (the reason the server stored).
+function salaryOwnMistakesNode(employee) {
+  const block = el("section", null, { class: "salary-own-mistakes" });
+  block.appendChild(el("h3", t("salary.ownList")));
+  const list = Array.isArray(employee.mistakes) ? employee.mistakes : [];
+  if (!list.length) {
+    block.appendChild(
+      el("p", t("salary.ownNoMistakes"), {
+        class: "muted salary-own-empty-line",
+      })
+    );
+    return block;
+  }
+  const rows = el("ul", null, { class: "salary-own-mistake-list" });
+  for (const mistake of list) {
+    const item = el("li", null, { class: "salary-own-mistake" });
+    item.appendChild(
+      el("span", formatDateOnly(mistake.date), { class: "salary-mistake-date" })
+    );
+    item.appendChild(
+      el("span", mistake.reason || t("salary.noReason"), {
+        class: "salary-mistake-reason",
+      })
+    );
+    item.appendChild(
+      el("span", `− ${salaryAmount(mistake.amount)}`, {
+        class: "salary-mistake-amount",
+      })
+    );
+    rows.appendChild(item);
+  }
+  block.appendChild(rows);
+  return block;
+}
+
 // Navigation setup
 // ---------------------------------------------------------------------------
 // The Diagnostics tab is switched off for now: the panel (adminDiagnostics), its
@@ -12453,10 +12907,13 @@ const NAV_DEFS = {
     { key: "nav.dashboard", load: emailCardsView },
     { key: "nav.users", load: adminUsers },
     // Employees: the monthly salaries (base salary, mistakes, what is left).
-    // Admin-only, and kept on this computer (see employeesView).
+    // The figures live on the server (Requests/Payroll.js); see employeesView.
     { key: "nav.employees", load: employeesView },
     { key: "nav.branches", load: adminBranches },
     { key: "nav.insurancesByDate", load: adminInsurancesByDate },
+    // Annulled: the annulments employees sent, waiting for the tax and the fault
+    // to be decided; a decision writes the tax as a payroll mistake.
+    { key: "nav.annulled", load: annulledView },
     { key: "nav.currentCash", load: currentCashView },
     // Profits: the Bulins prices/profits are typed by the admin and kept on
     // this computer only (see profitsView); the tab is admin-only because it
@@ -12476,6 +12933,9 @@ const NAV_DEFS = {
   2: [
     { key: "nav.dashboard", load: emailCardsView },
     { key: "nav.insurances", load: workerInsurances },
+    // Employees: a worker sees only their OWN balance for the salary month
+    // (employeesView branches to workerSalaryView for role 2).
+    { key: "nav.employees", load: employeesView },
     // No Card tab: workers see only their own branch's card balance, shown
     // on the Current cash screen.
     { key: "nav.currentCash", load: currentCashView },
@@ -12615,6 +13075,352 @@ async function runLoader(load) {
       el("p", `${t("errorPrefix")}: ${message}`, { class: "muted" })
     );
   }
+}
+
+// ---------------------------------------------------------------------------
+// Annulled (admins): the annulments employees sent, waiting for a decision
+//
+// A worker's annulment is only a REQUEST (POST /insurances/:blanc/annul from a
+// role-2 account): no tax and no fault are stored and nothing is refunded, so
+// the policy keeps counting as a normal one. This tab gathers every such request
+// until an admin decides, one card per insurance. The admin picks the tax and
+// who is at fault and submits it; the server then stores both, refunds the
+// price minus the tax through the policy's own channel, and - when the employee
+// is at fault - writes the tax as a mistake on that employee's payroll (the
+// Employees tab shows it under their card, described by the blanc number).
+// ---------------------------------------------------------------------------
+async function annulledView() {
+  const data = await api("/admin/annulments");
+  const list = (data && data.annulments) || [];
+  const heading = annulledHeadingNode(list);
+
+  if (!list.length) {
+    const empty = el("div", null, { class: "annulled-empty" });
+    empty.appendChild(
+      el("span", "✓", { class: "annulled-empty-icon", "aria-hidden": "true" })
+    );
+    empty.appendChild(el("h3", t("annulled.emptyTitle")));
+    empty.appendChild(el("p", t("annulled.emptyHint"), { class: "muted" }));
+    Content.replaceChildren(heading, empty);
+    return;
+  }
+
+  const grid = el("div", null, { class: "annulled-grid" });
+  list.forEach((row, index) => grid.appendChild(annulledCardNode(row, index)));
+  Content.replaceChildren(heading, annulledStatNodes(list), grid);
+}
+
+function annulledHeadingNode(list) {
+  const box = el("div", null, { class: "annulled-heading" });
+  const title = el("div", null, { class: "annulled-heading-title" });
+  title.appendChild(el("h2", t("nav.annulled")));
+  title.appendChild(el("p", t("annulled.hint"), { class: "muted" }));
+  box.appendChild(title);
+
+  const refresh = el("button", t("refresh"), {
+    class: "secondary small",
+    type: "button",
+  });
+  refresh.addEventListener("click", () => {
+    annulledView().catch((err) => toast(err.message, "error"));
+  });
+  box.appendChild(refresh);
+
+  if (list.length) {
+    box.appendChild(
+      el("span", String(list.length), {
+        class: "annulled-heading-count",
+        title: t("annulled.countHint"),
+      })
+    );
+  }
+  return box;
+}
+
+// The strip above the cards: how many requests wait and what they were sold
+// for (per currency, like the insurance tables' total).
+function annulledStatNodes(list) {
+  const grid = el("div", null, { class: "stat-grid annulled-summary" });
+  const card = (label, value, hint, modifier) => {
+    const node = el("div", null, {
+      class: `stat-card annulled-stat ${modifier || ""}`.trim(),
+    });
+    node.appendChild(el("h3", label));
+    node.appendChild(el("p", value, { class: "big" }));
+    node.appendChild(el("p", hint, { class: "muted annulled-stat-hint" }));
+    grid.appendChild(node);
+  };
+  card(
+    t("annulled.count"),
+    String(list.length),
+    t("annulled.countHint"),
+    "annulled-stat-count"
+  );
+
+  const totals = new Map();
+  for (const row of list) {
+    const currency = String(row.CurrencyType || "EUR");
+    totals.set(currency, (totals.get(currency) || 0) + Number(row.SalePrice || 0));
+  }
+  const priceText =
+    Array.from(
+      totals,
+      ([currency, amount]) => `${money(amount)} ${currency}`
+    ).join(" · ") || money(0);
+  card(t("annulled.prices"), priceText, t("annulled.pricesHint"), "");
+  return grid;
+}
+
+// One policy waiting for a decision. The card carries its own form (who is at
+// fault, the tax) so the admin decides without leaving the tab.
+function annulledCardNode(row, index) {
+  const card = el("article", null, { class: "annulled-card" });
+  // A short stagger, so the grid settles in instead of snapping in at once.
+  card.style.animationDelay = `${Math.min(index || 0, 11) * 45}ms`;
+  const currency = String(row.CurrencyType || "EUR");
+  const price = Number(row.SalePrice) || 0;
+
+  // ---- who / which policy
+  const head = el("div", null, { class: "annulled-card-head" });
+  const blancBox = el("div", null, { class: "annulled-card-blanc-box" });
+  blancBox.appendChild(
+    el("span", t("add.blancNumber"), { class: "annulled-card-label" })
+  );
+  blancBox.appendChild(
+    el("span", String(row.BlancNumber ?? ""), { class: "annulled-card-blanc" })
+  );
+  head.appendChild(blancBox);
+
+  const ident = el("div", null, { class: "annulled-card-ident" });
+  ident.appendChild(
+    el("strong", String(row.Author || "—"), { class: "annulled-card-author" })
+  );
+  ident.appendChild(
+    el(
+      "span",
+      [row.Branch, policyKindLabel(policyKindOf(row))].filter(Boolean).join(" · "),
+      { class: "muted annulled-card-meta" }
+    )
+  );
+  head.appendChild(ident);
+
+  const sent = el(
+    "span",
+    `${formatDateOnly(row.AnnulRequestedAt)} · ${String(
+      row.AnnulRequestedBy || "—"
+    )}`,
+    {
+      class: "annulled-card-sent",
+      title: t("annulled.requestedBy"),
+    }
+  );
+  head.appendChild(sent);
+  card.appendChild(head);
+
+  // ---- the policy itself
+  const facts = el("dl", null, { class: "annulled-facts" });
+  const fact = (label, value) => {
+    const pair = el("div", null, { class: "annulled-fact" });
+    pair.appendChild(el("dt", label));
+    pair.appendChild(el("dd", value === 0 || value ? String(value) : "—"));
+    facts.appendChild(pair);
+  };
+  fact(t("add.policyNumber"), row.PolicyNumber);
+  fact(t("add.carNumber"), row.CarNumber);
+  fact(t("price"), `${money(price)} ${currency}`);
+  fact(t("payment"), paymentLabel(row.PaymentType));
+  fact(t("broker"), row.Broker || "");
+  fact(
+    t("add.duration"),
+    isHollowPolicy(row) ? "" : insuranceDurationLabel(row.Duration)
+  );
+  fact(t("add.startDate"), formatDateOnly(row.StartDate));
+  fact(t("created"), formatDateTime(row.CreationDate));
+  card.appendChild(facts);
+
+  card.appendChild(annulledDecisionNode(row, { price, currency }));
+  return card;
+}
+
+// The decision form of one card: who is at fault, the tax, what that means for
+// the refund and the payroll, and the two actions (submit / refuse).
+function annulledDecisionNode(row, info) {
+  const wrap = el("div", null, { class: "annulled-decision" });
+  const fields = el("div", null, { class: "annulled-decision-fields" });
+
+  // Default fault: a broker policy was written by the broker, a walk-in by the
+  // employee. Either can be changed (and "no fault" charges nothing).
+  const fault = select(
+    [
+      { label: t("annul.payer.worker"), value: "worker" },
+      { label: t("annul.payer.broker"), value: "broker" },
+      { label: t("annul.payer.none"), value: "none" },
+    ],
+    row.BrokerId ? "broker" : "worker"
+  );
+  const faultField = el("div", null, { class: "annulled-field" });
+  faultField.appendChild(
+    el("span", t("annulled.fault"), { class: "annulled-field-label" })
+  );
+  faultField.appendChild(fault);
+  fields.appendChild(faultField);
+
+  // The tax starts from the server's suggestion (1 not started yet / 9 in
+  // effect) - the figure the annulment dialog pre-fills - and is stored exactly
+  // as typed.
+  const tax = input("number", String(Number(row.SuggestedFee ?? 0)), "0.00");
+  tax.min = "0";
+  tax.step = "0.01";
+  const taxField = el("div", null, {
+    class: "annulled-field annulled-field-tax",
+  });
+  taxField.appendChild(
+    el("span", t("annulled.tax"), { class: "annulled-field-label" })
+  );
+  const taxBox = el("div", null, { class: "annulled-tax-box" });
+  taxBox.appendChild(tax);
+  taxBox.appendChild(
+    el("span", info.currency, { class: "annulled-tax-currency" })
+  );
+  taxField.appendChild(taxBox);
+  taxField.appendChild(
+    el("span", t("annulled.taxHint"), { class: "annulled-field-hint" })
+  );
+  fields.appendChild(taxField);
+  wrap.appendChild(fields);
+
+  const note = el("p", null, { class: "annulled-decision-note" });
+  wrap.appendChild(note);
+
+  const actions = el("div", null, { class: "annulled-actions" });
+  const submitBtn = el("button", t("annulled.submit"), { type: "button" });
+  const cancelBtn = el("button", t("annulled.cancel"), {
+    class: "secondary",
+    type: "button",
+  });
+  actions.appendChild(submitBtn);
+  actions.appendChild(cancelBtn);
+  wrap.appendChild(actions);
+
+  // The tax the form currently holds (a no-fault annulment is always free).
+  function currentFee() {
+    if (fault.value === "none") return 0;
+    const raw = String(tax.value ?? "").trim().replace(",", ".");
+    const n = raw === "" ? Number(row.SuggestedFee ?? 0) : Number(raw);
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  }
+
+  function refreshNote() {
+    const fee = currentFee();
+    const refund = Math.max(0, Math.round((info.price - fee) * 100) / 100);
+    const parts = [
+      fmt(t("annulled.suggested"), {
+        fee: `${money(Number(row.SuggestedFee ?? 0))} ${info.currency}`,
+        state: row.InEffect ? t("annulled.inEffect") : t("annulled.notInEffect"),
+      }),
+      `${t("annulled.refund")}: ${money(refund)} ${info.currency}`,
+    ];
+    // Where the tax lands when the employee is at fault.
+    if (fault.value === "worker") {
+      const name = String(row.PayrollName || row.Author || "").trim();
+      parts.push(
+        row.PayrollEmployeeId
+          ? fmt(t("annulled.mistakeNote"), { n: name })
+          : fmt(t("annulled.mistakeNoPayroll"), { n: name || "—" })
+      );
+    }
+    note.textContent = parts.join("  ·  ");
+    tax.disabled = fault.value === "none";
+    if (fault.value === "none") tax.value = "0";
+    else if (
+      String(tax.value).trim() === "0" ||
+      String(tax.value).trim() === ""
+    ) {
+      tax.value = String(Number(row.SuggestedFee ?? 0));
+    }
+  }
+
+  fault.addEventListener("change", refreshNote);
+  tax.addEventListener("input", refreshNote);
+  refreshNote();
+
+  submitBtn.addEventListener("click", () => {
+    annulledDecide(row, {
+      payer: fault.value,
+      fee: currentFee(),
+      button: submitBtn,
+    }).catch((err) => toast(err.message, "error"));
+  });
+  cancelBtn.addEventListener("click", () => {
+    annulledRefuse(row).catch((err) => toast(err.message, "error"));
+  });
+
+  return wrap;
+}
+
+// Submit a decision: the server stores the tax and the fault, refunds the price
+// minus the tax and writes the payroll mistake of an employee-fault annulment.
+async function annulledDecide(row, decision) {
+  const button = decision.button;
+  const fee = Number(decision.fee);
+  if (!Number.isFinite(fee) || fee < 0) {
+    toast(t("annulFeeInvalid"), "error");
+    return;
+  }
+  if (button) {
+    button.disabled = true;
+    button.textContent = t("annulled.submitting");
+  }
+  try {
+    const data = await api(
+      `/admin/annulments/${encodeURIComponent(row.BlancNumber)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          payer: decision.payer,
+          fee,
+          CreatedAt: localDateTimeNow(),
+        }),
+      }
+    );
+    const currency = String(row.CurrencyType || "EUR");
+    // The answer names the payroll mistake the decision wrote, so the admin sees
+    // where the tax went instead of having to open the Employees tab.
+    if (data && data.mistake) {
+      toast(
+        fmt(t("annulled.decidedMistake"), {
+          v: `${money(data.mistake.amount)} ${currency}`,
+          n: String(row.PayrollName || row.Author || ""),
+        }),
+        "success"
+      );
+    } else {
+      toast(t("annulled.decided"), "success");
+    }
+    await annulledView();
+  } catch (err) {
+    toast(err.message, "error");
+    if (button) {
+      button.disabled = false;
+      button.textContent = t("annulled.submit");
+    }
+  }
+}
+
+// Refuse a request: nothing was refunded and no tax was stored, so the policy
+// simply carries on.
+async function annulledRefuse(row) {
+  const confirmed = await appConfirm(
+    fmt(t("annulled.cancelConfirm"), { b: String(row.BlancNumber ?? "") }),
+    { danger: true, confirmLabel: t("annulled.cancel") }
+  );
+  if (!confirmed) return;
+  await api(`/admin/annulments/${encodeURIComponent(row.BlancNumber)}`, {
+    method: "DELETE",
+  });
+  toast(t("annulled.cancelled"), "success");
+  await annulledView();
 }
 
 function syncLangButton() {
