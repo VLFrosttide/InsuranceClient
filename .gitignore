@@ -36,6 +36,10 @@ renderer/EssencePics/
 renderer/CurrencyPics/
 renderer/SaveIconPics/
 
+# No real scans or customer documents in the test suite. The OCR test builds a
+# synthetic image at runtime instead.
+test/fixtures/
+
 # Yarn 2+
 .yarn/cache
 .yarn/unplugged

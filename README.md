@@ -24,7 +24,7 @@ the `InsuranceServer` API (`https://bulsig.online`).
 | --- | --- |
 | `src/` | Main-process code: the Electron entry point, configuration, the outbox, the Bulins browser view, scans/OCR, PDF field reading and the Desktop PDF watcher. |
 | `renderer/` | Renderer process: `LoginPage/`, `WorkPage/` (dashboard), `AddInsurance/` (walk-in form), `AdminInsurance/`, plus the shared classic scripts (`common.js`, `dateField.js`, `diag.js`, `presence.js`, …) and the styles. |
-| `test/` | Node test suite (no test framework). `test/client/` covers the renderer and main-process modules, `test/server/` loads the real `InsuranceServer` files, `test/fixtures/` holds binary test inputs. |
+| `test/` | Node test suite (no test framework). `test/client/` covers the renderer and main-process modules, `test/server/` loads the real `InsuranceServer` files, and the OCR test generates its sample image at runtime (no customer documents are stored). |
 | `tools/` | One-off engineering scripts: the WebSocket prober/diagnostic and the PC 403 diagnostic. |
 | `docs/` | Engineering notes, e.g. how the client diagnoses intermittent 403s. |
 | `Icons/` | Application icon used by the installer (`frosttide23.ico`). |
