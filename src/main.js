@@ -14,6 +14,7 @@ import {
   powerMonitor,
   net,
   session,
+  safeStorage,
 } from "electron";
 import path from "path";
 import fs from "fs";
@@ -434,11 +435,33 @@ const BroadcastToWindows = (channel, payload) => {
 };
 
 const SetupOutbox = () => {
+  // The queue contains the session token and the full policy (including
+  // attachments), so it is encrypted at rest with the OS keystore (DPAPI on
+  // Windows). A machine without an available keystore falls back to plain text
+  // rather than losing queued work; the files still live in the per-user
+  // userData folder.
+  const SealOutbox = (text) => {
+    try {
+      if (safeStorage.isEncryptionAvailable()) {
+        return "enc:v1:" + safeStorage.encryptString(String(text)).toString("base64");
+      }
+    } catch (err) {
+      console.error("[Outbox] Could not encrypt the saved queue:", err);
+    }
+    return String(text);
+  };
+  const UnsealOutbox = (text) => {
+    const raw = String(text || "");
+    if (!raw.startsWith("enc:v1:")) return raw;
+    return safeStorage.decryptString(Buffer.from(raw.slice("enc:v1:".length), "base64"));
+  };
   outbox = new Outbox({
     dir: path.join(app.getPath("userData"), "outbox"),
     baseUrl: OUTBOX_DEFAULT_ORIGIN,
     // Chromium's network stack: honours the system proxy like the renderer.
     fetch: (url, init) => net.fetch(url, init),
+    seal: SealOutbox,
+    unseal: UnsealOutbox,
     onChange: (state) => BroadcastToWindows("OutboxState", state),
     onDelivered: (item, result) =>
       BroadcastToWindows("OutboxDelivered", { item, result }),

@@ -45,8 +45,20 @@ npm run dist         # build the NSIS installer and publish the release
 npm run release      # same as dist
 ```
 
-`.env` is local-only (ignored by git) and is read by the server, not by the
-client.
+The client never reads `.env`. The only secret used while building is
+`GH_TOKEN`, which `electron-builder` reads from the shell when publishing. Keep
+it **outside this repository folder** (for example
+`%USERPROFILE%\.insurance-secrets\client.env`) and load it only for
+`npm run dist`:
+
+```powershell
+$env:GH_TOKEN = (Get-Content "$env:USERPROFILE\.insurance-secrets\client.env" |
+  Where-Object { $_ -match '^GH_TOKEN=' } | Select-Object -First 1).Split('=', 2)[1]
+npm run dist
+```
+
+Do not leave a real `.env` in the project folder: it is ignored by git, but
+anyone who copies the folder (ZIP, backup, remote desktop) gets it.
 
 `npm start` runs an unpackaged build, so it uses its own profile
 (`%APPDATA%\Insurance (dev)`) and can run next to the installed app without the

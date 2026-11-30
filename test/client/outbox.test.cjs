@@ -494,6 +494,38 @@ setTimeout(() => {
     ob.stop();
   });
 
+  await check("the token and body are sealed at rest", async () => {
+    const dir = tmpDir();
+    const port = await deadPort();
+    const MARK = "enc:test:";
+    const seal = (text) => MARK + Buffer.from(String(text), "utf8").toString("base64");
+    const unseal = (text) => {
+      const raw = String(text);
+      return raw.startsWith(MARK)
+        ? Buffer.from(raw.slice(MARK.length), "base64").toString("utf8")
+        : raw;
+    };
+    const ob = makeOutbox(dir, port, { seal, unseal });
+    await ob.init();
+    await ob.submit(policyReq("15001"), 200);
+
+    const files = filesIn(dir);
+    eq(files.length, 2, "meta + body persisted");
+    for (const name of files) {
+      const raw = fs.readFileSync(path.join(dir, name), "utf8");
+      ok(raw.startsWith(MARK), `${name} is not sealed`);
+      ok(!raw.includes("tok-1"), `token stored in clear in ${name}`);
+      ok(!raw.includes("JVBERi0x"), `body stored in clear in ${name}`);
+    }
+    ob.stop();
+
+    // A restart must unseal the same files before parsing them.
+    const ob2 = makeOutbox(dir, port, { seal, unseal });
+    await ob2.init();
+    eq(ob2.getState().unsentCount, 1, "sealed entry did not reload");
+    ob2.stop();
+  });
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 })().catch((err) => {

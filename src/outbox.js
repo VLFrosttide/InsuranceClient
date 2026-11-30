@@ -164,6 +164,12 @@ export class Outbox {
     this.onChange = opts.onChange || (() => {});
     this.onDelivered = opts.onDelivered || (() => {});
     this.log = opts.log || console;
+    // Encrypt the two files written per queued request (metadata contains the
+    // bearer token; the body contains the policy and its attachments). The main
+    // process passes safeStorage-backed functions; tests and older callers get
+    // the identity functions, so the module still works without Electron.
+    this.seal = typeof opts.seal === "function" ? opts.seal : (text) => String(text);
+    this.unseal = typeof opts.unseal === "function" ? opts.unseal : (text) => String(text);
     this.retryIntervalMs = opts.retryIntervalMs ?? DEFAULT_RETRY_INTERVAL_MS;
     // Per-attempt timeout: a fixed part plus the time the body needs at the
     // slowest upload speed we still want to support, so a large attachment on
@@ -194,6 +200,23 @@ export class Outbox {
     return path.join(this.dir, `${id}.body.json`);
   }
 
+  // Both files are sealed before they touch the disk. Plain entries written by
+  // an older build are still read: unseal is a pass-through for text without
+  // the encryption marker.
+  async writeSealed(file, text) {
+    await writeAtomic(file, this.seal(String(text)));
+  }
+  async readSealed(file) {
+    const raw = await fs.promises.readFile(file, "utf8");
+    return this.unseal(raw);
+  }
+  async writeSealedJson(file, value) {
+    await this.writeSealed(file, JSON.stringify(value));
+  }
+  async readSealedJson(file) {
+    return JSON.parse(await this.readSealed(file));
+  }
+
   // Load the queue saved by a previous run.
   async init() {
     await fs.promises.mkdir(this.dir, { recursive: true });
@@ -207,9 +230,7 @@ export class Outbox {
       if (!name.endsWith(".meta.json")) continue;
       const id = name.slice(0, -".meta.json".length);
       try {
-        const meta = JSON.parse(
-          await fs.promises.readFile(path.join(this.dir, name), "utf8")
-        );
+        const meta = await this.readSealedJson(path.join(this.dir, name));
         if (!meta || meta.id !== id || !STATUSES.has(meta.status)) {
           throw new Error("invalid entry");
         }
@@ -299,7 +320,7 @@ export class Outbox {
       result: null,
     };
     // Body first, metadata second: an entry only exists once both are on disk.
-    await writeAtomic(this.bodyFile(id), req.body);
+    await this.writeSealed(this.bodyFile(id), req.body);
     await this.saveMeta(meta);
     this.items.push(meta);
     this.sortItems();
@@ -437,7 +458,7 @@ export class Outbox {
   }
 
   async saveMeta(meta) {
-    await writeAtomic(this.metaFile(meta.id), JSON.stringify(meta));
+    await this.writeSealedJson(this.metaFile(meta.id), meta);
   }
 
   async removeFiles(id) {
@@ -558,7 +579,7 @@ export class Outbox {
   async send(meta) {
     let body;
     try {
-      body = await fs.promises.readFile(this.bodyFile(meta.id), "utf8");
+      body = await this.readSealed(this.bodyFile(meta.id));
     } catch (err) {
       throw new PermanentError(
         `The saved request data could not be read (${err.code || err.message})`

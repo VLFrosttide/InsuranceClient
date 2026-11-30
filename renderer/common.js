@@ -1146,6 +1146,8 @@ const I18N = {
       "Could not restart — close and open the app manually to apply the update.",
     // Server error messages (mapped to translation keys in translateError below).
     "err.invalidCredentials": "Invalid username or password",
+    "err.tooManyLoginAttempts":
+      "Too many failed login attempts. Try again later.",
     "err.usernamePasswordRequired": "Username and password are required",
     "err.usernameLength": "Username must be at least 2 characters",
     "err.passwordLength": "Password must be at least 6 characters",
@@ -2391,6 +2393,8 @@ const I18N = {
 
     // Превод на съобщенията за грешки от сървъра (виж translateError по-долу).
     "err.invalidCredentials": "Грешно потребителско име или парола",
+    "err.tooManyLoginAttempts":
+      "Твърде много неуспешни опити за вход. Опитайте отново по-късно.",
     "err.usernamePasswordRequired": "Потребителско име и парола са задължителни",
     "err.usernameLength": "Потребителското име трябва да е поне 2 символа",
     "err.passwordLength": "Паролата трябва да е поне 6 символа",
@@ -2578,6 +2582,7 @@ const BLANC_OUTSIDE_BROKER_BATCHES_CODE = "BLANC_OUTSIDE_BROKER_BATCHES";
 const SERVER_ERROR_TRANSLATIONS = {
   // Authentication / accounts.
   "Invalid username or password": "err.invalidCredentials",
+  "Too many failed login attempts": "err.tooManyLoginAttempts",
   "Username and Password are required": "err.usernamePasswordRequired",
   "Username must be at least 2 characters": "err.usernameLength",
   "Password must be at least 6 characters": "err.passwordLength",
