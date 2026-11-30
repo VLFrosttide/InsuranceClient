@@ -5784,8 +5784,27 @@ function sortBrokerRows(rows, key, dir) {
   });
 }
 
+// Our own branches are brokers in this list as well: a walk-in policy sold at
+// Lesovo or Kap Andreevo is stored under the branch's broker row, so those two
+// can never have an email address of their own (their broker_emails stay
+// empty). They must not be tagged "No email": that tag warns about a real
+// broker whose requests cannot arrive until an address is added. The name
+// match is the same as the border-crossing check on the walk-in form (both
+// scripts, uppercase ignored).
+function brokerIsOwnBranch(b) {
+  const name = String(b && b.Name != null ? b.Name : "").toLowerCase();
+  return (
+    name.includes("lesovo") ||
+    name.includes("лесово") ||
+    name.includes("andreevo") ||
+    name.includes("андреево")
+  );
+}
+
 // The whole row is flagged when the broker has no email.
 function brokerHasNoEmail(b) {
+  // A branch broker cannot have an email, so it is never missing one.
+  if (brokerIsOwnBranch(b)) return false;
   const emails = Array.isArray(b.emails)
     ? b.emails.filter((e) => String(e || "").trim() !== "")
     : [];
