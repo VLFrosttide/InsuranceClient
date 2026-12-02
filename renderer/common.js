@@ -29,6 +29,45 @@ const ROLE_LABELS = { 1: "Admin", 2: "Worker", 3: "Client" };
 const I18N = {
   en: {
     brand: "Insurance Console",
+    // Broker requests sent from the BrokerClient: the cards on the dashboard and
+    // the form opened from one.
+    "requests.title": "Broker requests",
+    "requests.cardChip": "Broker request",
+    "requests.cardTitle": "Request",
+    "requests.searchPlaceholder": "Search requests…",
+    "requests.empty": "No broker requests.",
+    "requests.status.pending": "Awaiting approval",
+    "requests.status.approved": "Approved",
+    "requests.status.rejected": "Rejected",
+    "requests.status.cancelled": "Withdrawn",
+    "requests.fields.title": "Policy details",
+    "requests.infoTitle": "Client and vehicle",
+    "requests.fields.clientName": "Client name",
+    "requests.fields.address": "Address",
+    "requests.fields.chassisNumber": "Chassis number",
+    "requests.fields.carBrand": "Car brand",
+    "requests.fields.color": "Color",
+    "requests.fields.carNumber": "Car number",
+    "requests.fields.policyNumber": "Policy number",
+    "requests.fields.blancNumber": "Blanc number",
+    "requests.fields.duration": "Duration",
+    "requests.fields.vehicleType": "Vehicle type",
+    "requests.fields.startDate": "Start date",
+    "requests.fields.currency": "Currency",
+    "requests.notProvided": "not provided",
+    "requests.documents": "Documents",
+    "requests.conversation": "Conversation",
+    "requests.print": "Print",
+    "requests.broker": "Broker",
+    "requests.office": "Office",
+    "requests.open": "Open form",
+    "requests.reject": "Reject",
+    "requests.rejectConfirm": "Reject this request?",
+    "requests.rejectPrompt": "Why is it rejected?",
+    "requests.rejected": "The request was rejected.",
+    "requests.replyPlaceholder": "Answer the broker…",
+    "requests.loadFailed": "The broker requests could not be loaded.",
+    "add.notProvidedByBroker": "not provided by the broker",
     username: "Username",
     password: "Password",
     branch: "Branch",
@@ -321,7 +360,8 @@ const I18N = {
     "annulled.inEffect": "already in effect",
     "annulled.notInEffect": "not started yet",
     "annulled.tax": "Annulment tax",
-    "annulled.taxHint": "Kept from the refund. No fault is always free.",
+    "annulled.taxHint":
+      "Type the amount to keep from the refund - any number, decimals allowed. Empty keeps the suggestion. No fault is always free.",
     "annulled.fault": "At fault",
     "annulled.submit": "Submit decision",
     "annulled.submitting": "Submitting…",
@@ -404,7 +444,15 @@ const I18N = {
     "reconcile.dbDate": "Check database insurances created from",
     "reconcile.dbDateTo": "to",
     "reconcile.dbDateHint":
-      "Used to find insurances that exist in the database but are missing from the file. An empty date leaves that end of the range open; clear both to skip that check.",
+      "Used to find insurances that exist in the database but are missing from the file. The range is checked against the day the insurance was entered (its creation date), not against its valid-from date. An empty date leaves that end of the range open; clear both to skip that check.",
+    "reconcile.badDate":
+      "Please enter a complete date (dd/mm/yyyy) in the date range.",
+    "reconcile.checkedRange": "Insurances checked: created between",
+    "reconcile.checkedRangeFrom": "Insurances checked: created on or after",
+    "reconcile.checkedRangeTo": "Insurances checked: created on or before",
+    "reconcile.checkedRangeOff":
+      "Creation date not checked: both range dates are empty, so no insurance is flagged as missing from the file.",
+    "reconcile.checkedBroker": "Broker",
     "reconcile.brokerHint":
       "Only the insurances of the broker typed here are checked; leave it empty to check every broker.",
     "reconcile.endNote":
@@ -516,6 +564,8 @@ const I18N = {
     brokerNameNoMatches: "No brokers match “{q}”.",
     brokersSubtitle:
       "Balances, blanc batches and payment history. Click a row to open its ledger.",
+    brokersSubtitleNoBalance:
+      "Blanc batches, last payment and the broker's ID. Top-ups and hand-overs are recorded from this list.",
     brokersStatCount: "Total brokers",
     brokersStatBalance: "Total balance",
     brokersStatPrepaid: "Total prepaid balance",
@@ -1079,6 +1129,14 @@ const I18N = {
     "email.searchPlaceholder": "Search emails…",
     "email.searchClear": "Clear search",
     "email.searchNoResults": "No emails match “{q}”.",
+    "email.archiveSection": "Today's emails (archive) · {n}",
+    "email.archiveHint":
+      "Emails already handled today. They are read-only: the server keeps them for the rest of the day so this search can still find them.",
+    "email.archivedAt": "Handled {t}",
+    "email.archiveCompleted": "Completed",
+    "email.archiveDismissed": "Dismissed",
+    "email.archiveRead": "Read",
+
 
     pricing: "Pricing",
     viewPricing: "View/Edit Pricing",
@@ -1287,6 +1345,45 @@ const I18N = {
   },
   bg: {
     brand: "Застрахователна конзола",
+    // Заявки от брокери, изпратени през BrokerClient: картите на таблото и
+    // формата, отворена от такава заявка.
+    "requests.title": "Заявки от брокери",
+    "requests.cardChip": "Заявка от брокер",
+    "requests.cardTitle": "Заявка",
+    "requests.searchPlaceholder": "Търсене в заявките…",
+    "requests.empty": "Няма заявки от брокери.",
+    "requests.status.pending": "Чака одобрение",
+    "requests.status.approved": "Одобрена",
+    "requests.status.rejected": "Отказана",
+    "requests.status.cancelled": "Оттеглена",
+    "requests.fields.title": "Данни за полицата",
+    "requests.infoTitle": "Клиент и автомобил",
+    "requests.fields.clientName": "Име на клиент",
+    "requests.fields.address": "Адрес",
+    "requests.fields.chassisNumber": "Номер на рама",
+    "requests.fields.carBrand": "Марка автомобил",
+    "requests.fields.color": "Цвят",
+    "requests.fields.carNumber": "Номер автомобил",
+    "requests.fields.policyNumber": "Полица номер",
+    "requests.fields.blancNumber": "Бланка номер",
+    "requests.fields.duration": "Срок",
+    "requests.fields.vehicleType": "Вид превозно средство",
+    "requests.fields.startDate": "Начална дата",
+    "requests.fields.currency": "Валута",
+    "requests.notProvided": "не е подадено",
+    "requests.documents": "Документи",
+    "requests.conversation": "Разговор",
+    "requests.print": "Печат",
+    "requests.broker": "Брокер",
+    "requests.office": "Офис",
+    "requests.open": "Отвори формата",
+    "requests.reject": "Откажи",
+    "requests.rejectConfirm": "Да се откаже ли заявката?",
+    "requests.rejectPrompt": "Причина за отказа",
+    "requests.rejected": "Заявката е отказана.",
+    "requests.replyPlaceholder": "Отговор до брокера…",
+    "requests.loadFailed": "Заявките от брокери не могат да бъдат заредени.",
+    "add.notProvidedByBroker": "не е подадено от брокера",
     username: "Потребителско име",
     password: "Парола",
     branch: "Клон",
@@ -1569,7 +1666,8 @@ const I18N = {
     "annulled.inEffect": "вече в сила",
     "annulled.notInEffect": "още не е започнала",
     "annulled.tax": "Такса за анулиране",
-    "annulled.taxHint": "Задържа се от връщането. Без вина такса не се дължи.",
+    "annulled.taxHint":
+      "Въведете сумата, която се задържа от връщането - произволно число, може и с десетични. Празно поле оставя предложената такса. Без вина такса не се дължи.",
     "annulled.fault": "Виновен",
     "annulled.submit": "Потвърди решението",
     "annulled.submitting": "Изпращане…",
@@ -1653,7 +1751,15 @@ const I18N = {
     "reconcile.dbDate": "Провери застраховки в базата, създадени от",
     "reconcile.dbDateTo": "до",
     "reconcile.dbDateHint":
-      "Използва се за откриване на застраховки, които са в базата, но липсват във файла. Празна дата оставя тази страна на диапазона отворена; изчистете и двете, за да пропуснете проверката.",
+      "Използва се за откриване на застраховки, които са в базата, но липсват във файла. Диапазонът се сравнява с датата на създаване на застраховката, а не с началната ѝ дата. Празна дата оставя тази страна на диапазона отворена; изчистете и двете, за да пропуснете проверката.",
+    "reconcile.badDate":
+      "Въведете пълна дата (дд/мм/гггг) в диапазона.",
+    "reconcile.checkedRange": "Проверени застраховки: създадени между",
+    "reconcile.checkedRangeFrom": "Проверени застраховки: създадени на или след",
+    "reconcile.checkedRangeTo": "Проверени застраховки: създадени на или преди",
+    "reconcile.checkedRangeOff":
+      "Датата на създаване не се проверява: двете дати са празни, затова не се отбелязва липсваща във файла застраховка.",
+    "reconcile.checkedBroker": "Брокер",
     "reconcile.brokerHint":
       "Проверяват се само застраховките на въведения брокер; оставете полето празно, за да се проверяват всички.",
     "reconcile.endNote": "Валиден до се сравнява с Начална дата + Срок (дни).",
@@ -1764,6 +1870,8 @@ const I18N = {
     brokerNameNoMatches: "Няма брокери, отговарящи на „{q}“.",
     brokersSubtitle:
       "Баланси, партиди бланки и история на плащанията. Кликнете ред, за да отворите регистъра му.",
+    brokersSubtitleNoBalance:
+      "Партиди бланки, последно плащане и номерът на брокера. От този списък се записват увеличенията и предадените суми.",
     brokersStatCount: "Общо брокери",
     brokersStatBalance: "Общ баланс",
     brokersStatPrepaid: "Общ предплатен баланс",
@@ -2317,6 +2425,14 @@ const I18N = {
     "email.lowPrioritySection":
       "Нископриоритетни — отговорени, чакат отговор от брокера",
     "email.lowPriorityAwaiting": "нисък приоритет · чака брокер",
+    "email.archiveSection": "Имейли от днес (архив) · {n}",
+    "email.archiveHint":
+      "Имейли, обработени днес. Те са само за справка: сървърът ги пази до края на деня, за да могат да се намерят с това търсене.",
+    "email.archivedAt": "Обработен {t}",
+    "email.archiveCompleted": "Завършен",
+    "email.archiveDismissed": "Отхвърлен",
+    "email.archiveRead": "Прочетен",
+
     "email.lowPriorityHidden":
       "{n} нископриоритетни карти са скрити, докато клиентът отговори.",
     "email.answeredAt": "Отговорено {t}",
@@ -2644,6 +2760,10 @@ const SERVER_ERROR_TRANSLATIONS = {
   "Author not found": "err.authorNotFound",
   "Email policies are paid from the broker balance only": "err.emailBrokerOnly",
   "Only email policies can be paid from a broker balance": "err.onlyEmailBroker",
+  // A broker policy can come from an email OR from a BrokerClient request; the
+  // server names both the same way, so both spellings translate to one key.
+  "Broker policies are paid from the broker balance only": "err.emailBrokerOnly",
+  "Only broker policies can be paid from a broker balance": "err.onlyEmailBroker",
   "The non-Turk tax only applies to walk-in policies": "err.nonTurkWalkInOnly",
   "The email sender is not linked to a broker": "err.senderNotBroker",
   "Broker request rejected: negative balance not allowed":

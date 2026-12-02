@@ -389,6 +389,120 @@ const PENDING = {
     );
   });
 
+  await check("the tax box is a free number, typed by the admin", async () => {
+    const ctx = renderContext();
+    const calls = [];
+    ctx.__api = (url, options) => {
+      calls.push({ url, options });
+      return PENDING;
+    };
+    const card = run(ctx, "annulledCardNode(__row, 0)", {
+      __row: PENDING.annulments[0],
+    });
+    const tax = collect(card, "input")[0];
+    // A stepping number input refuses a decimal comma and snaps the digits to
+    // its step; the admin types any amount here.
+    eq(tax.type, "text", "a plain box");
+    eq(tax.inputMode, "decimal", "with a decimal keypad hint");
+    eq(tax.min, undefined, "no lower bound is forced on the box");
+    eq(tax.step, undefined, "no step is forced on the box");
+
+    // It starts from the suggestion, but typing is never overwritten: a 0 is a
+    // 0, not the suggestion filling itself back in.
+    eq(tax.value, "9", "the suggestion pre-fills the box");
+    tax.value = "0";
+    fire(tax, "input");
+    eq(tax.value, "0", "the typed 0 stays");
+    tax.value = "";
+    fire(tax, "input");
+    eq(tax.value, "", "clearing the box is allowed");
+
+    // A decimal amount, typed with the comma of a Bulgarian keyboard.
+    tax.value = "12,50";
+    fire(tax, "input");
+    const note = findClass(card, "annulled-decision-note")[0];
+    ok(note.text.includes("87.50 EUR"), "the refund follows the typed tax");
+    const submit = collect(card, "button").find(
+      (button) => button.text === "annulled.submit"
+    );
+    fire(submit, "click");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const post = calls.find((call) => call.url === "/admin/annulments/2223334");
+    ok(post, "the decision is posted");
+    eq(JSON.parse(post.options.body).fee, 12.5, "the typed 12,50 is stored");
+  });
+
+  await check("an emptied tax box keeps the suggested tax", async () => {
+    const ctx = renderContext();
+    const calls = [];
+    ctx.__api = (url, options) => {
+      calls.push({ url, options });
+      return PENDING;
+    };
+    const card = run(ctx, "annulledCardNode(__row, 0)", {
+      __row: PENDING.annulments[0],
+    });
+    const tax = collect(card, "input")[0];
+    tax.value = "";
+    fire(tax, "input");
+    const submit = collect(card, "button").find(
+      (button) => button.text === "annulled.submit"
+    );
+    fire(submit, "click");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const post = calls.find((call) => call.url === "/admin/annulments/2223334");
+    ok(post, "the decision is posted");
+    eq(JSON.parse(post.options.body).fee, 9, "the suggestion is kept");
+  });
+
+  await check("a tax that is not a number is refused, not guessed", async () => {
+    const ctx = renderContext();
+    const calls = [];
+    ctx.__api = (url, options) => {
+      calls.push({ url, options });
+      return PENDING;
+    };
+    const card = run(ctx, "annulledCardNode(__row, 0)", {
+      __row: PENDING.annulments[0],
+    });
+    const tax = collect(card, "input")[0];
+    tax.value = "9 лв";
+    fire(tax, "input");
+    const submit = collect(card, "button").find(
+      (button) => button.text === "annulled.submit"
+    );
+    fire(submit, "click");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    eq(
+      calls.filter((call) => call.url === "/admin/annulments/2223334").length,
+      0,
+      "nothing is posted"
+    );
+    ok(
+      run(ctx, "__toasts").some((entry) => entry.text === "annulFeeInvalid"),
+      "the admin is told the tax is not a number"
+    );
+  });
+
+  await check("a no-fault decision keeps the typed tax for later", async () => {
+    const ctx = renderContext();
+    const card = run(ctx, "annulledCardNode(__row, 0)", {
+      __row: PENDING.annulments[0],
+    });
+    const fault = collect(card, "select")[0];
+    const tax = collect(card, "input")[0];
+    tax.value = "15";
+    fire(tax, "input");
+    fault.value = "none";
+    fire(fault, "change");
+    eq(tax.value, "0", "no fault shows a free annulment");
+    eq(tax.disabled, true, "and locks the box");
+    fault.value = "worker";
+    fire(fault, "change");
+    eq(tax.disabled, false, "the box is editable again");
+    eq(tax.value, "15", "with the figure that was typed");
+  });
+
   await check("refusing asks first and then deletes the request", async () => {
     const ctx = renderContext();
     const calls = [];

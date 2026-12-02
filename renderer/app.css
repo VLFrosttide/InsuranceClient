@@ -339,6 +339,18 @@ input[type="week"]::-webkit-calendar-picker-indicator:hover {
 .date-field.is-disabled {
   opacity: 0.55;
 }
+/* A typed date the field could not read (an incomplete "08.10", 31/02, a day
+   outside min/max): the text snaps back to the last good day, and the outline
+   says the keystroke did not take, so the operator does not run a report on a
+   date he believes he changed (see setRejected in renderer/dateField.js). */
+.date-field.is-rejected > input.date-field-text {
+  border-color: var(--danger);
+  background: rgba(229, 83, 75, 0.08);
+}
+.date-field.is-rejected > button.date-field-toggle,
+.date-field.is-rejected > button.date-field-clear {
+  border-color: var(--danger);
+}
 .date-field.is-open > button.date-field-toggle {
   border-color: var(--accent);
   color: var(--text);

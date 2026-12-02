@@ -318,6 +318,7 @@ function createDateField(options) {
   let maxIso = dateFieldIso(opts.max);
   let disabled = Boolean(hidden.disabled);
   let readOnly = Boolean(opts.readOnly);
+  let rejected = false;
   let popup = null;
   let popupMonth = "";
 
@@ -343,6 +344,21 @@ function createDateField(options) {
     clearBtn.hidden = !iso;
   }
 
+  // A typed date the field could not read (an incomplete "08.10", 31/02, a day
+  // outside min/max) is replaced by the last good value - but the field
+  // remembers that it refused something, so a caller can refuse to act on the
+  // old value instead of silently using it. The reconcile tab does exactly that:
+  // a half-typed "30.11" would otherwise leave today's date in the range and
+  // quietly change what is reconciled. Any accepted value (typed, picked or
+  // written by code) clears the warning.
+  function setRejected(value) {
+    const next = Boolean(value);
+    if (next === rejected) return;
+    rejected = next;
+    wrap.classList.toggle("is-rejected", rejected);
+    text.setAttribute("aria-invalid", rejected ? "true" : "false");
+  }
+
   function setValue(value, dispatch) {
     let nextIso = "";
     let nextTime = "";
@@ -362,6 +378,7 @@ function createDateField(options) {
       time = iso ? nextTime || time || "00:00" : "";
     }
     syncDisplay();
+    setRejected(false);
     if (changed && dispatch) emitChange();
   }
 
@@ -404,6 +421,14 @@ function createDateField(options) {
     },
     set(value) {
       hidden.value = value;
+    },
+  });
+  // Whether the date typed into the visible field was refused (see
+  // setRejected). Read-only: the field clears it when a real date is committed,
+  // picked from the calendar or written by code.
+  Object.defineProperty(wrap, "rejected", {
+    get() {
+      return rejected;
     },
   });
   Object.defineProperty(wrap, "min", {
@@ -475,7 +500,10 @@ function createDateField(options) {
     const raw = text.value.trim();
     if (!raw) {
       if (iso) setValue("", true);
-      else text.value = "";
+      else {
+        text.value = "";
+        setRejected(false);
+      }
       return;
     }
     // A real day inside the allowed range wins; otherwise put the last good
@@ -486,9 +514,11 @@ function createDateField(options) {
       text.value = dateFieldDisplay(parsed);
       return;
     }
-    // Not a real day (or outside min/max): put the last good value back
-    // instead of silently sending something else.
+    // Not a real day (or outside min/max): put the last good value back, and
+    // flag the field so a caller does not act on that old value as if the typed
+    // date had been taken (see setRejected).
     text.value = iso ? dateFieldDisplay(iso) : "";
+    setRejected(true);
   }
 
   function commitTime() {

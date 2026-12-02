@@ -83,6 +83,11 @@ async function setup({ pricing, tryPricing, cache = null, branch = "Офис Х�
     document: { getElementById: (id) => els[id] || null },
     localStorage: { getItem: (k) => (k === "branch" ? branch : null) },
     PendingEmail: null,
+    // The two flags AddInsurance.js sets before the price block: a form opened
+    // for a broker request prices from that broker, and this harness is a
+    // walk-in.
+    PendingRequest: null,
+    OpenedFromRequest: false,
     DurationInput: els.DurationInput,
     getPricingCache: () => cache,
     // Held open until the test releases it, so the loading state is visible.

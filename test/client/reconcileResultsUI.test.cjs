@@ -262,6 +262,9 @@ const report = {
       StartDate: "2026-10-05",
       Duration: 90,
       Price: "45.5",
+      // The day it was entered: the field the report's date range is checked
+      // against, so the table shows it next to the row.
+      CreationDate: "2026-10-06 09:12:00",
     },
   ],
   mismatches: [
@@ -353,6 +356,9 @@ check("the missing-from-file table has no file row-number column", () => {
     (n) => n.textContent
   );
   eq(head, [
+    // The day the insurance was created: the field the report's date range is
+    // checked against, so every row says why it belongs to the period.
+    "created",
     "reconcile.col.policy",
     "reconcile.col.blank",
     "reconcile.col.from",
@@ -364,6 +370,60 @@ check("the missing-from-file table has no file row-number column", () => {
     // database, so each one can be corrected from here.
     "actions",
   ]);
+});
+
+check("the report says which days it was run for", () => {
+  // The range comes from the report itself, never from the date fields, so a
+  // report left on screen cannot claim a period it was not computed for.
+  ok(
+    view.textContent.includes(
+      "reconcile.checkedRange 05-10-2026 – 07-10-2026"
+    ),
+    "the applied period is stated: " + view.textContent.slice(0, 200)
+  );
+  ok(
+    view.textContent.includes("reconcile.checkedBroker: Euroins"),
+    "the typed broker is named"
+  );
+  const line = find(view, (n) =>
+    n.className.split(/\s+/).includes("recon-range")
+  )[0];
+  ok(line, "the period has its own line under the summary");
+  // An open side is worded as such, and a cleared pair says the check is off.
+  const openEnd = reconRenderResults({ ...report, creationFrom: "" });
+  ok(
+    openEnd.textContent.includes(
+      "reconcile.checkedRangeTo 07-10-2026"
+    ),
+    "an open start is worded as \"on or before\""
+  );
+  const openStart = reconRenderResults({ ...report, creationTo: "" });
+  ok(
+    openStart.textContent.includes("reconcile.checkedRangeFrom 05-10-2026"),
+    "an open end is worded as \"on or after\""
+  );
+  const off = reconRenderResults({
+    ...report,
+    creationFrom: "",
+    creationTo: "",
+    broker: "",
+  });
+  ok(
+    off.textContent.includes("reconcile.checkedRangeOff"),
+    "cleared dates say the creation date is not checked"
+  );
+  ok(
+    !off.textContent.includes("reconcile.checkedBroker"),
+    "no broker named when none was typed"
+  );
+});
+
+check("a flagged insurance shows the day it was created", () => {
+  const fileSection = byId(view, "recon-missing-file");
+  ok(
+    fileSection.textContent.includes("06-10-2026"),
+    "the creation date is shown as dd-mm-yyyy"
+  );
 });
 
 check("a database row edits the insurance it is tied to", () => {
@@ -624,6 +684,7 @@ const sortReport = {
       StartDate: "2026-10-07",
       Duration: 15,
       Price: "10",
+      CreationDate: "2026-10-07 18:40:00",
     },
     {
       PolicyNumber: "26168001",
@@ -632,6 +693,7 @@ const sortReport = {
       StartDate: "2026-10-05",
       Duration: 90,
       Price: "30",
+      CreationDate: "2026-10-05 08:05:00",
     },
     {
       PolicyNumber: "26168002",
@@ -640,6 +702,7 @@ const sortReport = {
       StartDate: "2026-10-06",
       Duration: 30,
       Price: "20",
+      CreationDate: "2026-10-06 11:30:00",
     },
   ],
   mismatches: [
@@ -693,17 +756,19 @@ const SORTABLE_LABELS = [
 
 check("only duration, starting date, blanc and policy are sortable", () => {
   const view = freshSortView();
-  for (const id of [
-    "recon-missing-db",
-    "recon-missing-file",
-    "recon-mismatches",
+  for (const [id, expected] of [
+    ["recon-missing-db", SORTABLE_LABELS],
+    // The "missing from file" table also leads with the creation date, which
+    // sorts by day like the starting date does.
+    ["recon-missing-file", ["created", ...SORTABLE_LABELS]],
+    ["recon-mismatches", SORTABLE_LABELS],
   ]) {
     const section = byId(view, id);
     const sortable = find(
       section,
       (n) => n.tagName === "TH" && n.className.split(/\s+/).includes("sortable")
     ).map((n) => n.textContent);
-    eq(sortable, SORTABLE_LABELS, "sortable headers of " + id);
+    eq(sortable, expected, "sortable headers of " + id);
     // The file row number, valid-until, car and price keep the report order.
     for (const plain of [
       "reconcile.row",
@@ -759,17 +824,42 @@ check("the starting date sorts by date, not the dd-mm-yyyy text", () => {
 check("policy and blanc sort on the database side as well", () => {
   const view = freshSortView();
   const section = byId(view, "recon-missing-file");
+  // Column 0 is the creation date this table leads with, so policy is 1 and
+  // blanc is 2.
   clickHeader(section, "reconcile.col.policy");
   eq(
-    cellTexts(section, 0),
+    cellTexts(section, 1),
     ["26168003", "26168002", "26168001"],
     "policy desc"
   );
   // Switching column starts descending again.
   clickHeader(section, "reconcile.col.blank");
-  eq(cellTexts(section, 1), ["200003", "200002", "200001"], "blanc desc");
+  eq(cellTexts(section, 2), ["200003", "200002", "200001"], "blanc desc");
   clickHeader(section, "reconcile.col.blank");
-  eq(cellTexts(section, 1), ["200001", "200002", "200003"], "blanc asc");
+  eq(cellTexts(section, 2), ["200001", "200002", "200003"], "blanc asc");
+});
+
+check("the creation date sorts as a day, not as dd-mm-yyyy text", () => {
+  const view = freshSortView();
+  const section = byId(view, "recon-missing-file");
+  clickHeader(section, "created");
+  eq(
+    cellTexts(section, 0),
+    ["07-10-2026", "06-10-2026", "05-10-2026"],
+    "newest first"
+  );
+  clickHeader(section, "created");
+  eq(
+    cellTexts(section, 0),
+    ["05-10-2026", "06-10-2026", "07-10-2026"],
+    "oldest first"
+  );
+  // The column the report keeps its order by is not disturbed by it.
+  eq(
+    cellTexts(section, 1),
+    ["26168001", "26168002", "26168003"],
+    "policy follows the creation date"
+  );
 });
 
 check("the mismatch table sorts by its file values", () => {

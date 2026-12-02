@@ -863,7 +863,7 @@ async function patch(body, opts = {}) {
       eq(r.status, 400, "status");
       eq(
         r.body,
-        { error: "Email policies are paid from the broker balance only" },
+        { error: "Broker policies are paid from the broker balance only" },
         "error"
       );
       eq(r.movements, [], "no money moves");
@@ -926,7 +926,7 @@ async function patch(body, opts = {}) {
     eq(r.status, 400, "status");
     eq(
       r.body,
-      { error: "Only email policies can be paid from a broker balance" },
+      { error: "Only broker policies can be paid from a broker balance" },
       "error"
     );
     eq(r.updated.length, 0, "the row is not written");
@@ -1199,7 +1199,7 @@ async function patch(body, opts = {}) {
     eq(r.status, 400, "status");
     eq(
       r.body,
-      { error: "Email policies are paid from the broker balance only" },
+      { error: "Broker policies are paid from the broker balance only" },
       "error"
     );
     eq(r.inserts.length, 0, "nothing is inserted");
@@ -1273,7 +1273,7 @@ async function patch(body, opts = {}) {
     eq(r.status, 400, "status");
     eq(
       r.body,
-      { error: "Only email policies can be paid from a broker balance" },
+      { error: "Only broker policies can be paid from a broker balance" },
       "error"
     );
     eq(r.inserts.length, 0, "nothing is inserted");

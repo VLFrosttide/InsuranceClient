@@ -1,3 +1,119 @@
+/* Broker requests (BrokerClient) on the same dashboard.
+   They are an email card in every respect - size, grid, search, waiting time -
+   with one difference: a slight violet outline and a "Broker request" chip, so an
+   employee can tell a request that came through the server from an email at a
+   glance. Violet is already the "forwarded" accent, so it cannot be confused
+   with the yellow reply edge, the green answered edge or the red overdue ring. */
+.email-card.email-card-request {
+  box-shadow: inset 0 0 0 1px rgba(163, 113, 247, 0.55);
+}
+.email-card.email-card-request:hover {
+  box-shadow: inset 0 0 0 1px rgba(163, 113, 247, 0.9);
+}
+.email-card.email-card-request .request-chip,
+.email-card .request-chip {
+  color: #c4a5fb;
+  background: rgba(163, 113, 247, 0.16);
+  border: 1px solid rgba(163, 113, 247, 0.45);
+  margin-right: 6px;
+}
+/* The state of the request on the card: awaiting approval keeps the quiet grey,
+   an approved one turns green like a completed email card. */
+.email-card.email-card-request-pending .request-status {
+  color: var(--muted);
+  background: rgba(154, 163, 178, 0.14);
+  border: 1px solid rgba(154, 163, 178, 0.35);
+}
+.email-card.email-card-request .request-status {
+  color: var(--muted);
+  background: rgba(154, 163, 178, 0.12);
+  border: 1px solid rgba(154, 163, 178, 0.3);
+}
+
+/* The panel opened by a request card: what the broker sent, its files and the
+   conversation, with "Open form" / "Reject" at the bottom. */
+.request-panel h3 {
+  margin: 16px 0 8px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.request-panel-meta {
+  margin: 0;
+  font-size: 12px;
+}
+.request-panel-body {
+  margin: 10px 0 0;
+  white-space: pre-wrap;
+  font-size: 14px;
+}
+.request-field-list {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 14px;
+  margin: 0;
+  font-size: 13px;
+}
+.request-field-list dt {
+  color: var(--muted);
+}
+.request-field-list dd {
+  margin: 0;
+}
+/* What the broker did not send: the employee still has to fill it in. */
+.request-field-list dd.missing {
+  color: #f0a29d;
+}
+.request-document-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.request-document-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+.request-document-list li span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.request-thread {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.request-thread li {
+  padding: 8px 10px;
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  background: #1b2029;
+  font-size: 13px;
+  white-space: pre-wrap;
+}
+.request-thread li.is-employee {
+  border-color: rgba(56, 139, 253, 0.45);
+  background: rgba(56, 139, 253, 0.08);
+}
+.request-thread .meta {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 11px;
+}
+.request-panel .actions-row {
+  margin-top: 18px;
+}
+
 html,
 body {
   height: 100%;
@@ -883,6 +999,11 @@ button.broker-name-link:hover {
   background: none;
   color: var(--accent);
 }
+/* A broker name that is not an entry point (an employee, who may not open the
+   balance history): the same weight as the link, without the hover accent. */
+span.broker-name-text {
+  font-weight: 600;
+}
 
 /* Small state tags next to the name. */
 .broker-tag {
@@ -1234,6 +1355,51 @@ pre {
   flex: 0 1 240px;
   min-width: 200px;
 }
+/* Today's archive: emails already handled today, shown only while the search
+   matches them. Read-only (dashed edge, no pointer), so they never read as a
+   card waiting to be opened. */
+.email-archive {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.email-card.email-card-archived {
+  opacity: 0.82;
+  border-style: dashed;
+}
+.email-card.email-card-archived:hover,
+.email-card.email-card-archived:active {
+  background: var(--panel);
+  border-color: var(--panel-border);
+  transform: none;
+  opacity: 1;
+}
+.email-card .email-card-archived-body {
+  cursor: default;
+  padding: 14px 16px;
+}
+.email-card .email-card-badge.email-card-badge-archived {
+  color: var(--muted);
+  background: rgba(154, 163, 178, 0.12);
+  border-color: rgba(154, 163, 178, 0.4);
+}
+.email-card-archived-sender {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.email-card-archived-snippet {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.email-archive-hint {
+  margin: 0;
+  font-size: 12px;
+}
+
 
 .email-card {
   position: relative;
@@ -1728,6 +1894,12 @@ input[type="file"].hidden {
 /* "Not compared: …" under the summary cards: the reminder that a green verdict
    was reached without checking every field. */
 .recon-results .recon-ignored {
+  margin: 10px 0 0 0;
+}
+/* The creation-date range (and broker) the report below was really run for: it
+   sits right under the summary cards, so a report left over from another period
+   can never be read as belonging to the dates now in the bar above. */
+.recon-results .recon-range {
   margin: 10px 0 0 0;
 }
 /* The "columns the report must have" help block. Collapsed by default, so the

@@ -449,9 +449,9 @@ function reconDateRange(from, to) {
   return { from: first, to: second };
 }
 
-// Whether an insurance's creation date falls inside the range (both ends
-// inclusive). A range with neither side filled in matches nothing, which is
-// how clearing both date fields switches the "missing from file" check off.
+// Whether a stored date/datetime falls inside the range (both ends inclusive).
+// A range with neither side filled in matches nothing, which is how clearing
+// both date fields switches the "missing from file" check off.
 function reconDateInRange(value, range) {
   const day = reconDbDate(value);
   if (!day) return false;
@@ -461,6 +461,33 @@ function reconDateInRange(value, range) {
   if (from && day < from) return false;
   if (to && day > to) return false;
   return true;
+}
+
+// The day an insurance belongs to for the report's date range: the day the row
+// was CREATED (CreationDate). The policy's own start date ("ВАЛИДЕН ОТ") is
+// deliberately not used: the report asks which insurances were entered into the
+// database in the period, and a policy that was created then belongs to it even
+// when its validity starts in a later month (an advance sale).
+function reconInsuranceDay(ins) {
+  if (!ins) return "";
+  return reconRealDay(ins.CreationDate);
+}
+
+// A calendar day (YYYY-MM-DD) that really exists, or "". reconDbDate keeps the
+// text of ISO-looking values as it finds them, so MySQL's zero date
+// ("0000-00-00") and impossible days ("2026-13-45") are rejected here instead
+// of being compared as if they were real dates.
+function reconRealDay(value) {
+  const day = reconDbDate(value);
+  const m = day.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? reconYmd(+m[1], +m[2], +m[3]) : "";
+}
+
+// Whether an insurance belongs to the report's day/range (see
+// reconInsuranceDay). An empty range matches nothing, so clearing both date
+// fields still switches the "missing from file" check off.
+function reconInsuranceInRange(ins, range) {
+  return reconDateInRange(reconInsuranceDay(ins), range);
 }
 
 function reconAddDays(ymd, days) {

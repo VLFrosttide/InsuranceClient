@@ -38,6 +38,16 @@ The decision is validated server-side: it only runs while `AnnulPending = 1` and
 `Annulled = 0`, the payer must be `broker` / `worker` / `none`, and the tax must
 be a non-negative number.
 
+## The tax box on the card
+
+The 1 or 9 the server suggests is only a **pre-filled** figure. The admin types
+the tax by hand, in a free field: any non-negative amount is accepted, decimals
+included, written with a comma or a dot ("12,50" is 12.5). The box never snaps a
+value back to the suggestion while typing, an emptied box keeps the suggestion,
+and text that is not a number is refused with a toast before anything is sent -
+so the decision always stores exactly what was typed. "No fault" locks the field
+at 0, and the figure that was typed comes back if another payer is chosen again.
+
 ## The payroll mistake
 
 When the employee is at fault (`payer = "worker"`) and the tax is above `0`, the

@@ -41,6 +41,8 @@ const {
   reconFileDate,
   reconDateRange,
   reconDateInRange,
+  reconInsuranceDay,
+  reconInsuranceInRange,
   reconNormId,
   reconNormPolicy,
   reconNormCar,
@@ -270,6 +272,52 @@ const SHIFT_LOG_ROWS = [
     const range = reconDateRange("", "");
     eq(range, { from: "", to: "" });
     ok(!reconDateInRange("2026-10-05", range), "nothing is in an empty range");
+  });
+
+  check("the range follows the creation day, never the valid-from date", () => {
+    // Which insurances belong to the period is decided by CreationDate alone:
+    // an insurance entered between 08.10 and 30.11 belongs to that period even
+    // when its validity ("ВАЛИДЕН ОТ") starts in December (an advance sale), and
+    // one entered outside the period does not belong to it even when it starts
+    // inside.
+    const range = reconDateRange("2026-10-08", "2026-11-30");
+    const advance = {
+      CreationDate: "2026-11-15 23:37:15",
+      StartDate: "2026-12-01",
+    };
+    eq(reconInsuranceDay(advance), "2026-11-15");
+    ok(reconInsuranceInRange(advance, range), "December policy created in November");
+
+    const enteredLater = {
+      CreationDate: "2026-12-01 10:00:00",
+      StartDate: "2026-10-20",
+    };
+    eq(reconInsuranceDay(enteredLater), "2026-12-01");
+    ok(!reconInsuranceInRange(enteredLater, range), "entered after the period");
+
+    const enteredEarlier = {
+      CreationDate: "2026-10-07 19:13:37",
+      StartDate: "2026-10-09",
+    };
+    ok(!reconInsuranceInRange(enteredEarlier, range), "entered before the period");
+  });
+
+  check("an unusable creation date never lands in the range", () => {
+    const range = reconDateRange("2026-10-08", "2026-11-30");
+    // MySQL's zero date and impossible days are not real calendar days, so they
+    // can neither fall inside a range nor be pulled in by a start date.
+    eq(reconInsuranceDay({ CreationDate: "0000-00-00", StartDate: "2026-10-20" }), "");
+    eq(reconInsuranceDay({ CreationDate: "2026-13-45", StartDate: "2026-10-20" }), "");
+    ok(
+      !reconInsuranceInRange(
+        { CreationDate: "0000-00-00", StartDate: "2026-10-20" },
+        range
+      ),
+      "zero creation date"
+    );
+    ok(!reconInsuranceInRange({ StartDate: "2026-10-20" }, range), "no creation date");
+    ok(!reconInsuranceInRange(undefined, range), "no insurance row");
+    eq(reconInsuranceDay(null), "");
   });
 
   check("identifier normalisation ignores leading zeros", () => {

@@ -262,7 +262,7 @@ function routeHandlers(method, p) {
 // round-tripped through JSON before comparing.
 const plain = (v) => (v === undefined ? v : JSON.parse(JSON.stringify(v)));
 
-async function call(method, p, { params = {}, body = {}, query: q = {} } = {}) {
+async function call(method, p, { params = {}, body = {}, query: q = {}, user } = {}) {
   const out = { status: 200, body: null };
   const res = {
     status(c) {
@@ -279,7 +279,12 @@ async function call(method, p, { params = {}, body = {}, query: q = {} } = {}) {
     },
     setHeader() {},
   };
-  const req = { params, body, query: q, user: { username: "admin1", role: 1 } };
+  const req = {
+    params,
+    body,
+    query: q,
+    user: user || { username: "admin1", role: 1 },
+  };
   // Run the middleware chain in order, the way Express would: middleware calls
   // next() to continue, the final handler responds without calling it.
   for (const handler of routeHandlers(method, p)) {
@@ -409,6 +414,37 @@ async function check(name, fn) {
       [null, null, null],
       "no payment, no figure"
     );
+  });
+
+  // A worker works the brokers tab (top-ups, hand-overs, blancs) but must never
+  // see how much money a broker holds: the balance and the overdue flag read off
+  // it are null for a worker, while the payment history stays.
+  await check("a worker gets the brokers without their balance", async () => {
+    db.brokers[0].CashBalance = 120;
+    db.brokers[1].CashBalance = -40;
+    db.payments = [pay(1, 1, 2000, "increase", "2026-11-26 10:07:48")];
+
+    const admin = (await call("get", "/brokers")).body.brokers.find(
+      (b) => b.id === 1
+    );
+    eq(admin.CashBalance, 120, "an admin still sees the balance");
+
+    const asWorker = async () =>
+      (await call("get", "/brokers", { user: { username: "worker1", role: 2 } }))
+        .body.brokers;
+
+    const mine = (await asWorker()).find((b) => b.id === 1);
+    eq(mine.CashBalance, null, "a worker does not get the balance");
+    eq(mine.overdue, false, "nor the overdue flag read off it");
+    eq(
+      [mine.LastPaymentAmount, mine.LastPaymentAt],
+      [2000, "2026-11-26 10:07:48"],
+      "the payment history is still there"
+    );
+    eq(mine.LastPaymentCurrency, "EUR", "with its currency");
+
+    const negative = (await asWorker()).find((b) => b.id === 2);
+    eq(negative.CashBalance, null, "a negative balance is hidden too");
   });
 
   console.log(

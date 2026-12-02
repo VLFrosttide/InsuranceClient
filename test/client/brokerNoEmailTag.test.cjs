@@ -75,7 +75,7 @@ vm.runInContext(
     "\n" +
     cutFunction("function brokerHasNoEmail(b) {") +
     "\n" +
-    cutFunction("function brokerNameCell(b, isAdmin) {"),
+    cutFunction("function brokerNameCell(b, isAdmin, showBalance = true) {"),
   CTX,
   { filename: "WorkPage.js#brokerNoEmail" }
 );

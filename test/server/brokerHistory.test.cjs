@@ -1596,6 +1596,30 @@ resetDb();
     eq(r.body.deleted.length, 0, "no deleted list for non-admin");
   });
 
+  // The balance history is nothing but movements and running balances, so a
+  // worker - who may never see a broker's money - gets an empty page: no
+  // balance, no net change, no starting balance and no movement rows.
+  await check("history GET: a worker gets no balance and no movements", async () => {
+    resetDb();
+    addPolicy("100001", { Price: 30, BrokerId: 1 });
+    addMovement(1, -10, "2026-10-10 00:00:00");
+    db.brokers[0].CashBalance = 70;
+    const r = await call("get", "/brokers/:id/history", {
+      params: { id: "1" },
+      query: WINDOW,
+      user: { username: "worker1", role: 2 },
+    });
+    eq(r.status, 200, "status");
+    eq(r.body.broker.CashBalance, null, "no balance");
+    eq(r.body.balanceAtStart, null, "no start balance");
+    eq(r.body.balanceAtEnd, null, "no end balance");
+    eq(r.body.netChange, null, "no net change");
+    eq(r.body.startingBalance, null, "no starting balance");
+    eq(r.body.movements, [], "no movements");
+    eq(r.body.total, 0, "nothing to page through");
+    eq(r.body.broker.Name, "Alpha", "the name is still there");
+  });
+
   // --- starting balance (the balance before the first insurance) -------------
 
   await check("history GET: a broker without a starting balance reports null", async () => {

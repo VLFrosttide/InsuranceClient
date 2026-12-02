@@ -459,6 +459,55 @@ check("the report is run over a date range, not one date", () => {
     src.includes("reconDateRange(creationFrom, creationTo)"),
     "the range is what the database list is filtered by"
   );
+  // The range is checked against the insurance's CREATION date only. Its
+  // "ВАЛИДЕН ОТ" is deliberate not part of the rule: a policy entered in the
+  // period belongs to it even when its validity starts in a later month.
+  ok(
+    src.includes("reconInsuranceInRange(ins, range)"),
+    "the range is applied to the insurances"
+  );
+  ok(
+    !src.includes("reconDateInRange(ins.StartDate") &&
+      !src.includes("reconRealDay(ins.StartDate"),
+    "the valid-from date is not used for the range"
+  );
+});
+
+check("editing the range re-runs the report that is on screen", () => {
+  // A report left over from another period must never look like it belongs to
+  // the dates now in the bar: changing a date or the broker recomputes it, the
+  // way flipping a compare toggle already does.
+  ok(
+    src.includes("const refreshOnScopeChange = () =>"),
+    "the re-run helper exists"
+  );
+  ok(
+    src.includes("[fromInput, toInput, brokerInput].forEach((node) =>") &&
+      src.includes('node.addEventListener("change", refreshOnScopeChange)'),
+    "both dates and the broker are watched"
+  );
+  ok(
+    src.includes(
+      "if (selectedFile && reconcileCache && reconcileCache.report)"
+    ),
+    "only a report already on screen is recomputed"
+  );
+  // Two runs never overlap (a date's "change" fires before the click that
+  // follows it); a change made during a run is applied when that run ends.
+  ok(src.includes("let reconciling = false;"), "one run at a time");
+  ok(src.includes("rerunPending = true;"), "a change during a run is queued");
+  ok(
+    src.includes("const next = selectedFile || file;") &&
+      src.includes("if (next) runReconcile(next, btn);"),
+    "the queued run uses the current file and fields"
+  );
+  // The period a report was really run for is printed with its results, so the
+  // screen can never imply a different range than the tables were built with.
+  ok(
+    src.includes("const rangeText = reconRangeText(result);") &&
+      src.includes('class: "muted recon-range"'),
+    "the results state the applied period"
+  );
 });
 
 check("the report has a Broker field fed by the lookup's suggestions", () => {

@@ -134,11 +134,27 @@ try {
   PendingEmail = null;
 }
 
+// A broker REQUEST (sent from the BrokerClient) is handled by this same form:
+// it carries the policy details the broker typed, its files and the
+// conversation, and saving the policy approves the request (the server sends the
+// documents through the request channel instead of a reply email).
+let PendingRequest = null;
+try {
+  const raw = localStorage.getItem("pendingRequest");
+  if (raw) PendingRequest = JSON.parse(raw);
+} catch {
+  PendingRequest = null;
+}
+// One source at a time: a form opened for a request is never an email form.
+if (PendingRequest) PendingEmail = null;
+
 // Whether this form was opened from an email card (true) or from the
 // "+ Add Insurance" button (walk-in, false). Captured once at load: the
 // PendingEmail object itself is cleared after a successful save, but the
 // page keeps the date rules of the mode it was opened in.
 const OpenedFromEmail = !!PendingEmail;
+// Same for a broker request (BrokerClient).
+const OpenedFromRequest = !!PendingRequest;
 
 // ---------------------------------------------------------------------------
 // Certificate mode (Bulins)
@@ -564,7 +580,11 @@ function emailSubject(email) {
 
 function clearPendingEmail() {
   PendingEmail = null;
+  PendingRequest = null;
   localStorage.removeItem("pendingEmail");
+  // The request form is a one-shot handoff like the email one: once the policy is
+  // saved (or the form is left), the dashboard must not open it again.
+  localStorage.removeItem("pendingRequest");
 }
 
 // ---------------------------------------------------------------------------
@@ -618,7 +638,9 @@ function trimOnPaste(input) {
 // input always stays hidden: it is only opened programmatically by clicking
 // the drop area, so the drop area is the single file selector on the page.
 function configureWalkInMode() {
-  const isWalkIn = !PendingEmail;
+  // A broker request needs its documents just like an email policy, so it is
+  // NOT a walk-in even though it has no pending email.
+  const isWalkIn = !PendingEmail && !PendingRequest;
   if (DropArea) DropArea.classList.toggle("hidden", isWalkIn);
   if (FileInput) FileInput.hidden = true;
   removeEmailPaymentOptions();
@@ -632,7 +654,7 @@ function configureWalkInMode() {
 // paid. Walk-ins keep all options.
 // Safe to call repeatedly: once removed, the checkboxes are no longer found.
 function removeEmailPaymentOptions() {
-  if (!OpenedFromEmail) return;
+  if (!OpenedFromEmail && !OpenedFromRequest) return;
 
   const cashInput = document.getElementById("CashInput");
   const cashField = cashInput ? cashInput.closest(".field") : null;
@@ -1030,7 +1052,137 @@ function renderEmailAttachment(att, messageId) {
   return wrap;
 }
 
+// The side panel of a form opened for a broker REQUEST: who sent it, what it
+// says, the policy details the broker reported (missing ones marked) and the
+// files it carries. Every file can be printed here, like an email attachment.
+async function printRequestDocument(requestId, document) {
+  try {
+    const data = await api(`/requests/${requestId}/documents/${document.id}`);
+    const file = data && data.document;
+    if (!file || !file.base64) throw new Error(t("serverError"));
+    await printAttachment({
+      filename: file.filename || document.filename,
+      mimeType: file.mimeType || document.mimeType,
+      base64: file.base64,
+    });
+  } catch (err) {
+    console.error("Failed to print a request document:", err);
+    toast((err && err.message) || t("serverError"), "error");
+  }
+}
+
+function renderRequestSide() {
+  if (!PendingRequest || !EmailSide || !EmailSideBody || !EmailSideTitle) return;
+  const request = PendingRequest;
+
+  EmailSideTitle.textContent = request.subject || t("requests.cardTitle");
+  EmailSideBody.replaceChildren();
+  EmailSide.classList.remove("email-side-thread");
+  EmailSide.classList.remove("hidden");
+  if (ReplySection) ReplySection.classList.remove("hidden");
+
+  // Who and when.
+  const meta = el("p", null, { class: "request-side-meta muted" });
+  const brokerLabel = request.broker
+    ? `${request.broker.name || ""}${request.broker.code ? ` · ${request.broker.code}` : ""}`
+    : "";
+  meta.textContent = [brokerLabel, formatDateOnly(request.createdAt)]
+    .filter(Boolean)
+    .join(" · ");
+  EmailSideBody.appendChild(meta);
+
+  // What the broker wrote: the client/vehicle facts it put in the body (see
+  // renderer/requestInfo.js), then its own words.
+  const brokerInfo = parseBrokerInfo(request.body);
+  if (hasBrokerInfo(brokerInfo)) {
+    EmailSideBody.appendChild(el("h3", t("requests.infoTitle")));
+    const infoList = el("dl", null, { class: "request-side-fields" });
+    for (const [key] of REQUEST_INFO_KEYS) {
+      if (!brokerInfo[key]) continue;
+      infoList.appendChild(el("dt", t(`requests.fields.${key}`)));
+      infoList.appendChild(el("dd", brokerInfo[key]));
+    }
+    EmailSideBody.appendChild(infoList);
+  }
+  const brokerMessage = requestMessageText(request.body);
+  if (brokerMessage) {
+    EmailSideBody.appendChild(el("p", brokerMessage, { class: "request-side-body" }));
+  }
+
+  // The policy details it reported. A value it did not send is marked in red -
+  // the employee still has to fill it in, and the form marks the same fields.
+  const fields = request.fields || {};
+  const rows = [
+    ["requests.fields.carNumber", fields.carNumber],
+    ["requests.fields.policyNumber", fields.policyNumber],
+    ["requests.fields.blancNumber", fields.blancNumber],
+    ["requests.fields.duration", fields.duration],
+    ["requests.fields.vehicleType", fields.vehicleType],
+    ["requests.fields.startDate", fields.startDate],
+    ["requests.fields.currency", fields.currency],
+  ];
+  EmailSideBody.appendChild(el("h3", t("requests.fields.title")));
+  const list = el("dl", null, { class: "request-side-fields" });
+  for (const [key, value] of rows) {
+    list.appendChild(el("dt", t(key)));
+    const filled = value !== null && value !== undefined && value !== "";
+    const dd = el("dd", filled ? String(value) : t("requests.notProvided"));
+    if (!filled) dd.classList.add("missing");
+    list.appendChild(dd);
+  }
+  EmailSideBody.appendChild(list);
+
+  // Files the broker attached.
+  if (Array.isArray(request.documents) && request.documents.length > 0) {
+    EmailSideBody.appendChild(el("h3", t("requests.documents")));
+    const files = el("ul", null, { class: "request-side-files" });
+    for (const document of request.documents) {
+      const item = el("li");
+      item.appendChild(el("span", document.filename || "file", { class: "name" }));
+      const printBtn = el("button", t("requests.print"), {
+        class: "secondary small",
+        type: "button",
+      });
+      printBtn.addEventListener("click", () => {
+        void printRequestDocument(request.id, document);
+      });
+      item.appendChild(printBtn);
+      files.appendChild(item);
+    }
+    EmailSideBody.appendChild(files);
+  }
+
+  // The conversation so far (the broker's message and the office's answers).
+  const messages = Array.isArray(request.messages) ? request.messages : [];
+  if (messages.length > 0) {
+    EmailSideBody.appendChild(el("h3", t("requests.conversation")));
+    const thread = el("ol", null, { class: "request-side-thread" });
+    for (const message of messages) {
+      const item = el("li", null, {
+        class: message.direction === "employee" ? "is-employee" : "",
+      });
+      item.appendChild(
+        el(
+          "span",
+          `${message.direction === "employee" ? t("requests.office") : t("requests.broker")}` +
+            `${message.author ? ` · ${message.author}` : ""} · ${formatDateOnly(message.at)}`,
+          { class: "meta muted" }
+        )
+      );
+      item.appendChild(document.createTextNode(message.text || ""));
+      thread.appendChild(item);
+    }
+    EmailSideBody.appendChild(thread);
+  }
+}
+
 function renderEmailSide() {
+  // A broker request has no email to show: the same panel carries the request's
+  // details, its files and the conversation instead.
+  if (OpenedFromRequest) {
+    renderRequestSide();
+    return;
+  }
   if (!PendingEmail || !EmailSide || !EmailSideBody || !EmailSideTitle) {
     return;
   }
@@ -1364,10 +1516,77 @@ function completeEmail() {
   return false;
 }
 
-// Whether saving this form sends a return email to the broker: only for
-// policies opened from an email card.
+// Whether saving this form answers the broker: a return email for a policy that
+// came from an email card, or the documents of an approval for a request. Both
+// need at least one attached file.
 function returnEmailEnabled() {
+  if (OpenedFromRequest) return true;
   return OpenedFromEmail && !!PendingEmail && !!PendingEmail.messageId;
+}
+
+// ---------------------------------------------------------------------------
+// Pre-filling the form from a broker request
+//
+// The broker sends what it knows (car number, blanc number, duration, vehicle
+// type, start date, currency - the policy number is usually assigned by the
+// office). Every field it did NOT send is marked with a slight red outline and a
+// caption, so the employee sees at a glance what still has to be typed. The mark
+// disappears as soon as a value is entered.
+// ---------------------------------------------------------------------------
+const REQUEST_FIELD_INPUTS = [
+  ["CarNumberInput", "carNumber"],
+  ["PolicyNumberInput", "policyNumber"],
+  ["BlancNumberInput", "blancNumber"],
+  ["DurationInput", "duration"],
+  ["AutoTypeInput", "vehicleType"],
+  ["StartDateInput", "startDate"],
+  ["CurrencyInput", "currency"],
+];
+
+function markMissingFromRequest(input, missing) {
+  const field = input.closest ? input.closest(".field") : null;
+  if (!field) return;
+  field.classList.toggle("prefill-missing", missing);
+  let hint = field.querySelector(".field-missing-hint");
+  if (missing) {
+    if (!hint) {
+      hint = el("span", t("add.notProvidedByBroker"), {
+        class: "field-missing-hint",
+      });
+      field.appendChild(hint);
+    }
+  } else if (hint) {
+    hint.remove();
+  }
+}
+
+function prefillFromRequest() {
+  if (!OpenedFromRequest || !PendingRequest) return;
+  const fields = PendingRequest.fields || {};
+
+  for (const [id, key] of REQUEST_FIELD_INPUTS) {
+    const input = document.getElementById(id);
+    if (!input) continue;
+    const raw = fields[key];
+    const provided = raw !== null && raw !== undefined && String(raw).trim() !== "";
+    if (provided && input.tagName === "SELECT") {
+      const value = String(raw);
+      // Only take the value when this form still offers it; otherwise the
+      // select would silently point at a different option.
+      const option = Array.from(input.options).find((o) => o.value === value);
+      if (option) input.value = value;
+    } else if (provided) {
+      input.value = String(raw);
+    }
+    markMissingFromRequest(input, !provided);
+    const clearMark = () => markMissingFromRequest(input, false);
+    input.addEventListener("input", clearMark);
+    input.addEventListener("change", clearMark);
+  }
+
+  // The price depends on the vehicle type and duration, which may just have
+  // changed; recalculate with the pricing for this broker.
+  if (typeof autofillPrice === "function") autofillPrice();
 }
 
 // ---------------------------------------------------------------------------
@@ -2172,6 +2391,11 @@ async function loadPolicyPricing() {
   pricingLoading = true;
   renderTotalPrice();
   const params = new URLSearchParams();
+  // A broker request has no sender address; the broker is known by id, and the
+  // server prices the policy from that broker's tariffs.
+  if (OpenedFromRequest && PendingRequest && PendingRequest.brokerId) {
+    params.set("brokerId", String(PendingRequest.brokerId));
+  }
   const from = PendingEmail && PendingEmail.from ? PendingEmail.from : "";
   if (from) params.set("from", from);
   const branch = localStorage.getItem("branch") || "";
@@ -2270,6 +2494,10 @@ if (CurrencyInput) {
 // Initial calculation once pricing is loaded (duration + vehicle type already
 // have default selections).
 loadPolicyPricing();
+
+// A broker request fills the form with what the broker already typed and marks
+// whatever it left out, so the employee only types the rest.
+prefillFromRequest();
 
 // ---------------------------------------------------------------------------
 // Form helpers
@@ -2464,7 +2692,7 @@ InsuranceForm.addEventListener("submit", async function (e) {
     CurrencyType: FormObject.CurrencyInput,
     // Email policies are paid only from the broker's balance; walk-ins are
     // paid in cash or by card.
-    PaymentType: OpenedFromEmail
+    PaymentType: OpenedFromEmail || OpenedFromRequest
       ? "Broker"
       : FormObject.CashInput === true
       ? "Cash"
@@ -2473,12 +2701,17 @@ InsuranceForm.addEventListener("submit", async function (e) {
     // included in Price. The non-Turk tax only applies to walk-ins. The card
     // fee (+2) is a bank tax shown only visually during creation and never
     // stored.
-    NonTurk: !OpenedFromEmail && FormObject.NonTurkInput === true,
+    NonTurk:
+      !OpenedFromEmail && !OpenedFromRequest && FormObject.NonTurkInput === true,
     CardFee: false,
 
     // Broker is not typed on this form. When the form was opened from an unread
     // email, the sender's address is sent so the server can resolve the broker.
     EmailFrom: PendingEmail ? PendingEmail.from || "" : "",
+
+    // A broker request is approved by creating its policy: the server marks the
+    // request approved in the same transaction and stores the documents below.
+    RequestId: PendingRequest ? PendingRequest.id : null,
 
     // Return-email handling: the original Gmail message ID (when this form was
     // opened from an unread email) and the files dropped by the worker.
@@ -2654,6 +2887,43 @@ function syncReplyButton() {
 }
 
 async function sendReply() {
+  // A broker request has no message to reply to: the answer goes through the
+  // request itself, so the broker sees it on the same card (and it does not
+  // depend on any mailbox).
+  if (OpenedFromRequest && PendingRequest) {
+    const requestText = ReplyInput ? ReplyInput.value.trim() : "";
+    if (!requestText) {
+      toast(t("add.replyEmpty"), "error");
+      return;
+    }
+    const requestConfirmed = await appConfirm(t("add.replyConfirm"), {
+      confirmLabel: t("add.replyButton"),
+    });
+    if (!requestConfirmed) return;
+
+    replySending = true;
+    syncReplyButton();
+    try {
+      await api(`/requests/${PendingRequest.id}/reply`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: requestText }),
+      });
+      toast(t("add.replySent"), "success");
+      if (ReplyInput) ReplyInput.value = "";
+    } catch (err) {
+      console.error("Failed to answer the request:", err);
+      toast(
+        (err && err.message) || t("serverError"),
+        "error"
+      );
+    } finally {
+      replySending = false;
+      syncReplyButton();
+    }
+    return;
+  }
+
   try {
     if (!PendingEmail || !PendingEmail.messageId) {
       console.error("Cannot send reply: no pending email");

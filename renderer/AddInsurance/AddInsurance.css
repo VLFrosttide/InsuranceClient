@@ -611,3 +611,97 @@ button.reply-button.reply-empty:hover {
 #ImageViewer .viewer-toolbar button {
   min-width: 72px;
 }
+
+/* ---------------------------------------------------------------------------
+   Broker requests (BrokerClient)
+   --------------------------------------------------------------------------- */
+
+/* A field the broker did not fill in. A "slight" red outline, not the full
+   --danger error colour: it is not an error, it is work the employee still has to
+   do, and a field that shouts would look like a mistake the broker made. The
+   outline goes away as soon as a value is typed (AddInsurance.js). */
+.field.prefill-missing input,
+.field.prefill-missing select {
+  border-color: rgba(229, 83, 75, 0.65);
+}
+.field.prefill-missing input:focus,
+.field.prefill-missing select:focus {
+  border-color: var(--danger);
+}
+.field-missing-hint {
+  font-size: 11px;
+  color: rgba(240, 162, 157, 0.9);
+}
+
+/* The side panel of a form opened from a request. */
+.request-side-meta {
+  margin: 0 0 8px;
+  font-size: 12px;
+}
+.request-side-body {
+  margin: 0 0 12px;
+  white-space: pre-wrap;
+  font-size: 13px;
+}
+.request-side-fields {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 3px 12px;
+  margin: 0 0 12px;
+  font-size: 12px;
+}
+.request-side-fields dt {
+  color: var(--muted);
+}
+.request-side-fields dd {
+  margin: 0;
+}
+.request-side-fields dd.missing {
+  color: #f0a29d;
+}
+.request-side-files {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.request-side-files li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.request-side-files .name {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.request-side-thread {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.request-side-thread li {
+  padding: 8px 10px;
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  background: #1b2029;
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+.request-side-thread li.is-employee {
+  border-color: rgba(56, 139, 253, 0.45);
+  background: rgba(56, 139, 253, 0.08);
+}
+.request-side-thread .meta {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 11px;
+}
+

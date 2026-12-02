@@ -37,6 +37,24 @@ let refreshActiveBrokersView = null;
 // completed - keeps the filter and the field's text.
 let emailSearchQuery = "";
 
+// The emails the server handled today (completed, dismissed or read outside the
+// app). They are read-only and only shown while the worker searches: a lookup,
+// not part of the queue (see emailArchive.js). Refreshed with every list_emails
+// answer.
+let archivedEmails = [];
+
+// Typing in the search field asks the server for a fresh archive, but only once
+// per short pause instead of once per keystroke.
+let archiveRefreshTimer = null;
+const ARCHIVE_REFRESH_DELAY_MS = 400;
+function scheduleEmailListRefresh() {
+  if (archiveRefreshTimer) return;
+  archiveRefreshTimer = setTimeout(() => {
+    archiveRefreshTimer = null;
+    fetchUnreadEmails();
+  }, ARCHIVE_REFRESH_DELAY_MS);
+}
+
 // Sender address -> broker code (the ID shown in the brokers table). The
 // broker list endpoint includes every broker's Code and email addresses, and
 // workers are allowed to read it, so the card can show the code without a new
@@ -71,8 +89,10 @@ async function loadBrokerCodes() {
     }
     brokerCodeByAddress = map;
     // The cards may already be rendered (emails arrive before this request
-    // answers): refresh their broker-code chips in place.
+    // answers): refresh their broker-code chips in place. Re-rendering also
+    // gives the archive cards (rebuilt on every render) their chips.
     for (const entry of emailCards.values()) applyEmailCardLabels(entry);
+    renderEmailCardsIfVisible();
   } catch (err) {
     console.warn("Failed to load broker codes:", err);
   }
@@ -341,6 +361,312 @@ function updateEmailCard(entry) {
 }
 
 
+// ---------------------------------------------------------------------------
+// Broker requests (BrokerClient)
+//
+// A broker who uses the BrokerClient does not email us: the request is stored on
+// the server and appears on this same dashboard as a card, next to the email
+// cards. It is deliberately the SAME card: same size, same search, same waiting
+// time - only the outline and the "Broker request" chip make it recognisable.
+//
+// The card carries the policy details the broker already typed; the form opened
+// from it pre-fills them and marks whatever the broker left out.
+// ---------------------------------------------------------------------------
+const requestCards = new Map(); // request id -> { request, node }
+
+function requestStatusLabel(request) {
+  return t(`requests.status.${request.status || "pending"}`);
+}
+
+function createRequestCard(request) {
+  const card = el("div", null, { class: "email-card email-card-request" });
+  const openBtn = el("button", null, { class: "email-card-open", type: "button" });
+
+  // The chip that makes a request unmistakable, plus its state.
+  openBtn.appendChild(
+    el("span", t("requests.cardChip"), { class: "email-card-badge request-chip" })
+  );
+  openBtn.appendChild(
+    el("span", requestStatusLabel(request), { class: "email-card-badge request-status" })
+  );
+
+  // The broker code, exactly like an email card. A request carries its own
+  // broker (and Code), so no sender-address lookup is involved.
+  const code = request.broker && request.broker.code ? request.broker.code : "";
+  const codeNode = el("span", code, {
+    class: "email-card-broker",
+    title: t("email.brokerCodeTitle"),
+  });
+  codeNode.style.display = code ? "" : "none";
+  openBtn.appendChild(codeNode);
+
+  openBtn.appendChild(
+    el("span", request.subject || t("requests.cardTitle"), { class: "email-card-title" })
+  );
+
+  const timeWrap = el("span", null, { class: "email-card-time" });
+  timeWrap.appendChild(
+    el("span", formatDateTime(request.createdAt), { class: "email-card-arrived" })
+  );
+  timeWrap.appendChild(
+    el("span", requestStatusLabel(request), { class: "email-card-waiting" })
+  );
+  openBtn.appendChild(timeWrap);
+
+  openBtn.addEventListener("click", () => void openRequestPanel(request));
+
+  card.appendChild(openBtn);
+  card.classList.toggle("email-card-request-pending", request.status === "pending");
+  return card;
+}
+
+function upsertRequestCard(request) {
+  if (!request || !request.id) return;
+  const existing = requestCards.get(Number(request.id));
+  const node = createRequestCard(request);
+  if (existing) {
+    existing.node.replaceWith(node);
+    existing.request = request;
+    existing.node = node;
+  } else {
+    requestCards.set(Number(request.id), { request, node });
+  }
+}
+
+// Read the requests from the server. The server is the source of truth: a
+// request nobody has opened yet is still there after a restart or a crash,
+// which is the whole point of storing it server-side first.
+async function loadBrokerRequests() {
+  if (userRole !== "1" && userRole !== "2") return;
+  try {
+    const data = await api("/requests");
+    const list = Array.isArray(data.requests) ? data.requests : [];
+    const seen = new Set();
+    for (const request of list) {
+      seen.add(Number(request.id));
+      upsertRequestCard(request);
+    }
+    // A request that is no longer listed (withdrawn by the broker, or handled
+    // elsewhere) must not keep a card on screen.
+    for (const [id, entry] of Array.from(requestCards.entries())) {
+      if (seen.has(id)) continue;
+      entry.node.remove();
+      requestCards.delete(id);
+    }
+    renderEmailCardsIfVisible();
+  } catch (err) {
+    console.error("Failed to load the broker requests:", err);
+  }
+}
+
+function requestCardMatchesQuery(entry) {
+  if (requestsSearchTokens(emailSearchQuery).length === 0) return true;
+  return requestMatchesSearch(entry.request, emailSearchQuery);
+}
+
+// Print one document of a request through the office client's attachment
+// printer (the same silent path the email attachments use).
+async function printRequestDocument(requestId, document) {
+  const data = await api(`/requests/${requestId}/documents/${document.id}`);
+  const file = data && data.document;
+  if (!file || !file.base64) throw new Error(t("serverError"));
+  if (window.bridge && typeof window.bridge.PrintAttachment === "function") {
+    await window.bridge.PrintAttachment({
+      filename: file.filename || document.filename,
+      mimeType: file.mimeType || document.mimeType,
+      base64: file.base64,
+    });
+    return;
+  }
+  if (window.bridge && typeof window.bridge.OpenAttachmentExternal === "function") {
+    window.bridge.OpenAttachmentExternal({
+      filename: file.filename || document.filename,
+      mimeType: file.mimeType || document.mimeType,
+      base64: file.base64,
+    });
+  }
+}
+
+// The client/vehicle facts the BrokerClient writes into the request's body
+// (renderer/requestInfo.js): shown as a labelled list, so an employee reads
+// facts instead of a block of text. Nothing is shown when the request carries
+// none (an older request, or one sent without them).
+function appendBrokerInfo(host, body) {
+  const info = parseBrokerInfo(body);
+  if (!hasBrokerInfo(info)) return;
+  host.appendChild(el("h3", t("requests.infoTitle")));
+  const list = el("dl", null, { class: "request-field-list" });
+  for (const [key] of REQUEST_INFO_KEYS) {
+    if (!info[key]) continue;
+    list.appendChild(el("dt", t(`requests.fields.${key}`)));
+    list.appendChild(el("dd", info[key]));
+  }
+  host.appendChild(list);
+}
+
+// The request panel: what the broker sent, its files, the conversation, and the
+// two things an employee can do - open the form (which approves it) or reject it.
+async function openRequestPanel(request) {
+  let full = request;
+  try {
+    const data = await api(`/requests/${request.id}`);
+    full = data.request || request;
+    upsertRequestCard(full);
+    api(`/requests/${full.id}/seen`, { method: "POST" }).catch(() => {});
+  } catch (err) {
+    console.warn("Failed to load the whole request:", err);
+  }
+
+  const body = el("div", null, { class: "request-panel" });
+
+  const meta = [];
+  if (full.broker && full.broker.name) meta.push(full.broker.name);
+  if (full.broker && full.broker.code) meta.push(full.broker.code);
+  meta.push(requestStatusLabel(full));
+  meta.push(formatDateTime(full.createdAt));
+  body.appendChild(el("p", meta.join(" · "), { class: "muted request-panel-meta" }));
+
+  // What the broker sent: the client/vehicle facts it wrote into the body, as a
+  // readable list, then its own message.
+  appendBrokerInfo(body, full.body);
+  const brokerMessage = requestMessageText(full.body);
+  if (brokerMessage) {
+    body.appendChild(el("p", brokerMessage, { class: "request-panel-body" }));
+  }
+
+  // Policy details, with what the broker did not send marked in red.
+  const fields = full.fields || {};
+  const rows = [
+    ["requests.fields.carNumber", fields.carNumber],
+    ["requests.fields.policyNumber", fields.policyNumber],
+    ["requests.fields.blancNumber", fields.blancNumber],
+    ["requests.fields.duration", fields.duration],
+    ["requests.fields.vehicleType", fields.vehicleType],
+    ["requests.fields.startDate", fields.startDate],
+    ["requests.fields.currency", fields.currency],
+  ];
+  body.appendChild(el("h3", t("requests.fields.title")));
+  const fieldList = el("dl", null, { class: "request-field-list" });
+  for (const [key, value] of rows) {
+    fieldList.appendChild(el("dt", t(key)));
+    const filled = value !== null && value !== undefined && value !== "";
+    const dd = el("dd", filled ? String(value) : t("requests.notProvided"));
+    if (!filled) dd.classList.add("missing");
+    fieldList.appendChild(dd);
+  }
+  body.appendChild(fieldList);
+
+  // The broker's files.
+  if (Array.isArray(full.documents) && full.documents.length > 0) {
+    body.appendChild(el("h3", t("requests.documents")));
+    const files = el("ul", null, { class: "request-document-list" });
+    for (const document of full.documents) {
+      const item = el("li");
+      item.appendChild(el("span", document.filename || "file"));
+      const printBtn = el("button", t("requests.print"), {
+        class: "secondary small",
+        type: "button",
+      });
+      printBtn.addEventListener("click", async () => {
+        printBtn.disabled = true;
+        try {
+          await printRequestDocument(full.id, document);
+        } catch (err) {
+          toast((err && err.message) || t("serverError"), "error");
+        } finally {
+          printBtn.disabled = false;
+        }
+      });
+      item.appendChild(printBtn);
+      files.appendChild(item);
+    }
+    body.appendChild(files);
+  }
+
+  // The conversation.
+  const messages = Array.isArray(full.messages) ? full.messages : [];
+  if (messages.length > 0) {
+    body.appendChild(el("h3", t("requests.conversation")));
+    const thread = el("ol", null, { class: "request-thread" });
+    for (const message of messages) {
+      // The broker's opening message repeats the client info block, which is
+      // already shown above: only its own words belong in the conversation.
+      const text =
+        message.direction === "employee"
+          ? message.text || ""
+          : requestMessageText(message.text);
+      if (!text) continue;
+      const item = el("li", null, {
+        class: message.direction === "employee" ? "is-employee" : "",
+      });
+      item.appendChild(
+        el(
+          "span",
+          `${
+            message.direction === "employee" ? t("requests.office") : t("requests.broker")
+          }${message.author ? ` · ${message.author}` : ""} · ${formatDateTime(message.at)}`,
+          { class: "meta muted" }
+        )
+      );
+      item.appendChild(document.createTextNode(text));
+      thread.appendChild(item);
+    }
+    body.appendChild(thread);
+  }
+
+  // What can be done with it.
+  const actions = el("div", null, { class: "row actions-row" });
+  if (full.status === "pending") {
+    const openForm = el("button", t("requests.open"), { type: "button" });
+    openForm.addEventListener("click", () => void openRequestInForm(full));
+    const reject = el("button", t("requests.reject"), {
+      class: "danger",
+      type: "button",
+    });
+    reject.addEventListener("click", async () => {
+      const confirmed = await appConfirm(t("requests.rejectConfirm"), {
+        confirmLabel: t("requests.reject"),
+      });
+      if (!confirmed) return;
+      reject.disabled = true;
+      try {
+        await api(`/requests/${full.id}/reply`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: "rejected" }),
+        });
+        toast(t("requests.rejected"), "success");
+        closeModal();
+        await loadBrokerRequests();
+      } catch (err) {
+        reject.disabled = false;
+        toast((err && err.message) || t("serverError"), "error");
+      }
+    });
+    actions.appendChild(openForm);
+    actions.appendChild(reject);
+  }
+  body.appendChild(actions);
+
+  openModal(full.subject || t("requests.cardTitle"), body);
+}
+
+// Hand the request to the add-insurance form: it pre-fills the policy details,
+// marks what the broker left out, and saving the policy approves the request.
+async function openRequestInForm(request) {
+  try {
+    const data = await api(`/requests/${request.id}`);
+    const full = data.request || request;
+    localStorage.removeItem("pendingEmail");
+    localStorage.setItem("pendingRequest", JSON.stringify(full));
+    closeModal();
+    window.bridge.LoadNewPage("renderer/AddInsurance/AddInsurance.html");
+  } catch (err) {
+    console.error("Failed to open the request in the form:", err);
+    toast((err && err.message) || t("serverError"), "error");
+  }
+}
+
 // The tab body: heading, search bar and the cards. Used by the tab loader and
 // when the dashboard has to be built from scratch (e.g. an email arrives while
 // another tab is open, then this tab is shown again).
@@ -378,6 +704,9 @@ function emailSearchBar() {
     emailSearchQuery = value;
     searchInput.value = value;
     clearBtn.style.display = value ? "" : "none";
+    // The search also covers today's archive, so ask the server for the current
+    // list when a search starts (an email handled a moment ago is already there).
+    if (value.trim()) scheduleEmailListRefresh();
     refreshEmailCardsOnly();
   }
 
@@ -418,6 +747,84 @@ function emailCardMatchesQuery(entry) {
   return emailCardMatchesSearch(entry, emailSearchQuery, conversation);
 }
 
+// The archived emails matching the search input. Empty unless the worker typed
+// something: the archive never appears on the unfiltered dashboard.
+function emailArchiveMatches(query) {
+  if (emailSearchTokens(query).length === 0) return [];
+  return archivedEmails.filter((item) =>
+    emailCardMatchesSearch(
+      { emails: [item.email], brokerCode: brokerCodeForEmail(item.email) },
+      query
+    )
+  );
+}
+
+// One read-only card of today's archive. The email is gone from the server's
+// pool, so it cannot be claimed or opened: the card reports what it was, when
+// it was handled and its status, while staying searchable by its content.
+function emailArchiveCard(item) {
+  const email = (item && item.email) || {};
+  const card = el("div", null, {
+    class: "email-card email-card-archived",
+    title: t("email.archiveHint"),
+  });
+  const body = el("div", null, {
+    class: "email-card-open email-card-archived-body",
+  });
+
+  body.appendChild(
+    el("span", t(emailArchiveStatusKey(item.status)), {
+      class: "email-card-badge email-card-badge-archived",
+    })
+  );
+
+  const code = brokerCodeForEmail(email);
+  if (code) {
+    body.appendChild(
+      el("span", code, {
+        class: "email-card-broker",
+        title: t("email.brokerCodeTitle"),
+      })
+    );
+  }
+
+  body.appendChild(
+    el("span", emailTitle(email), { class: "email-card-title" })
+  );
+
+  const sender = String(email.from || "").trim();
+  if (sender) {
+    body.appendChild(
+      el("span", sender, { class: "email-card-archived-sender" })
+    );
+  }
+
+  // A short preview of the body: the archive is a lookup, so seeing what the
+  // email was about matters even though the card cannot be opened.
+  const snippet = emailArchiveSnippet(email.body);
+  if (snippet) {
+    body.appendChild(
+      el("p", snippet, { class: "email-card-archived-snippet" })
+    );
+  }
+
+  const timeWrap = el("span", null, { class: "email-card-time" });
+  timeWrap.appendChild(
+    el(
+      "span",
+      t("email.archivedAt").replace(
+        "{t}",
+        formatEmailArrival(item.archivedAt, Date.now())
+      ),
+      { class: "email-card-arrived" }
+    )
+  );
+  body.appendChild(timeWrap);
+
+  card.appendChild(body);
+  return card;
+}
+
 function renderEmailCardsIfVisible() {
   if (!activeNav || activeNav.load !== emailCardsView) return;
   const cards = document.getElementById("EmailCards");
@@ -433,10 +840,6 @@ function emailCardsContainer() {
     id: "EmailCards",
     class: "email-cards-layout",
   });
-  if (emailCards.size === 0) {
-    container.appendChild(el("p", t("noUnreadEmails"), { class: "muted" }));
-    return container;
-  }
 
   const now = Date.now();
   // A card whose last reply is the employee's is low priority: it leaves the
@@ -457,7 +860,10 @@ function emailCardsContainer() {
   // grid, so it reappears as soon as the search is cleared or broadened.
   const searching = emailSearchTokens(emailSearchQuery).length > 0;
   const entries = searching ? visible.filter(emailCardMatchesQuery) : visible;
-  if (searching && entries.length === 0) {
+  // Today's archive is only consulted while searching: it is a lookup of emails
+  // already handled today, never part of the queue.
+  const archived = searching ? emailArchiveMatches(emailSearchQuery) : [];
+  if (searching && entries.length === 0 && archived.length === 0) {
     container.appendChild(
       el(
         "p",
@@ -478,8 +884,18 @@ function emailCardsContainer() {
     .filter((entry) => entry.answeredAt)
     .sort((a, b) => compareEmailArrival(a.arrivalMs, b.arrivalMs));
 
+  // Broker requests (BrokerClient) share this grid: same card, violet outline.
+  // They are listed first because they are the newest way a broker reaches us.
+  const requestEntries = Array.from(requestCards.values()).filter((entry) =>
+    searching ? requestCardMatchesQuery(entry) : true
+  );
+
   const activeGrid = el("div", null, { class: "email-cards" });
-  if (active.length === 0) {
+  if (
+    active.length === 0 &&
+    requestEntries.length === 0 &&
+    archived.length === 0
+  ) {
     activeGrid.appendChild(
       el(
         "p",
@@ -492,6 +908,7 @@ function emailCardsContainer() {
       )
     );
   }
+  for (const entry of requestEntries) activeGrid.appendChild(entry.node);
   for (const entry of active) activeGrid.appendChild(entry.node);
   container.appendChild(activeGrid);
 
@@ -518,6 +935,28 @@ function emailCardsContainer() {
         { class: "muted email-low-priority-hidden" }
       )
     );
+  }
+
+  // Emails handled earlier today, shown only because the search matched them.
+  // Read-only: the server no longer holds them, so they cannot be claimed.
+  if (archived.length) {
+    const block = el("div", null, { class: "email-archive" });
+    block.appendChild(
+      el(
+        "h3",
+        t("email.archiveSection").replace("{n}", archived.length),
+        { class: "email-answered-heading" }
+      )
+    );
+    const grid = el("div", null, {
+      class: "email-cards email-cards-archived",
+    });
+    for (const item of archived) grid.appendChild(emailArchiveCard(item));
+    block.appendChild(grid);
+    block.appendChild(
+      el("p", t("email.archiveHint"), { class: "muted email-archive-hint" })
+    );
+    container.appendChild(block);
   }
 
   refreshEmailCardAges();
@@ -792,6 +1231,9 @@ async function markEmailIrrelevant(entry) {
   emailClearAnswered(localStorage, entry.key);
   emailClearWaitSince(localStorage, entry.key);
   removeEmailCard(entry.key);
+  // The server just moved this conversation into today's archive; refresh it so
+  // an active search can already find the email again.
+  fetchUnreadEmails();
   toast(t("email.irrelevantMarked"), "success");
 }
 
@@ -1053,7 +1495,7 @@ function setupBulinsHandlers() {
   }
 }
 
-function reconcileEmailCards(serverEmails) {
+function reconcileEmailCards(serverEmails, archived) {
   const seen = new Set();
   // Emails whose policy is already waiting in the outbox are handled: they
   // must not be offered again, and must not keep a card alive on their own.
@@ -1079,7 +1521,22 @@ function reconcileEmailCards(serverEmails) {
       updateEmailCard(entry);
     }
   }
+  reconcileArchivedEmails(archived);
   renderEmailCardsIfVisible();
+}
+
+// Keep today's archive in step with the server. Emails that are live cards again
+// are dropped (the server re-surfaced a released email), and so is anything
+// waiting in the outbox: a policy saved offline is already handled and must not
+// come back as a lookup result.
+function reconcileArchivedEmails(list) {
+  const skip = new Set(outboxEmailIds());
+  for (const entry of emailCards.values()) {
+    for (const email of entry.emails) {
+      if (email && email.messageId) skip.add(email.messageId);
+    }
+  }
+  archivedEmails = emailArchiveEntries(list, { skipIds: skip });
 }
 
 // The server rebuilds a broker's balance on every change (policy sold, edited,
@@ -1111,7 +1568,20 @@ function setupEmailSocket() {
 
   emailSocket = new UnreadEmailSocket({
     new_email: (msg) => addEmailCard(msg.data),
+    // Broker requests live on the server; the socket only says that one
+    // changed, and the card is re-read from there.
+    request_new: (msg) => {
+      upsertRequestCard(msg.data);
+      renderEmailCardsIfVisible();
+    },
+    request_updated: (msg) => {
+      upsertRequestCard(msg.data);
+      renderEmailCardsIfVisible();
+    },
     auth_ok: () => {
+      // Requests are a REST resource: every (re)connect re-reads them, so
+      // whatever happened while the connection was down is picked up here.
+      void loadBrokerRequests();
       // After (re)connecting, re-sync cards with the server's source of truth.
       try {
         emailSocket.send({ type: "list_emails" });
@@ -1144,7 +1614,7 @@ function setupEmailSocket() {
       if (!pendingClaimEmail) return;
       pendingClaimSent = false;
     },
-    list_emails: (msg) => reconcileEmailCards(msg.data),
+    list_emails: (msg) => reconcileEmailCards(msg.data, msg.archived),
     presence_update: (msg) => {
       presenceWorkers = Array.isArray(msg.data) ? msg.data : [];
       renderPresence(presenceWorkers);
@@ -1783,7 +2253,7 @@ function cashLedgerTypeTiers(items) {
   );
 }
 
-// The Card payments rows grouped per status and price (the Price column).
+// The Card payments rows grouped per status and price (the Price column).adawdawd
 function cardPaymentStatusTiers(items) {
   return groupRowsByKindAndTier(
     items,
@@ -6115,21 +6585,39 @@ function brokerInactiveChip(b) {
   return chip;
 }
 
+// Whether the signed-in user may see how much money a broker holds. Employees
+// (role 2) work the tab - they record top-ups and hand-overs, hand out blancs
+// and read the payment history - but the balance itself is the owner's
+// business, so for them the balance column, the totals strip and the balance
+// history are left out. The server does the same (it answers CashBalance = null
+// for a worker), so the figure is not even on the wire. Admins see every
+// balance and a broker client (role 3) sees its own.
+function canSeeBrokerBalance() {
+  return userRole !== "2";
+}
+
 // The broker's name plus the two states worth seeing at a glance: a cut-off
 // broker and one without an email address. Clicking the name keeps its old
 // meaning - an admin opens the pricing editor, a worker the balance history
-// (the row itself opens the history as well).
-function brokerNameCell(b, isAdmin) {
+// (the row itself opens the history as well). An employee may not open the
+// history (see canSeeBrokerBalance), so for them the name is plain text.
+function brokerNameCell(b, isAdmin, showBalance = true) {
   const wrap = el("span", null, { class: "broker-name-cell" });
-  const name = el("button", String(b.Name ?? ""), {
-    class: "broker-name-link",
-    type: "button",
-  });
-  name.addEventListener("click", () => {
-    if (isAdmin) brokerPricingEditor(b);
-    else brokerHistoryView(b);
-  });
-  wrap.appendChild(name);
+  if (!showBalance) {
+    wrap.appendChild(
+      el("span", String(b.Name ?? ""), { class: "broker-name-text" })
+    );
+  } else {
+    const name = el("button", String(b.Name ?? ""), {
+      class: "broker-name-link",
+      type: "button",
+    });
+    name.addEventListener("click", () => {
+      if (isAdmin) brokerPricingEditor(b);
+      else brokerHistoryView(b);
+    });
+    wrap.appendChild(name);
+  }
   if (b.cutOff) {
     wrap.appendChild(
       el("span", t("brokerStatusCutOff"), {
@@ -6153,8 +6641,10 @@ function brokerNameCell(b, isAdmin) {
 // their balances split - everything held together, the positive (prepaid)
 // balances and the negative ones. It is computed from the same rows the table
 // shows, so the figures can never disagree with it. Money is summed in cents,
-// so rounding never drifts away from the individual balances.
-function brokerStatsStrip(brokers) {
+// so rounding never drifts away from the individual balances. A user who may
+// not see the balances (an employee, see canSeeBrokerBalance) gets the count
+// only: the money cards are left out instead of showing a dash.
+function brokerStatsStrip(brokers, showBalance = true) {
   const list = (Array.isArray(brokers) ? brokers : []).filter(Boolean);
   let totalCents = 0;
   let prepaidCents = 0;
@@ -6189,7 +6679,10 @@ function brokerStatsStrip(brokers) {
 
   const strip = el("div", null, { class: "brokers-kpis" });
   strip.appendChild(stat(t("brokersStatCount"), String(list.length), false));
-  strip.appendChild(stat(t("brokersStatBalance"), moneyStat(totalCents), false));
+  if (!showBalance) return strip;
+  strip.appendChild(
+    stat(t("brokersStatBalance"), moneyStat(totalCents), false)
+  );
   strip.appendChild(
     stat(t("brokersStatPrepaid"), moneyStat(prepaidCents), false)
   );
@@ -6326,6 +6819,10 @@ function brokerNameFilterHeader(onChange) {
 
 async function brokersView() {
   const isAdmin = userRole === "1";
+  // Employees never see a broker's balance (see canSeeBrokerBalance): the
+  // column, the money totals, the balance history and the clickable rows are
+  // all left out for them.
+  const showBalance = canSeeBrokerBalance();
   // Admins also ask for the soft-deleted brokers (data.deleted) so the panel can
   // offer Restore; the live list itself never contains them.
   const data = await api(isAdmin ? "/brokers?includeDeleted=1" : "/brokers");
@@ -6352,7 +6849,11 @@ async function brokersView() {
     })
   );
   heroText.appendChild(
-    el("p", t("brokersSubtitle"), { class: "brokers-subtitle" })
+    el(
+      "p",
+      showBalance ? t("brokersSubtitle") : t("brokersSubtitleNoBalance"),
+      { class: "brokers-subtitle" }
+    )
   );
   hero.appendChild(heroText);
 
@@ -6390,7 +6891,7 @@ async function brokersView() {
 
   // At-a-glance figures: how many brokers, what they hold together and how many
   // need a look (a negative balance or no email address).
-  const stats = brokerStatsStrip(brokerRows);
+  const stats = brokerStatsStrip(brokerRows, showBalance);
 
   const tableHolder = el("div");
   // Marks this view for the live-refresh handler (broker balance push).
@@ -6457,8 +6958,9 @@ async function brokersView() {
           // opens an input that narrows the table as it is typed.
           headerRender: () => brokerNameFilterHeader(applyBrokerNameFilter),
           // The name is the row's entry point (admin: pricing, worker: balance
-          // history) and carries the cut-off / missing-email tags.
-          render: (_v, b) => brokerNameCell(b, isAdmin),
+          // history) and carries the cut-off / missing-email tags. Only a user
+          // who may see the balance can open the history.
+          render: (_v, b) => brokerNameCell(b, isAdmin, showBalance),
         },
         {
           key: "Code",
@@ -6466,22 +6968,31 @@ async function brokersView() {
           render: (_v, b) => brokerCodeChip(b),
           ...sortHeader("Code"),
         },
-        {
-          key: "CashBalance",
-          label: t("balance"),
-          // A hidden balance (broker pricing not visible to this user) is a
-          // dash, not a misleading 0.00.
-          format: (v) => (v === null || v === undefined ? "—" : money(v)),
-          // A negative balance colours only this cell (light pink) so the number
-          // stands out without tinting the whole row; tabular figures keep the
-          // column aligned.
-          cellClass: (b) => {
-            const classes = ["broker-balance"];
-            if (Number(b.CashBalance) < 0) classes.push("cell-broker-negative");
-            return classes.join(" ");
-          },
-          ...sortHeader("CashBalance"),
-        },
+        // The balance column exists only for the users allowed to see it. An
+        // employee's list therefore runs Name, ID, last payment, blancs,
+        // inactive - the money is left out entirely rather than shown as a dash.
+        ...(showBalance
+          ? [
+              {
+                key: "CashBalance",
+                label: t("balance"),
+                // A hidden balance (broker pricing not visible to this user) is
+                // a dash, not a misleading 0.00.
+                format: (v) => (v === null || v === undefined ? "—" : money(v)),
+                // A negative balance colours only this cell (light pink) so the
+                // number stands out without tinting the whole row; tabular
+                // figures keep the column aligned.
+                cellClass: (b) => {
+                  const classes = ["broker-balance"];
+                  if (Number(b.CashBalance) < 0) {
+                    classes.push("cell-broker-negative");
+                  }
+                  return classes.join(" ");
+                },
+                ...sortHeader("CashBalance"),
+              },
+            ]
+          : []),
         {
           // The newest manual top-up of the broker's balance (amount + date),
           // so a broker who has not paid for a long time is obvious at a glance.
@@ -6552,7 +7063,9 @@ async function brokersView() {
         if (brokerHasNoEmail(b)) classes.push("row-broker-alert");
         return classes.join(" ");
       },
-      (b) => brokerHistoryView(b),
+      // The row opens the balance history for the users allowed to see it; for
+      // an employee the rows stay inert (the name is plain text as well).
+      showBalance ? (b) => brokerHistoryView(b) : null,
       { revealActions: true }
     );
 
@@ -6782,6 +7295,17 @@ const BROKER_HISTORY_PAGE_SIZE = 40;
 // from this broker's history entirely. Retired reduce/adjust rows stay listed
 // with a tag, never move the balance and can be soft-deleted from their row.
 async function brokerHistoryView(broker, page = 1, date = "", includeDeleted = false) {
+  // The whole page is the broker's money, so only a user allowed to see the
+  // balance may open it (see canSeeBrokerBalance). Nothing in the employee's
+  // UI links here - the names and rows are inert - but a stale handler must not
+  // be able to paint it either.
+  if (!canSeeBrokerBalance()) {
+    brokerHistoryRequestId += 1;
+    Content.replaceChildren(
+      el("p", t("accessDenied"), { class: "muted" })
+    );
+    return;
+  }
   const onScreen = brokerHistoryOnScreen(broker);
   const requestId = ++brokerHistoryRequestId;
   if (!onScreen) {
@@ -9093,7 +9617,10 @@ function downloadInsurancesXlsx(rows, date, canSeePrice) {
 // `options`:
 //   creationFrom / creationTo - the day (or range of days) the report covers.
 //     Insurances created in it that no file row matched are listed as missing
-//     from the file. Clearing both dates switches that check off.
+//     from the file. The row's creation date is what the range is checked
+//     against (see reconInsuranceDay in reconcile-core.js), so a policy whose
+//     validity starts in a later month still belongs to the period it was
+//     entered in. Clearing both dates switches that check off.
 //   broker - only the policies of this broker are checked. The name is matched
 //     like the lookup's Broker field: partially and insensitive to the
 //     Cyrillic/Latin script of the stored name (brokerNameMatches). Empty
@@ -9179,12 +9706,14 @@ async function reconcileReport(rows, options) {
   }
 
   // Insurances that should have appeared in the report but did not: created in
-  // the chosen day/range and never matched by a file row. An empty range
-  // matches nothing, so the list stays empty and the check is skipped.
+  // the chosen day/range and never matched by a file row. The range follows the
+  // row's CREATION date only - the policy's "ВАЛИДЕН ОТ" is not used, so an
+  // advance sale (entered now, valid from a later month) is part of this period.
+  // An empty range matches nothing, so the list stays empty and the check is
+  // skipped.
   const range = reconDateRange(creationFrom, creationTo);
   const missingFromFile = insurances.filter(
-    (ins) =>
-      !matchedInsurances.has(ins) && reconDateInRange(ins.CreationDate, range)
+    (ins) => !matchedInsurances.has(ins) && reconInsuranceInRange(ins, range)
   );
 
   return {
@@ -9259,6 +9788,29 @@ function reconResultColumns() {
   return RECON_COLUMNS.map((col) =>
     reconResultColumn(col, (row) => row[col.key])
   );
+}
+
+// What the report really checked, in one line: the creation-date range the
+// "Missing from file" table is filtered by (and the broker, when one was typed).
+//
+// The dates are taken from the report itself - the range it was actually run
+// with, after a reversed pair was put in order (see reconDateRange) - never from
+// the date fields. The screen therefore always says which days its rows belong
+// to, so a report that is still on screen while the bar above is being edited
+// can never look like it covers the new period. An empty side means that end was
+// left open (the wording says so); both empty means the creation-date check was
+// switched off and no insurance is flagged for missing from the file.
+function reconRangeText(result) {
+  if (!result) return "";
+  const from = reconShowDate(result.creationFrom);
+  const to = reconShowDate(result.creationTo);
+  let text;
+  if (from && to) text = `${t("reconcile.checkedRange")} ${from} – ${to}`;
+  else if (from) text = `${t("reconcile.checkedRangeFrom")} ${from}`;
+  else if (to) text = `${t("reconcile.checkedRangeTo")} ${to}`;
+  else text = t("reconcile.checkedRangeOff");
+  const broker = String(result.broker ?? "").trim();
+  return broker ? `${text} · ${t("reconcile.checkedBroker")}: ${broker}` : text;
 }
 
 function reconRenderResults(result, onInsuranceEdited) {
@@ -9358,6 +9910,15 @@ function reconRenderResults(result, onInsuranceEdited) {
   );
   wrap.appendChild(stats);
 
+  // The days (and the broker) the tables below describe. Only the "Missing from
+  // file" table is filtered by the creation-date range, and the bar above can be
+  // edited after a run, so the screen states the period it was really computed
+  // for instead of leaving that to the date fields.
+  const rangeText = reconRangeText(result);
+  if (rangeText) {
+    wrap.appendChild(el("p", rangeText, { class: "muted recon-range" }));
+  }
+
   // A green "everything matches" must not hide the fact that some fields were
   // switched off (or are not in the file), so the ignored ones are named right
   // under the summary.
@@ -9411,12 +9972,27 @@ function reconRenderResults(result, onInsuranceEdited) {
   );
 
   // --- Insurances in the database that the file does not list -------------
+  // The day each flagged insurance was created leads the table. This is the only
+  // table the report's date range acts on, and the creation date is exactly the
+  // field the range is checked against (reconInsuranceDay), so seeing it next to
+  // every row makes it verifiable that the row really was entered in the chosen
+  // period - a row dated outside the line above would stand out at once.
+  const createdColumn = {
+    key: "created",
+    label: t("created"),
+    sortable: true,
+    sortType: "text",
+    // Stored as the ISO day (that is what sorts); shown the way every other date
+    // in the app is (dd-mm-yyyy).
+    format: (v) => reconShowDate(v),
+  };
   const missingFileRows = result.missingFromFile.map((ins) => {
     const db = reconDbValues(ins);
     return {
       // The policy itself travels with the row, so its hover Edit opens THIS
       // insurance (see resultActions).
       insurance: ins,
+      created: reconInsuranceDay(ins),
       policy: db.policy,
       blank: db.blank,
       from: reconShowDate(db.fromKey),
@@ -9430,7 +10006,7 @@ function reconRenderResults(result, onInsuranceEdited) {
     missingFileSection,
     t("reconcile.missingFromFile"),
     missingFileRows,
-    reconResultColumns(),
+    [createdColumn, ...reconResultColumns()],
     () => "row-missing",
     reconTableSort.missingFile,
     actionsFor(missingFileRows)
@@ -9798,7 +10374,29 @@ async function reconcileView() {
 
   // Runs the selected file through the full pipeline: parse the first sheet,
   // reconcile against the database and render the comparison.
+  //
+  // One run at a time: editing a date and clicking Reconcile right away would
+  // otherwise read the file and fetch the insurance list twice (the date field
+  // emits "change" on the blur that precedes the click). A change made while a
+  // run is in flight - the other date, the broker, a compare toggle - is queued
+  // and applied once that run finishes, so the screen ends up showing the fields
+  // as they are, never a period that has since been edited.
+  let reconciling = false;
+  let rerunPending = false;
   const runReconcile = async (file, btn) => {
+    // A date the field could not read (an incomplete "08.10", 30/02) was put
+    // back to the day the field already held - today's date on a fresh tab -
+    // so running now would reconcile a different period without a word. Stop
+    // and ask for the full date instead (see setRejected in dateField.js).
+    if (fromInput.rejected || toInput.rejected) {
+      toast(t("reconcile.badDate"), "error");
+      return;
+    }
+    if (reconciling) {
+      rerunPending = true;
+      return;
+    }
+    reconciling = true;
     btn.disabled = true;
     btn.setAttribute("aria-busy", "true");
     result.replaceChildren(reconLoadingIndicator());
@@ -9825,10 +10423,34 @@ async function reconcileView() {
       result.replaceChildren();
       toast(err.message, "error");
     } finally {
+      reconciling = false;
       btn.disabled = false;
       btn.removeAttribute("aria-busy");
+      if (rerunPending) {
+        rerunPending = false;
+        // The queued run reads the bar as it is now - that is the point of
+        // queueing it. It runs over the file currently selected, so a file
+        // dropped while this one was being read is reconciled instead.
+        const next = selectedFile || file;
+        if (next) runReconcile(next, btn);
+      }
     }
   };
+
+  // Changing a date or the broker changes which insurances belong to the report,
+  // so a report already on screen is recomputed with them - exactly like
+  // flipping a compare toggle. Without this the tables would keep describing the
+  // old period while the bar above shows the new one, which is how a policy
+  // entered today can end up looking flagged in a report that ends yesterday.
+  // A date the field refused never reaches a run (see runReconcile above).
+  const refreshOnScopeChange = () => {
+    if (selectedFile && reconcileCache && reconcileCache.report) {
+      runReconcile(selectedFile, runBtn);
+    }
+  };
+  [fromInput, toInput, brokerInput].forEach((node) =>
+    node.addEventListener("change", refreshOnScopeChange)
+  );
 
   runBtn.addEventListener("click", async () => {
     brokerAutocomplete.close();
@@ -9875,6 +10497,10 @@ async function reconcileView() {
 // useful data, so they now get the same cards and can step in when needed.
 async function emailCardsView() {
   Content.replaceChildren(...emailCardsDashboard());
+  // The request cards come from the server, not from the email socket: read them
+  // on every visit to the tab so a request that arrived while another tab was
+  // open is on screen immediately.
+  void loadBrokerRequests();
 }
 
 async function workerClients() {
@@ -13266,11 +13892,16 @@ function annulledDecisionNode(row, info) {
   fields.appendChild(faultField);
 
   // The tax starts from the server's suggestion (1 not started yet / 9 in
-  // effect) - the figure the annulment dialog pre-fills - and is stored exactly
-  // as typed.
-  const tax = input("number", String(Number(row.SuggestedFee ?? 0)), "0.00");
-  tax.min = "0";
-  tax.step = "0.01";
+  // effect) - the figure the annulment dialog pre-fills - but the box itself is
+  // FREE: the admin types any non-negative amount, decimals included, with a
+  // comma or a dot. A `type="number"` with min/step would refuse the decimal
+  // comma of a Bulgarian keyboard and snap the typed digits to the step, so the
+  // field is plain text with a decimal keypad hint and the typed figure is
+  // checked when the decision is submitted (see parseFee).
+  const tax = input("text", String(Number(row.SuggestedFee ?? 0)), "0.00");
+  tax.inputMode = "decimal";
+  tax.autocomplete = "off";
+  tax.spellcheck = false;
   const taxField = el("div", null, {
     class: "annulled-field annulled-field-tax",
   });
@@ -13302,12 +13933,31 @@ function annulledDecisionNode(row, info) {
   actions.appendChild(cancelBtn);
   wrap.appendChild(actions);
 
-  // The tax the form currently holds (a no-fault annulment is always free).
+  // The tax the admin typed, as a number. An EMPTY box means "keep the
+  // suggested tax" (clearing the field never stores 0 by accident), and text
+  // that is not a non-negative number is reported instead of being silently
+  // replaced - the box is free, so the check happens here. A trailing separator
+  // ("12,") and a leading one (",5") are accepted, so a half-typed figure that
+  // is already unambiguous is not refused.
+  function parseFee(text) {
+    const raw = String(text ?? "").trim().replace(",", ".");
+    if (raw === "") return { fee: Number(row.SuggestedFee ?? 0) };
+    if (!/^(\d+(\.\d*)?|\.\d+)$/.test(raw)) {
+      return { error: t("annulFeeInvalid") };
+    }
+    const fee = Number(raw);
+    if (!Number.isFinite(fee) || fee < 0) {
+      return { error: t("annulFeeInvalid") };
+    }
+    return { fee };
+  }
+
+  // What the preview counts with: a no-fault annulment is always free, and a
+  // half-typed / invalid figure falls back to the suggestion.
   function currentFee() {
     if (fault.value === "none") return 0;
-    const raw = String(tax.value ?? "").trim().replace(",", ".");
-    const n = raw === "" ? Number(row.SuggestedFee ?? 0) : Number(raw);
-    return Number.isFinite(n) && n >= 0 ? n : 0;
+    const parsed = parseFee(tax.value);
+    return parsed.error ? Number(row.SuggestedFee ?? 0) : parsed.fee;
   }
 
   function refreshNote() {
@@ -13330,24 +13980,40 @@ function annulledDecisionNode(row, info) {
       );
     }
     note.textContent = parts.join("  ·  ");
-    tax.disabled = fault.value === "none";
-    if (fault.value === "none") tax.value = "0";
-    else if (
-      String(tax.value).trim() === "0" ||
-      String(tax.value).trim() === ""
-    ) {
-      tax.value = String(Number(row.SuggestedFee ?? 0));
-    }
   }
 
-  fault.addEventListener("change", refreshNote);
-  tax.addEventListener("input", refreshNote);
+  // A no-fault annulment is always free, so the box is locked and shows 0; the
+  // figure the admin had typed is kept aside and comes back when another payer
+  // is chosen. Nothing here rewrites what is being typed, so the field stays a
+  // free number.
+  let typedFee = String(tax.value ?? "");
+  fault.addEventListener("change", () => {
+    if (fault.value === "none") {
+      typedFee = String(tax.value ?? "");
+      tax.disabled = true;
+      tax.value = "0";
+    } else {
+      tax.disabled = false;
+      tax.value =
+        typedFee === "" ? String(Number(row.SuggestedFee ?? 0)) : typedFee;
+    }
+    refreshNote();
+  });
+  tax.addEventListener("input", () => {
+    typedFee = String(tax.value ?? "");
+    refreshNote();
+  });
   refreshNote();
 
   submitBtn.addEventListener("click", () => {
+    const parsed = parseFee(fault.value === "none" ? "0" : tax.value);
+    if (parsed.error) {
+      toast(parsed.error, "error");
+      return;
+    }
     annulledDecide(row, {
       payer: fault.value,
-      fee: currentFee(),
+      fee: parsed.fee,
       button: submitBtn,
     }).catch((err) => toast(err.message, "error"));
   });
