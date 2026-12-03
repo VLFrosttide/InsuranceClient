@@ -178,6 +178,9 @@ CTX.fmt = (text, vars) =>
   String(text).replace(/\{(\w+)\}/g, (m, k) =>
     vars && vars[k] !== undefined ? String(vars[k]) : m
   );
+// The section's failure line goes through the real translator in the app; here
+// the message is returned as it came, which is all these checks need.
+CTX.translateError = (message) => String(message || "");
 
 const elBlock = sliceOf(
   common,
@@ -996,6 +999,195 @@ check("the warning line appears only when a policy has no Bulins price", () => {
   );
 });
 
+// ---------------------------------------------------------------------------
+// The period's expenses and hand-overs (GET /reports/cash-outflow)
+// ---------------------------------------------------------------------------
+// The payload the server sends for 01.11 - 30.11: two EUR expenses and one
+// lira one, 150 EUR handed over (60 of it still out), 40 EUR back, one
+// hand-over undone, and a 300 EUR broker hand-over.
+function cashPayload() {
+  return {
+    from: "2026-11-01",
+    to: "2026-11-30",
+    days: 30,
+    currencies: ["EUR", "TRY"],
+    expenses: { count: 3, counts: { EUR: 2, TRY: 1 }, total: { EUR: 50, TRY: 20 } },
+    handovers: {
+      count: 2,
+      counts: { EUR: 2, TRY: 0 },
+      handedOver: { EUR: 150, TRY: 0 },
+      handedOverDrawer: { EUR: 100, TRY: 0 },
+      handedOverBrokerCash: { EUR: 50, TRY: 0 },
+      returned: { EUR: 40, TRY: 0 },
+      returnedCounts: { EUR: 1, TRY: 0 },
+      returnedToDrawer: { EUR: 40, TRY: 0 },
+      returnedToBank: { EUR: 0, TRY: 0 },
+      outstanding: { EUR: 60, TRY: 0 },
+      undone: { EUR: 30, TRY: 0 },
+      undoneCounts: { EUR: 1, TRY: 0 },
+    },
+    brokerHandovers: {
+      count: 1,
+      counts: { EUR: 1, TRY: 0 },
+      handedOver: { EUR: 300, TRY: 0 },
+      undone: { EUR: 0, TRY: 0 },
+      undoneCounts: { EUR: 0, TRY: 0 },
+    },
+    byBranch: [
+      {
+        branch: "Капитан Андреево",
+        expenses: { EUR: 10, TRY: 20 },
+        handedOver: { EUR: 0, TRY: 0 },
+        returned: { EUR: 0, TRY: 0 },
+        outstanding: { EUR: 0, TRY: 0 },
+      },
+      {
+        branch: "Офис Харманли",
+        expenses: { EUR: 40, TRY: 0 },
+        handedOver: { EUR: 150, TRY: 0 },
+        returned: { EUR: 40, TRY: 0 },
+        outstanding: { EUR: 60, TRY: 0 },
+      },
+      // A branch that moved nothing in euros has nothing to show in them.
+      {
+        branch: "Лесово",
+        expenses: { EUR: 0, TRY: 0 },
+        handedOver: { EUR: 0, TRY: 0 },
+        returned: { EUR: 0, TRY: 0 },
+        outstanding: { EUR: 0, TRY: 0 },
+      },
+    ],
+  };
+}
+
+check("the expenses and hand-overs are summed in the report's currency", () => {
+  const cash = CTX.profitCashStats(cashPayload(), "EUR");
+  eq(cash.error, "", "a good payload is not an error");
+  eq(cash.expenses, { amount: 50, count: 2 }, "the two euro expenses");
+  eq(
+    cash.handedOver,
+    { amount: 150, count: 2, fromDrawer: 100, fromBrokerCash: 50 },
+    "both pools, with the split"
+  );
+  eq(cash.returned, { amount: 40, count: 1, toBank: 0 }, "what came back");
+  eq(cash.outstanding, { amount: 60 }, "what is still out");
+  eq(cash.undone, { amount: 30, count: 1 }, "what was undone");
+  eq(cash.broker, { amount: 300, count: 1 }, "the broker hand-over, apart");
+  eq(cash.otherCurrencyRows, 1, "the lira expense is counted, never converted");
+  eq(cash.branches.length, 2, "a branch with nothing in this currency is left out");
+});
+
+check("the other currency is counted, never converted", () => {
+  const lira = CTX.profitCashStats(cashPayload(), "TRY");
+  eq(lira.expenses, { amount: 20, count: 1 }, "the lira expense");
+  eq(lira.handedOver.amount, 0, "no hand-over was in lira");
+  eq(
+    lira.otherCurrencyRows,
+    6,
+    "two expenses + two hand-overs + one return + one broker hand-over in euros"
+  );
+});
+
+check("a failed read only costs the expenses section", () => {
+  const report = CTX.profitReport(
+    policies,
+    reportSettings(),
+    "2026-11-01",
+    "2026-11-30",
+    undefined,
+    { error: "Failed to fetch the cash outflow report" }
+  );
+  eq(report.totals.profit, 12, "the profit figures are untouched");
+  ok(report.cash.error.includes("cash outflow"), "the reason is kept");
+  const nodes = CTX.profitReportNodes(report);
+  const warning = nodes.find((node) => node.className === "profit-warning");
+  ok(warning, "the section says the read failed");
+  eq(
+    nodes.filter((node) => node.className === "stat-grid").length,
+    2,
+    "no cards are drawn for figures that were never read"
+  );
+});
+
+check("the section renders its cards, its table and its notes", () => {
+  const report = CTX.profitReport(
+    policies,
+    reportSettings(),
+    "2026-11-01",
+    "2026-11-30",
+    undefined,
+    cashPayload()
+  );
+  eq(report.totals.profit, 12, "the report's own figures do not move");
+  const nodes = CTX.profitReportNodes(report);
+
+  const grids = nodes.filter((node) => node.className === "stat-grid");
+  eq(grids.length, 3, "summary, statistics and the expenses / hand-overs");
+  const cashGrid = grids[2];
+  eq(
+    cashGrid.children.length,
+    5,
+    "expenses, handed over, returned, still out and broker hand-overs"
+  );
+  eq(cashGrid.children[0].children[0].textContent, "profits.expenses");
+  eq(cashGrid.children[0].children[1].textContent, "50.00 EUR");
+  eq(cashGrid.children[1].children[0].textContent, "profits.handedOverCash");
+  eq(cashGrid.children[1].children[1].textContent, "150.00 EUR");
+  eq(cashGrid.children[2].children[0].textContent, "profits.cashReturned");
+  eq(cashGrid.children[2].children[1].textContent, "40.00 EUR");
+  eq(cashGrid.children[3].children[0].textContent, "profits.stillHandedOver");
+  eq(cashGrid.children[3].children[1].textContent, "60.00 EUR");
+  eq(cashGrid.children[4].children[0].textContent, "profits.brokerHandovers");
+  eq(cashGrid.children[4].children[1].textContent, "300.00 EUR");
+
+  const tables = [];
+  walk({ children: nodes }, (node) => {
+    if (node.tagName === "TABLE") tables.push(node);
+  });
+  eq(tables.length, 6, "the five policy tables and the by-branch one");
+  const branchTable = tables[5];
+  eq(
+    branchTable.children[0].children[0].children.length,
+    5,
+    "branch + expenses, handed over, returned and still out"
+  );
+  const rows = branchTable.children[1].children;
+  eq(rows.length, 2, "the two branches with money in euros");
+  const office = rows.find((row) => row.children[0].textContent === "Офис Харманли");
+  ok(office, "the office is listed");
+  eq(office.children[1].textContent, "40.00", "its expenses");
+  eq(office.children[2].textContent, "150.00", "what it handed over");
+  eq(office.children[3].textContent, "40.00", "what came back to it");
+  eq(office.children[4].textContent, "60.00", "what is still out");
+
+  ok(
+    nodes.some((node) => node.textContent === "profits.cashUndone"),
+    "the undone hand-overs are explained"
+  );
+  ok(
+    nodes.some((node) => node.textContent === "profits.cashOtherCurrency"),
+    "the left-out currency is mentioned"
+  );
+  ok(
+    nodes.some(
+      (node) => node.tagName === "H3" && node.textContent === "profits.cashSection"
+    ),
+    "the section has its own heading"
+  );
+});
+
+check("the section is simply absent until the cash flow is read", () => {
+  const nodes = CTX.profitReportNodes(
+    CTX.profitReport(policies, reportSettings(), "2026-11-01", "2026-11-30")
+  );
+  ok(
+    !nodes.some(
+      (node) => node.tagName === "H3" && node.textContent === "profits.cashSection"
+    ),
+    "no heading and no zeros before the server has answered"
+  );
+});
+
 check("the settings render one input per type and duration", () => {
   const grid = CTX.profitDefaultSettings().bulins;
   grid.Auto["15"] = "40";
@@ -1050,8 +1242,8 @@ check("the inputs are stored locally and never uploaded", () => {
   );
   eq(
     (profitsBlock.match(/api\(/g) || []).length,
-    2,
-    "the section makes two API calls, both of them reads"
+    3,
+    "the section makes three API calls, all of them reads"
   );
   ok(
     profitsBlock.includes('api("/admin/insurances")'),
@@ -1061,11 +1253,17 @@ check("the inputs are stored locally and never uploaded", () => {
     profitsBlock.includes("api(`/tariffs/branch/${encodeURIComponent(branch)}`)"),
     "the branch tariff is read, to price a lira policy in euros"
   );
+  ok(
+    profitsBlock.includes(
+      "`/reports/cash-outflow?from=${encodeURIComponent("
+    ),
+    "the period's expenses and hand-overs are read from their own report"
+  );
   ok(!profitsBlock.includes("method:"), "nothing is written back");
   ok(!profitsBlock.includes("fetch("), "nothing is posted anywhere");
   ok(
-    !profitsBlock.includes("/cash") && !profitsBlock.includes("/expenses"),
-    "cash expenses are never read into the report"
+    !profitsBlock.includes("/currentcash") && !profitsBlock.includes("/expenses"),
+    "the drawer is never read day by day - the report does that in one go"
   );
   ok(
     profitsBlock.includes("the local inputs (never uploaded)"),
@@ -1214,6 +1412,23 @@ check("every label exists in both languages and the styles are shipped", () => {
     "profits.brokerProfitHint",
     "profits.channel",
     "profits.byChannel",
+    "profits.cashSection",
+    "profits.cashHint",
+    "profits.expenses",
+    "profits.expensesHint",
+    "profits.handedOverCash",
+    "profits.handedOverCashHint",
+    "profits.cashReturned",
+    "profits.cashReturnedHint",
+    "profits.stillHandedOver",
+    "profits.stillHandedOverHint",
+    "profits.cashUndone",
+    "profits.brokerHandovers",
+    "profits.brokerHandoversHint",
+    "profits.cashByBranch",
+    "profits.cashEmpty",
+    "profits.cashNoBranch",
+    "profits.cashOtherCurrency",
   ]) {
     const pattern = new RegExp(`"${key.replace(/\./g, "\\.")}":`, "g");
     eq((common.match(pattern) || []).length, 2, `${key} has an EN and a BG string`);

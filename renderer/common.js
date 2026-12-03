@@ -166,7 +166,7 @@ const I18N = {
     "profits.calcHint":
       "Clean profit = base insurance price - Bulins price + small profit, and Bulins payment = Bulins price - small profit, so base insurance price = Bulins payment + clean profit. A walk-in uses the walk-in price, a broker policy the broker price.",
     "profits.scopeHint":
-      "Only border-tariff policies are counted. A policy paid in lira is counted in euros at its branch tariff, next to the euro ones. An annulled policy counts only when the broker pays for it (broker fault): the fee that was kept is income and nothing is paid to Bulins for it. A refunded annulment, a deleted policy, a medical or civil liability policy and cash expenses are never part of the figures.",
+      "Only border-tariff policies are counted. A policy paid in lira is counted in euros at its branch tariff, next to the euro ones. An annulled policy counts only when the broker pays for it (broker fault): the fee that was kept is income and nothing is paid to Bulins for it. A refunded annulment, a deleted policy and a medical or civil liability policy are never part of the figures. The period's cash expenses and hand-overs are reported in their own section below and never change the profit.",
     "profits.walkIn": "Walk-in",
     "profits.broker": "Broker",
     "profits.walkInProfit": "Walk-in clean profit",
@@ -201,6 +201,35 @@ const I18N = {
     "profits.avgIncomePerPolicy": "Average income per policy",
     "profits.avgProfitPerDay": "Average clean profit per selling day",
     "profits.refresh": "Refresh",
+    // The expenses and the money handed over in the period. They are read from
+    // GET /reports/cash-outflow and shown next to the profit figures - never
+    // netted into them: an expense is money the branch spent, a hand-over is
+    // money resting with a person.
+    "profits.cashSection": "Expenses and hand-overs",
+    "profits.cashHint":
+      "What left the branches in this period, next to the profit they made. An expense is money spent by hand from a branch's drawer; a refund of an annulled or deleted policy lowers the drawer too, but it is a policy movement, not a spend, so it is not counted here. A hand-over is cash resting with a person - it leaves the drawer without being spent - and the figures show how much of it is still out.",
+    "profits.expenses": "Expenses",
+    "profits.expensesHint":
+      "{n} expenses in the period. Money spent by hand from a branch's drawer; refunds of annulled or deleted policies are not counted.",
+    "profits.handedOverCash": "Cash handed over",
+    "profits.handedOverCashHint":
+      "{n} hand-overs in the period. Money handed to a person from a branch's drawer or from its cash from brokers, whether it has come back or not.",
+    "profits.cashReturned": "Returned",
+    "profits.cashReturnedHint":
+      "{n} returns in the period. Money that came back from a hand-over, into a drawer or straight to the company bank.",
+    "profits.stillHandedOver": "Still handed over",
+    "profits.stillHandedOverHint":
+      "The part of this period's hand-overs that has not come back yet, whatever period the money returns in.",
+    "profits.cashUndone":
+      "{n} hand-overs of the period were deleted instead of returned: {amount} went back and is not counted.",
+    "profits.brokerHandovers": "Broker hand-overs",
+    "profits.brokerHandoversHint":
+      "{n} broker hand-overs in the period. Money a broker paid to the owner from its balance - it never left a branch drawer, so it is kept apart.",
+    "profits.cashByBranch": "Expenses and hand-overs by branch",
+    "profits.cashEmpty": "No expenses and no hand-overs in this period.",
+    "profits.cashNoBranch": "No branch",
+    "profits.cashOtherCurrency":
+      "{n} expenses and hand-overs of the period are in another currency and are not included.",
 
     // Admin > Employee statistics: how many insurances each employee wrote per
     // shift (day vs night) and the averages for each. The figures come from
@@ -1484,7 +1513,7 @@ const I18N = {
     "profits.calcHint":
       "Чиста печалба = базова цена на застраховката - цена на Булинс + малката печалба, а плащането към Булинс = цена на Булинс - малката печалба, тоест базовата цена = плащане към Булинс + чиста печалба. За полиците на място се използва цената на място, а за брокерските - брокерската цена.",
     "profits.scopeHint":
-      "Броят се само полиците по граничната тарифа. Полица, платена в лири, се отчита в евро по тарифата на своя клон, заедно с евровите. Анулирана полица се брои само когато брокерът я плаща (по вина на брокера): останалата такса е приход и към Булинс не се плаща нищо за нея. Върнатите анулирания, изтритите полици, медицинските и гражданските застраховки и касовите разходи не участват в цифрите.",
+      "Броят се само полиците по граничната тарифа. Полица, платена в лири, се отчита в евро по тарифата на своя клон, заедно с евровите. Анулирана полица се брои само когато брокерът я плаща (по вина на брокера): останалата такса е приход и към Булинс не се плаща нищо за нея. Върнатите анулирания, изтритите полици и медицинските и гражданските застраховки не участват в цифрите. Касовите разходи и предадените пари за периода са в отделна секция по-долу и не променят печалбата.",
     "profits.walkIn": "На място",
     "profits.broker": "Брокер",
     "profits.walkInProfit": "Чиста печалба на място",
@@ -1519,6 +1548,34 @@ const I18N = {
     "profits.avgIncomePerPolicy": "Среден приход на полица",
     "profits.avgProfitPerDay": "Средна чиста печалба на ден с продажби",
     "profits.refresh": "Опресни",
+    // Разходите и предадените пари в периода. Идват от GET /reports/cash-outflow
+    // и се показват до цифрите за печалбата - никога не се приспадат от тях:
+    // разходът е похарчени пари, а предаването е пари, които са у човек.
+    "profits.cashSection": "Разходи и предадени пари",
+    "profits.cashHint":
+      "Какво е излязло от клоновете в този период, до печалбата, която са направили. Разход са парите, изразходвани на ръка от касата на клона; върнатата сума за анулирана или изтрита полица също намалява касата, но е движение по полица, а не разход, и не се брои тук. Предаването е кеш, който е у човек - излиза от касата, без да е изразходван - и цифрите показват колко от него още не е върнато.",
+    "profits.expenses": "Разходи",
+    "profits.expensesHint":
+      "{n} разхода в периода. Пари, изразходвани на ръка от касата на клона; върнатите суми за анулирани или изтрити полици не се броят.",
+    "profits.handedOverCash": "Предадени пари",
+    "profits.handedOverCashHint":
+      "{n} предавания в периода. Пари, предадени на човек от касата на клона или от кеша от брокери, независимо дали са върнати.",
+    "profits.cashReturned": "Върнати",
+    "profits.cashReturnedHint":
+      "{n} връщания в периода. Пари, дошли обратно от предаване - в касата или направо във фирмената банкова сметка.",
+    "profits.stillHandedOver": "Още предадени",
+    "profits.stillHandedOverHint":
+      "Частта от предаванията на този период, която още не е върната, без значение в кой период се връщат парите.",
+    "profits.cashUndone":
+      "{n} предавания в периода са изтрити, вместо върнати: {amount} са се върнали и не се броят.",
+    "profits.brokerHandovers": "Предадени от брокери",
+    "profits.brokerHandoversHint":
+      "{n} предавания от брокери в периода. Пари, платени от брокер на собственика от баланса му - те не са излизали от касата на клон, затова са отделно.",
+    "profits.cashByBranch": "Разходи и предадени пари по клонове",
+    "profits.cashEmpty": "В този период няма разходи и предадени пари.",
+    "profits.cashNoBranch": "Без клон",
+    "profits.cashOtherCurrency":
+      "{n} разхода и предавания в периода са в друга валута и не са включени.",
 
     // Админ > Статистика на служителите: колко застраховки е създал всеки
     // служител на смяна (дневна/нощна) и средните стойности за всяка.

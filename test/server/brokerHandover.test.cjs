@@ -340,6 +340,30 @@ const cashFake = {
 // ---------------------------------------------------------------------------
 // 3) Reports.js: the hand-over is a payment (cash inflow)
 // ---------------------------------------------------------------------------
+// Reports.js reads the drawer's ledger through the CurrentCash helpers (the
+// expenses of GET /reports/cash-outflow are the same manual reductions the
+// Current cash screen shows), so the real module is loaded for it. This check
+// only exercises /reports/cash-inflow, which never reaches those helpers.
+const currentCashForReports = loadModule(
+  serverFile("Requests", "CurrentCash.js"),
+  {
+    express: {
+      Router: () => ({
+        get: () => {},
+        post: () => {},
+        put: () => {},
+        patch: () => {},
+        delete: () => {},
+        use: () => {},
+      }),
+    },
+    "./Auth.js": {
+      requireAuth: () => (req, res, next) => next(),
+      requireRole: () => (req, res, next) => next(),
+    },
+  }
+);
+
 const reportStubs = {
   express: {
     Router: () => ({
@@ -356,6 +380,7 @@ const reportStubs = {
     requireRole: () => (req, res, next) => next(),
   },
   "./TierEndpoints.js": { brokerNameMatches: () => false },
+  "./CurrentCash.js": currentCashForReports,
 };
 const reportRoutes = [];
 const Reports = loadModule(serverFile("Requests", "Reports.js"), reportStubs);

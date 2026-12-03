@@ -11623,10 +11623,93 @@ function profitMargin(profit, income) {
   return Number.isFinite(value) ? `${value}%` : "";
 }
 
+// The expenses and the hand-overs of the period, in the report's own currency.
+// The report sums one currency (see the settings card) while the drawer's
+// ledger holds EUR and TRY; an expense has no branch tariff to price it in the
+// other currency the way a lira policy does, so the other currency is counted
+// and mentioned - never converted and never guessed.
+// `cashFlow` is the server's payload, `{ error }` when the read failed, or null
+// before anything was read (then the section is left out entirely).
+function profitCashStats(cashFlow, currency) {
+  if (cashFlow === null || cashFlow === undefined) return null;
+  if (cashFlow.error) return { error: String(cashFlow.error) };
+
+  const other = currency === "TRY" ? "EUR" : "TRY";
+  const amountOf = (bucket) => {
+    const value = Number(bucket && bucket[currency]);
+    return Number.isFinite(value) ? value : 0;
+  };
+  // Rows of the report's own currency, and rows of the other one (which the
+  // figures leave out).
+  const countOf = (bucket) => {
+    const value = Number(bucket && bucket[currency]);
+    return Number.isFinite(value) ? value : 0;
+  };
+  const otherCountOf = (bucket) => {
+    const value = Number(bucket && bucket[other]);
+    return Number.isFinite(value) ? value : 0;
+  };
+
+  const expenses = cashFlow.expenses || {};
+  const handovers = cashFlow.handovers || {};
+  const broker = cashFlow.brokerHandovers || {};
+  const branches = (Array.isArray(cashFlow.byBranch) ? cashFlow.byBranch : [])
+    .map((row) => ({
+      branch: String((row && row.branch) || ""),
+      expenses: amountOf(row && row.expenses),
+      handedOver: amountOf(row && row.handedOver),
+      returned: amountOf(row && row.returned),
+      outstanding: amountOf(row && row.outstanding),
+    }))
+    .filter(
+      (row) => row.expenses || row.handedOver || row.returned || row.outstanding
+    )
+    .sort((a, b) => String(a.branch).localeCompare(String(b.branch)));
+
+  return {
+    error: "",
+    currency,
+    // Every row of the section that is in the other currency. They are left out
+    // of the figures, so the view can say how many there were.
+    otherCurrencyRows:
+      otherCountOf(expenses.counts) +
+      otherCountOf(handovers.counts) +
+      otherCountOf(handovers.returnedCounts) +
+      otherCountOf(broker.counts),
+    expenses: {
+      amount: amountOf(expenses.total),
+      count: countOf(expenses.counts),
+    },
+    handedOver: {
+      amount: amountOf(handovers.handedOver),
+      count: countOf(handovers.counts),
+      fromDrawer: amountOf(handovers.handedOverDrawer),
+      fromBrokerCash: amountOf(handovers.handedOverBrokerCash),
+    },
+    returned: {
+      amount: amountOf(handovers.returned),
+      count: countOf(handovers.returnedCounts),
+      toBank: amountOf(handovers.returnedToBank),
+    },
+    outstanding: { amount: amountOf(handovers.outstanding) },
+    undone: {
+      amount: amountOf(handovers.undone),
+      count: countOf(handovers.undoneCounts),
+    },
+    broker: {
+      amount: amountOf(broker.handedOver),
+      count: countOf(broker.counts),
+    },
+    branches,
+  };
+}
+
 // The whole report for one period, computed in the browser from the insurance
 // rows, the local inputs and the branch tariffs (used to price a lira policy in
-// euros). Nothing is written back to the server.
-function profitReport(insurances, settings, from, to, tariffs) {
+// euros). Nothing is written back to the server. `cashFlow` is the period's cash
+// outflow payload (expenses and hand-overs); it is reported beside the profit
+// figures, never netted into them, and a failed read only costs its own section.
+function profitReport(insurances, settings, from, to, tariffs, cashFlow) {
   const currency = String(
     settings && settings.currency ? settings.currency : "EUR"
   ).toUpperCase();
@@ -11754,6 +11837,10 @@ function profitReport(insurances, settings, from, to, tariffs) {
   }));
   report.bestDay = profitBest(report.days, "profit");
   report.bestMonth = profitBest(report.months, "profit");
+  // The money that left the branches in the same period, in the report's own
+  // currency. It stays out of every figure above: an expense is money spent, a
+  // hand-over is money resting with a person, and neither is a policy's margin.
+  report.cash = profitCashStats(cashFlow, currency);
   return report;
 }
 
@@ -11903,6 +11990,40 @@ async function profitBranchTariffs(insurances, force) {
     }
   }
   return tariffs;
+}
+
+// The expenses and the hand-overs of a period come from GET
+// /reports/cash-outflow (Requests/Reports.js in the server), which works them
+// out from the drawer's ledger. The payload is kept per period while the tab is
+// open, so walking back and forth between two periods does not ask again;
+// Refresh drops the cache. Only the last few periods are kept: a window that is
+// left open for days must not grow forever.
+const PROFIT_CASH_FLOW_CACHE_MAX = 12;
+let profitCashFlowCache = new Map();
+
+async function profitCashFlow(from, to) {
+  const start = profitDayOf(from);
+  if (!start) return null;
+  const end = profitDayOf(to) || start;
+  // The pickers always send From <= To, but a reversed pair still describes a
+  // real period - the same way profitReport reads it.
+  const range =
+    start > end
+      ? { from: end, to: start }
+      : { from: start, to: end };
+  const key = `${range.from}|${range.to}`;
+  if (profitCashFlowCache.has(key)) return profitCashFlowCache.get(key);
+  const payload = await api(
+    `/reports/cash-outflow?from=${encodeURIComponent(
+      range.from
+    )}&to=${encodeURIComponent(range.to)}`
+  );
+  profitCashFlowCache.set(key, payload);
+  // A Map keeps insertion order, so the oldest period is the first key.
+  while (profitCashFlowCache.size > PROFIT_CASH_FLOW_CACHE_MAX) {
+    profitCashFlowCache.delete(profitCashFlowCache.keys().next().value);
+  }
+  return payload;
 }
 
 // One editable grid (the Bulins prices or the small profits). `onValue(type,
@@ -12121,6 +12242,124 @@ function profitStatisticsNodes(report) {
   return nodes;
 }
 
+// The expenses and the hand-overs of the period, in their own section: they are
+// what left the branches next to the profit the policies made, so they are read
+// side by side with it - never added to or subtracted from it. Every figure is
+// in the report's currency; the rows of the other currency are counted in a note
+// instead of being converted at a rate nobody typed in.
+function profitCashNodes(report) {
+  const cash = report.cash;
+  if (!cash) return [];
+  const currency = report.currency;
+  const nodes = [];
+  nodes.push(el("h3", t("profits.cashSection")));
+  nodes.push(el("p", t("profits.cashHint"), { class: "muted profit-period-line" }));
+
+  if (cash.error) {
+    nodes.push(
+      el(
+        "p",
+        `${t("errorPrefix")}: ${translateError(cash.error)}`,
+        { class: "profit-warning" }
+      )
+    );
+    return nodes;
+  }
+
+  const amount = (value) => `${profitMoney(value)} ${currency}`;
+  const grid = el("div", null, { class: "stat-grid" });
+  const card = (label, value, hint) => {
+    const attrs = { class: "stat-card" };
+    if (hint) attrs.title = hint;
+    const box = el("div", null, attrs);
+    box.appendChild(el("h3", label));
+    box.appendChild(el("p", value, { class: "big" }));
+    grid.appendChild(box);
+  };
+  card(
+    t("profits.expenses"),
+    amount(cash.expenses.amount),
+    fmt(t("profits.expensesHint"), { n: profitCount(cash.expenses.count) })
+  );
+  card(
+    t("profits.handedOverCash"),
+    amount(cash.handedOver.amount),
+    fmt(t("profits.handedOverCashHint"), {
+      n: profitCount(cash.handedOver.count),
+    })
+  );
+  card(
+    t("profits.cashReturned"),
+    amount(cash.returned.amount),
+    fmt(t("profits.cashReturnedHint"), { n: profitCount(cash.returned.count) })
+  );
+  card(
+    t("profits.stillHandedOver"),
+    amount(cash.outstanding.amount),
+    t("profits.stillHandedOverHint")
+  );
+  // A broker hand-over is money a broker paid the owner: it never left a branch
+  // drawer, so it gets a card of its own instead of being mixed into the above.
+  card(
+    t("profits.brokerHandovers"),
+    amount(cash.broker.amount),
+    fmt(t("profits.brokerHandoversHint"), { n: profitCount(cash.broker.count) })
+  );
+  nodes.push(grid);
+
+  const moneyColumn = (key, label) => ({
+    key,
+    label: `${label} (${currency})`,
+    format: (value) => profitMoney(value),
+  });
+  nodes.push(el("h3", t("profits.cashByBranch")));
+  if (!cash.branches.length) {
+    nodes.push(el("p", t("profits.cashEmpty"), { class: "muted profit-period-line" }));
+  } else {
+    nodes.push(
+      renderTable(
+        cash.branches.map((row) => ({
+          ...row,
+          label: row.branch || t("profits.cashNoBranch"),
+        })),
+        [
+          { key: "label", label: t("branch") },
+          moneyColumn("expenses", t("profits.expenses")),
+          moneyColumn("handedOver", t("profits.handedOverCash")),
+          moneyColumn("returned", t("profits.cashReturned")),
+          moneyColumn("outstanding", t("profits.stillHandedOver")),
+        ]
+      )
+    );
+  }
+  // A hand-over deleted instead of returned brought its money back in full, so
+  // it is explained rather than left as a mystery in the difference.
+  if (cash.undone.count > 0) {
+    nodes.push(
+      el(
+        "p",
+        fmt(t("profits.cashUndone"), {
+          n: profitCount(cash.undone.count),
+          amount: amount(cash.undone.amount),
+        }),
+        { class: "muted profit-period-line" }
+      )
+    );
+  }
+  if (cash.otherCurrencyRows > 0) {
+    nodes.push(
+      el(
+        "p",
+        fmt(t("profits.cashOtherCurrency"), {
+          n: profitCount(cash.otherCurrencyRows),
+        }),
+        { class: "muted profit-period-line" }
+      )
+    );
+  }
+  return nodes;
+}
+
 // The report itself: summary cards, the daily and monthly tables and the
 // statistics. Every figure comes from the local inputs + the fetched policies.
 function profitReportNodes(report) {
@@ -12261,6 +12500,9 @@ function profitReportNodes(report) {
   );
 
   nodes.push(...profitStatisticsNodes(report));
+  // The period's expenses and hand-overs close the report: they are the money
+  // that left the branches, read next to - never inside - the profit above.
+  nodes.push(...profitCashNodes(report));
   return nodes;
 }
 
@@ -12311,7 +12553,7 @@ async function profitsView() {
     fromInput.value = from;
     toInput.value = to;
     setActiveMode();
-    renderReport();
+    renderReport().catch(showReportError);
   }
 
   // "input" fires on every completed pick (the calendar, the spin buttons, a
@@ -12418,6 +12660,9 @@ async function profitsView() {
     profitInsurancesCache = null;
     profitInsurancesCacheAt = 0;
     profitTariffsCache = null;
+    // The period's expenses and hand-overs are read again too: the ledger may
+    // have moved since the tab was opened.
+    profitCashFlowCache.clear();
     try {
       insurances = await profitInsuranceRows(true);
       loadError = null;
@@ -12425,7 +12670,7 @@ async function profitsView() {
     } catch (err) {
       loadError = err;
     }
-    renderReport();
+    renderReport().catch(showReportError);
   }
 
   const presets = el("div", null, { class: "profit-period-presets" });
@@ -12464,9 +12709,25 @@ async function profitsView() {
 
   // ---- the report. Redrawn on every period change, on Calculate and after
   // Refresh; it always reads the period on screen and the working copy of the
-  // prices, so what is shown is never a leftover of another period.
+  // prices, so what is shown is never a leftover of another period. The expenses
+  // and hand-overs of the period are a second read: the report is drawn at once
+  // from the policies already in hand, then their section fills in when the
+  // server answers. A failed read costs only that section.
   const reportHost = el("div", null, { class: "profit-report" });
-  function renderReport() {
+  // Which render is the current one: a period picked while the cash flow of the
+  // previous one is still loading must not be overwritten by that late answer.
+  let renderSeq = 0;
+  const showReportError = (err) =>
+    toast(err && err.message ? err.message : String(err), "error");
+  function drawReport(from, to, cashFlow) {
+    reportHost.replaceChildren(
+      ...profitReportNodes(
+        profitReport(insurances, settings, from, to, tariffs, cashFlow)
+      )
+    );
+  }
+  async function renderReport() {
+    const seq = ++renderSeq;
     if (!insurances) {
       reportHost.replaceChildren(
         el(
@@ -12481,9 +12742,15 @@ async function profitsView() {
     }
     const from = fromInput.value || period.from;
     const to = toInput.value || from;
-    reportHost.replaceChildren(
-      ...profitReportNodes(profitReport(insurances, settings, from, to, tariffs))
-    );
+    drawReport(from, to, null);
+    let cashFlow = null;
+    try {
+      cashFlow = await profitCashFlow(from, to);
+    } catch (err) {
+      cashFlow = { error: err && err.message ? err.message : "" };
+    }
+    if (seq !== renderSeq) return;
+    drawReport(from, to, cashFlow);
   }
 
   // ---- the local inputs (never uploaded)
@@ -12540,7 +12807,7 @@ async function profitsView() {
     const saved = profitSaveSettings(settings);
     profitSettingsDirty = !saved;
     saveStatus.textContent = t(saved ? "profits.saved" : "profits.unsaved");
-    renderReport();
+    renderReport().catch(showReportError);
   }
   function storeValue(table, type, key, value) {
     settings[table][type][key] = value;
@@ -12569,7 +12836,7 @@ async function profitsView() {
   settingsCard.appendChild(settingsBody);
 
   Content.replaceChildren(headingRow, settingsCard, reportHost);
-  renderReport();
+  renderReport().catch(showReportError);
 }
 
 // ---------------------------------------------------------------------------
