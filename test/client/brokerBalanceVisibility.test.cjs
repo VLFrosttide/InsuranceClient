@@ -157,9 +157,11 @@ check("the workers view asks for the strip without the money", () => {
     "the view works out the permission once"
   );
   ok(
-    source.includes("brokerStatsStrip(brokerRows, showBalance)"),
-    "the strip is told what to show"
+    source.includes("brokerStatsStrip(") &&
+      source.includes("CashBalance: brokerBalanceShown(b, asOf)"),
+    "the strip is summed from the figures the table shows"
   );
+  ok(/\r?\n\s+showBalance\r?\n\s+\);/.test(source), "and it is told what to show");
   ok(
     source.includes("brokerNameCell(b, isAdmin, showBalance)"),
     "the name cell is told what to show"
@@ -169,8 +171,11 @@ check("the workers view asks for the strip without the money", () => {
 check("the balance column exists only for the users allowed to see it", () => {
   const start = source.indexOf("...(showBalance");
   ok(start >= 0, "the column is built conditionally");
-  const block = source.slice(start, start + 1200);
-  ok(block.includes('key: "CashBalance"'), "the balance column sits inside it");
+  const block = source.slice(start, start + 1600);
+  ok(
+    block.includes('key: asOf ? "CashBalanceAt" : "CashBalance"'),
+    "the balance column sits inside it"
+  );
   ok(block.includes(": []),"), "and it is omitted otherwise");
 });
 
@@ -187,7 +192,8 @@ check("an employee's name and row do not open the balance history", () => {
     "the link (and the history) stays for everyone else"
   );
   ok(
-    source.includes("showBalance ? (b) => brokerHistoryView(b) : null"),
+    source.includes("(b) => brokerHistoryView(b, 1, brokerAsOfDate)") &&
+      /showBalance\r?\n\s+\? \(b\) => brokerHistoryView\(/.test(source),
     "the row click is handed over only when the balance is visible"
   );
 });

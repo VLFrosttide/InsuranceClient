@@ -565,6 +565,13 @@ const I18N = {
     brokerNameFilterPlaceholder: "Filter by name…",
     brokerNameFilterClear: "Clear the name filter",
     brokerNameNoMatches: "No brokers match “{q}”.",
+    balanceAsOfDate: "Balance at the end of",
+    balanceAsOfHint:
+      "Pick a day to see every balance on this tab as it stood when that day ended. Leave the field empty for today's figures.",
+    balanceAsOfShowing: "Balances as at the end of {date}.",
+    balanceAtDate: "Balance · {date}",
+    brokerBalanceAsOfUnsupported:
+      "This server cannot show balances for a past day yet — showing today's figures.",
     brokersSubtitle:
       "Balances, blanc batches and payment history. Click a row to open its ledger.",
     brokersSubtitleNoBalance:
@@ -1874,6 +1881,13 @@ const I18N = {
     brokerNameFilterPlaceholder: "Филтър по име…",
     brokerNameFilterClear: "Изчисти филтъра по име",
     brokerNameNoMatches: "Няма брокери, отговарящи на „{q}“.",
+    balanceAsOfDate: "Баланс към края на",
+    balanceAsOfHint:
+      "Изберете ден, за да видите всеки баланс в този раздел към края на този ден. Оставете полето празно, за да видите днешните стойности.",
+    balanceAsOfShowing: "Баланси към края на {date}.",
+    balanceAtDate: "Баланс · {date}",
+    brokerBalanceAsOfUnsupported:
+      "Сървърът още не може да показва баланси за минал ден — показани са днешните стойности.",
     brokersSubtitle:
       "Баланси, партиди бланки и история на плащанията. Кликнете ред, за да отворите регистъра му.",
     brokersSubtitleNoBalance:

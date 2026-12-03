@@ -919,6 +919,19 @@ button.brokers-add:hover {
   margin-top: -1px;
 }
 
+/* The day picker above the figures. Picking a day turns every balance on the tab
+   into the balance at the end of that day, so the field and the sentence that
+   explains it share one quiet line under the header. */
+.brokers-asof-row {
+  margin: 0;
+  align-items: center;
+  gap: 12px;
+}
+.brokers-asof-hint {
+  margin: 0;
+  max-width: 640px;
+}
+
 /* At-a-glance figures: a compact grid, using the same card language as the
    stat cards elsewhere; a figure that needs attention turns red-tinted. */
 .brokers-kpis {

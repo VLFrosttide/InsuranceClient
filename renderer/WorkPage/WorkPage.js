@@ -6849,15 +6849,96 @@ function brokerNameFilterHeader(onChange) {
   return holder;
 }
 
+// The day the brokers tab reads the balances OF (see brokersView): "" is today's
+// stored figure, a day means "the balance at the END of that day", which the
+// server walks out of the broker's ledger (?asOf=). Kept outside the DOM, so
+// sorting the table, a live push from another client or an edited broker keeps
+// the picked day.
+let brokerAsOfDate = "";
+
+// The figure a row shows in the Balance column: today's stored balance, or - while
+// a day is picked - the balance at the end of that day (CashBalanceAt, worked out
+// by the server). A row the server could not answer for (a sub-broker read by its
+// own account, whose balance is a display price) stays a dash: falling back to
+// today's number would show the wrong day without saying so.
+function brokerBalanceShown(b, asOf) {
+  const row = b || {};
+  return asOf ? row.CashBalanceAt : row.CashBalance;
+}
+
+// The request behind the list: an admin also asks for the soft-deleted brokers
+// (the Restore panel), and a picked day travels as ?asOf= so the same read
+// answers that day's balances instead of today's.
+function brokerListUrl(isAdmin, asOf) {
+  const params = new URLSearchParams();
+  if (isAdmin) params.set("includeDeleted", "1");
+  if (asOf) params.set("asOf", asOf);
+  const query = params.toString();
+  return query ? `/brokers?${query}` : "/brokers";
+}
+
+// The day picker above the brokers list. Picking a day turns every balance on
+// the tab (the column and the figures above it) into the balance at the END of
+// that day; the field's own ✕ - or emptying it - goes back to today's stored
+// figures. The same day is re-read from the server on every change, so the
+// numbers on screen always belong to the day the field shows.
+function brokerAsOfRow(asOf) {
+  const row = el("div", null, { class: "row filter-row brokers-asof-row" });
+  const dateInput = input("date", asOf);
+  // There is no balance at the end of a day that has not happened yet.
+  dateInput.max = localDateString();
+  dateInput.title = t("balanceAsOfHint");
+  dateInput.addEventListener("change", () => {
+    // A half-typed or impossible day (31/02) was refused by the field: the last
+    // good value is still in it, so acting on it would re-read the wrong day.
+    if (dateInput.rejected) return;
+    const picked = dateInput.value || "";
+    if (picked === brokerAsOfDate) return;
+    brokerAsOfDate = picked;
+    // The balance sort follows the column: it must not keep pointing at the
+    // figure that just left the table.
+    if (brokerSort.key === "CashBalance" || brokerSort.key === "CashBalanceAt") {
+      brokerSort = {
+        key: picked ? "CashBalanceAt" : "CashBalance",
+        dir: brokerSort.dir,
+      };
+    }
+    brokersView().catch((err) => toast(err.message, "error"));
+  });
+  row.appendChild(field(t("balanceAsOfDate"), dateInput));
+  row.appendChild(
+    el(
+      "p",
+      asOf
+        ? fmt(t("balanceAsOfShowing"), { date: formatDateOnly(asOf) })
+        : t("balanceAsOfHint"),
+      { class: "muted small brokers-asof-hint" }
+    )
+  );
+  return row;
+}
+
 async function brokersView() {
   const isAdmin = userRole === "1";
   // Employees never see a broker's balance (see canSeeBrokerBalance): the
   // column, the money totals, the balance history and the clickable rows are
   // all left out for them.
   const showBalance = canSeeBrokerBalance();
-  // Admins also ask for the soft-deleted brokers (data.deleted) so the panel can
-  // offer Restore; the live list itself never contains them.
-  const data = await api(isAdmin ? "/brokers?includeDeleted=1" : "/brokers");
+  // The day the balances are read for ("" = today). Admins also ask for the
+  // soft-deleted brokers (data.deleted) so the panel can offer Restore; the live
+  // list itself never contains them.
+  const requestedAsOf = brokerAsOfDate;
+  const data = await api(brokerListUrl(isAdmin, requestedAsOf));
+  // The server echoes the day it applied. A server without the parameter ignores
+  // it and answers today's figures with no echo - the tab then goes back to
+  // today instead of labelling today's money with a past date.
+  const appliedAsOf = data && data.asOf ? String(data.asOf) : "";
+  const asOf =
+    requestedAsOf && appliedAsOf === requestedAsOf ? requestedAsOf : "";
+  if (requestedAsOf && !asOf) {
+    brokerAsOfDate = "";
+    toast(t("brokerBalanceAsOfUnsupported"), "error");
+  }
   const deletedBrokers = (data && data.deleted) || [];
   const brokerRows = (data && data.brokers) || [];
 
@@ -6922,8 +7003,15 @@ async function brokersView() {
   }
 
   // At-a-glance figures: how many brokers, what they hold together and how many
-  // need a look (a negative balance or no email address).
-  const stats = brokerStatsStrip(brokerRows, showBalance);
+  // need a look (a negative balance or no email address). They are summed from
+  // the same rows the table shows, so with a day picked they are that day's
+  // balances too (a row without one is a dash, exactly like its cell).
+  const stats = brokerStatsStrip(
+    asOf
+      ? brokerRows.map((b) => ({ ...b, CashBalance: brokerBalanceShown(b, asOf) }))
+      : brokerRows,
+    showBalance
+  );
 
   const tableHolder = el("div");
   // Marks this view for the live-refresh handler (broker balance push).
@@ -7006,8 +7094,13 @@ async function brokersView() {
         ...(showBalance
           ? [
               {
-                key: "CashBalance",
-                label: t("balance"),
+                // With a day picked the column carries the balance at the END of
+                // that day (CashBalanceAt: the server walks the ledger), not
+                // today's stored figure; the header says which day it is.
+                key: asOf ? "CashBalanceAt" : "CashBalance",
+                label: asOf
+                  ? fmt(t("balanceAtDate"), { date: formatDateOnly(asOf) })
+                  : t("balance"),
                 // A hidden balance (broker pricing not visible to this user) is
                 // a dash, not a misleading 0.00.
                 format: (v) => (v === null || v === undefined ? "—" : money(v)),
@@ -7016,12 +7109,12 @@ async function brokersView() {
                 // figures keep the column aligned.
                 cellClass: (b) => {
                   const classes = ["broker-balance"];
-                  if (Number(b.CashBalance) < 0) {
+                  if (Number(brokerBalanceShown(b, asOf)) < 0) {
                     classes.push("cell-broker-negative");
                   }
                   return classes.join(" ");
                 },
-                ...sortHeader("CashBalance"),
+                ...sortHeader(asOf ? "CashBalanceAt" : "CashBalance"),
               },
             ]
           : []),
@@ -7096,8 +7189,12 @@ async function brokersView() {
         return classes.join(" ");
       },
       // The row opens the balance history for the users allowed to see it; for
-      // an employee the rows stay inert (the name is plain text as well).
-      showBalance ? (b) => brokerHistoryView(b) : null,
+      // an employee the rows stay inert (the name is plain text as well). A
+      // picked day travels along, so the history opens on the day the figure in
+      // the row belongs to - and its day pager walks on from there.
+      showBalance
+        ? (b) => brokerHistoryView(b, 1, brokerAsOfDate)
+        : null,
       { revealActions: true }
     );
 
@@ -7121,8 +7218,14 @@ async function brokersView() {
 
   renderTableArea();
 
+  // The day picker sits between the header and the figures: it applies to the
+  // whole tab (the column below and the totals above), and only a user who may
+  // see the balances gets it.
+  const asOfRow = showBalance ? brokerAsOfRow(asOf) : null;
+
   const view = el("section", null, { class: "brokers-view" });
   view.appendChild(hero);
+  if (asOfRow) view.appendChild(asOfRow);
   view.appendChild(stats);
   view.appendChild(tableCard);
 
