@@ -7,14 +7,19 @@
 // is summed in the browser from the policies /admin/insurances already returns.
 // These checks pin:
 //   - the settings round-trip (localStorage, defaults, a broken entry),
-//   - Bulins payment = Bulins price, profit = price - Bulins price + profit,
+//   - Income = price, Bulins payment = Bulins price - small profit,
+//     clean profit = price - Bulins price + small profit
+//     (so income = Bulins payment + clean profit),
 //   - walk-in and broker policies reported apart, each from its own price,
-//   - annulled, deleted, unpriced, other-currency and hand-priced (medical /
-//     civil liability) policies are left out of every figure,
+//   - what counts: border policies; a lira one at its branch's euro tariff; an
+//     annulled one only when the broker pays for it (broker fault) and then with
+//     the fee that was kept and nothing to Bulins; deleted, refunded-annulled,
+//     unpriced and hand-priced (medical / civil liability) policies never,
 //   - the daily / monthly / per-type / per-duration / per-channel grouping,
-//   - the day/month/custom period stepping behind the arrow buttons,
-//   - the tab is in the ADMIN navigation only and the section never uploads the
-//     inputs (the single API call is the policy read).
+//   - the day/month/custom period stepping behind the arrow buttons, and that a
+//     picked date recalculates the report at once (no Calculate, no rebuild),
+//   - the tab is in the ADMIN navigation only and the section only reads (the
+//     policies and the branch tariffs), never uploads the inputs.
 //
 // Run with:  node test/client/profitsReport.test.cjs   (or: npm test)
 
@@ -100,6 +105,7 @@ const CTX = {
     // One template with a placeholder, so the warning's {n} substitution is
     // exercised as well.
     if (key === "profits.unpriced") return "{n} unpriced policies";
+    if (key === "profits.refunded") return "{n} refunded annulments";
     return fallback !== undefined ? fallback : key;
   },
   localStorage: null,
@@ -258,7 +264,7 @@ check("prices accept a comma and ignore a currency sign", () => {
   eq(Number.isNaN(CTX.profitNumber("  ")), true);
 });
 
-check("Bulins payment = Bulins price; profit = price - Bulins price + profit", () => {
+check("Bulins payment = Bulins price - profit; profit = price - Bulins price + profit", () => {
   const settings = CTX.profitDefaultSettings();
   settings.bulins.Auto["15"] = "40";
   settings.profit.Auto["15"] = "5";
@@ -268,8 +274,45 @@ check("Bulins payment = Bulins price; profit = price - Bulins price + profit", (
   eq(amounts.priced, true);
   eq(amounts.broker, false);
   eq(amounts.income, 40);
-  eq(amounts.bulins, 40);
-  eq(amounts.profit, 5, "40 - 40 + 5");
+  eq(amounts.bulins, 35, "40 - 5: the profit stays with us");
+  eq(amounts.profit, 5, "40 - 35, i.e. price - Bulins price + 5");
+  eq(
+    CTX.profitRound(amounts.bulins + amounts.profit),
+    CTX.profitRound(amounts.income),
+    "the two add up to the price"
+  );
+});
+
+check("the three lines hold for any price and any profit", () => {
+  // Income = price, Bulins payment = Bulins price - profit,
+  // Profit = price - Bulins price + profit, and the two add up to the price.
+  for (const [price, bulinsPrice, share] of [
+    ["25.00", "20.45", "3.63"],
+    ["40.00", "35.79", "8.29"],
+    ["19.00", "20.45", "3.63"],
+    ["100.00", "99", "27.64"],
+  ]) {
+    const settings = CTX.profitDefaultSettings();
+    settings.bulins.Auto["15"] = bulinsPrice;
+    settings.profit.Auto["15"] = share;
+    const a = CTX.profitPolicyAmounts(policy({ Price: price }), settings);
+    eq(CTX.profitRound(a.income), Number(price), `income for ${price}`);
+    eq(
+      CTX.profitRound(a.bulins),
+      CTX.profitRound(Number(bulinsPrice) - Number(share)),
+      `Bulins payment for ${price}`
+    );
+    eq(
+      CTX.profitRound(a.profit),
+      CTX.profitRound(Number(price) - Number(bulinsPrice) + Number(share)),
+      `Profit for ${price}`
+    );
+    eq(
+      CTX.profitRound(a.bulins + a.profit),
+      CTX.profitRound(a.income),
+      `income = Bulins payment + profit for ${price}`
+    );
+  }
 });
 
 check("a walk-in and a broker policy use their own price", () => {
@@ -280,15 +323,15 @@ check("a walk-in and a broker policy use their own price", () => {
   settings.profit.Auto["15"] = "3.63";
   const walkIn = CTX.profitPolicyAmounts(policy({ Price: "25.00" }), settings);
   eq(walkIn.broker, false);
-  eq(walkIn.bulins, 20.45);
-  eq(CTX.profitRound(walkIn.profit), 8.18, "25 - 20.45 + 3.63");
+  eq(walkIn.bulins, 16.82, "20.45 - 3.63");
+  eq(CTX.profitRound(walkIn.profit), 8.18, "25 - 16.82");
   const broker = CTX.profitPolicyAmounts(
     policy({ Price: "21.00", BrokerId: 7, PaymentType: "Broker" }),
     settings
   );
   eq(broker.broker, true);
-  eq(broker.bulins, 20.45);
-  eq(CTX.profitRound(broker.profit), 4.18, "21 - 20.45 + 3.63");
+  eq(broker.bulins, 16.82, "the same Bulins price, whatever the channel");
+  eq(CTX.profitRound(broker.profit), 4.18, "21 - 16.82");
 });
 
 check("a broker is recognised by its id or its payment type", () => {
@@ -317,8 +360,8 @@ check("legacy types and durations land in the Other cells", () => {
   );
   eq(amounts.type, "Other");
   eq(amounts.durationKey, "other");
-  eq(amounts.bulins, 20);
-  eq(amounts.profit, 2, "20 - 20 + 2");
+  eq(amounts.bulins, 18, "20 - 2");
+  eq(amounts.profit, 2, "20 - 18");
 
   // "Otomobil" is the legacy spelling of a car, so it uses the Auto cells.
   const legacy = CTX.profitPolicyAmounts(
@@ -389,8 +432,13 @@ check("income sums the prices, without annulled, deleted and other currencies", 
   eq(report.currency, "EUR");
   eq(report.totals.policies, 4);
   eq(report.totals.income, 120);
-  eq(report.totals.bulins, 119);
+  eq(report.totals.bulins, 108, "the Bulins prices minus the profit kept on them");
   eq(report.totals.profit, 12);
+  eq(
+    CTX.profitRound(report.totals.bulins + report.totals.profit),
+    report.totals.income,
+    "the payment and the clean profit add up to the total insurance price"
+  );
   eq(report.unpriced, 0);
   eq(report.otherCurrency, 1, "the TRY policy is counted separately");
   // Every fixture policy is a walk-in, so no broker figure is produced.
@@ -421,8 +469,8 @@ check("walk-in and broker profit are reported apart", () => {
   );
   eq(report.walkIn.profit, 8.18, "25 - 20.45 + 3.63");
   eq(report.broker.profit, 4.18, "21 - 20.45 + 3.63");
-  eq(report.walkIn.bulins, 20.45);
-  eq(report.broker.bulins, 20.45);
+  eq(report.walkIn.bulins, 16.82, "20.45 - 3.63");
+  eq(report.broker.bulins, 16.82, "20.45 - 3.63");
   eq(report.totals.profit, 12.36, "the two channels add up");
 });
 
@@ -459,6 +507,78 @@ check("medical and civil liability policies are left out of the tariff report", 
   );
 });
 
+check("an annulled policy counts only when the broker pays for it", () => {
+  // Auto/15 in reportSettings(): Bulins 40, small profit 5.
+  const settings = reportSettings();
+  const brokerFault = policy({
+    Price: "1.00",
+    Annulled: 1,
+    AnnulReason: "broker",
+    AnnulFee: 1,
+  });
+  const workerFault = policy({ Price: "0", Annulled: 1, AnnulReason: "worker" });
+  const noFault = policy({ Price: "0", Annulled: 1, AnnulReason: "none" });
+  const report = CTX.profitReport(
+    [brokerFault, workerFault, noFault],
+    settings,
+    "2026-11-02",
+    "2026-11-02"
+  );
+  // Only the fee the broker paid is money the company kept: it is the income,
+  // and nothing is paid to Bulins for a policy that never flew.
+  eq(report.totals, { policies: 1, income: 1, bulins: 0, profit: 1 });
+  eq(report.refunded, 2, "the refunded annulments are left out");
+  const nodes = CTX.profitReportNodes(report);
+  ok(
+    nodes.some((node) => node.textContent === "2 refunded annulments"),
+    "the refunded annulments are mentioned under the cards"
+  );
+  eq(CTX.profitAnnulmentIsBrokerFault(brokerFault), true);
+  eq(CTX.profitAnnulmentIsBrokerFault(workerFault), false);
+  eq(CTX.profitAnnulmentIsBrokerFault(noFault), false);
+  eq(CTX.profitAnnulmentIsBrokerFault(policy({})), false, "a live policy is not an annulment");
+  // Its type and duration still put it in the breakdowns.
+  eq(report.types, [{ type: "Auto", policies: 1, income: 1, bulins: 0, profit: 1 }]);
+  const amounts = CTX.profitPolicyAmounts(brokerFault, settings);
+  eq(amounts.priced, true, "an annulled policy needs no Bulins price");
+  eq(amounts.bulins, 0);
+  eq(amounts.profit, 1);
+});
+
+check("a lira policy is counted in euros at its branch tariff", () => {
+  const settings = reportSettings();
+  const branch = "ГКПП Капитан Андреево";
+  const tariffs = { [branch]: { Auto: { 15: "25", 30: "35", 90: 40 } } };
+  const lira = policy({ Price: "1600.00", CurrencyType: "TRY", Branch: branch });
+
+  const report = CTX.profitReport(
+    [lira],
+    settings,
+    "2026-11-02",
+    "2026-11-02",
+    tariffs
+  );
+  eq(report.totals.policies, 1, "the lira sale is in the euro report");
+  eq(report.totals.income, 25, "the euro price of the same policy");
+  eq(report.totals.bulins, 35, "the same Bulins price as a euro policy");
+  eq(report.totals.profit, -10, "25 - 40 + 5");
+  eq(report.otherCurrency, 0);
+
+  // A duration with no tariff row, or a branch with no tariffs at all, has no
+  // euro price: the policy is counted in the note, never guessed.
+  const noRow = policy({ Price: "1600.00", CurrencyType: "TRY", Branch: branch, Duration: 15 });
+  noRow.Duration = 5;
+  eq(
+    CTX.profitReport([noRow], settings, "2026-11-02", "2026-11-02", tariffs).otherCurrency,
+    1
+  );
+  const bare = CTX.profitReport([lira], settings, "2026-11-02", "2026-11-02");
+  eq(bare.totals.policies, 0, "without a tariff there is no euro price");
+  eq(bare.otherCurrency, 1);
+  eq(CTX.profitEuroPrice(lira, tariffs), 25);
+  eq(Number.isNaN(CTX.profitEuroPrice(lira, {})), true);
+});
+
 check("the daily report groups by calendar day", () => {
   const report = CTX.profitReport(
     policies,
@@ -471,14 +591,14 @@ check("the daily report groups by calendar day", () => {
     date: "2026-11-02",
     policies: 2,
     income: 80,
-    bulins: 80,
+    bulins: 70,
     profit: 10,
   });
   eq(report.days[1], {
     date: "2026-11-05",
     policies: 2,
     income: 40,
-    bulins: 39,
+    bulins: 38,
     profit: 2,
   });
   eq(report.bestDay.date, "2026-11-02");
@@ -510,12 +630,12 @@ check("the statistics split the same totals by type and duration", () => {
     "2026-11-30"
   );
   eq(report.types, [
-    { type: "Auto", policies: 3, income: 89, bulins: 89, profit: 10 },
-    { type: "Motor", policies: 1, income: 31, bulins: 30, profit: 2 },
+    { type: "Auto", policies: 3, income: 89, bulins: 79, profit: 10 },
+    { type: "Motor", policies: 1, income: 31, bulins: 29, profit: 2 },
   ]);
   eq(report.durations, [
-    { duration: "15", policies: 2, income: 80, bulins: 80, profit: 10 },
-    { duration: "30", policies: 1, income: 31, bulins: 30, profit: 2 },
+    { duration: "15", policies: 2, income: 80, bulins: 70, profit: 10 },
+    { duration: "30", policies: 1, income: 31, bulins: 29, profit: 2 },
     { duration: "90", policies: 1, income: 9, bulins: 9, profit: 0 },
   ]);
   eq(CTX.profitMargin(10, 89), "11.2%");
@@ -647,6 +767,87 @@ check("the arrows step a day, a month or a whole custom range", () => {
   });
 });
 
+check("picking a date keeps the period whole and never reversed", () => {
+  // A single-day report moves both ends: the picked day is the period.
+  eq(
+    CTX.profitPickedPeriod("from", "2026-11-16", { from: "2026-11-10", to: "2026-11-10" }),
+    { from: "2026-11-16", to: "2026-11-16" }
+  );
+  eq(
+    CTX.profitPickedPeriod("to", "2026-11-16", { from: "2026-11-10", to: "2026-11-10" }),
+    { from: "2026-11-10", to: "2026-11-16" },
+    "picking the end of a day report widens it instead of moving it"
+  );
+  // A range keeps its other end, so 16.11 - 29.11 survives a change of one end.
+  eq(
+    CTX.profitPickedPeriod("from", "2026-11-16", { from: "2026-11-01", to: "2026-11-29" }),
+    { from: "2026-11-16", to: "2026-11-29" }
+  );
+  eq(
+    CTX.profitPickedPeriod("to", "2026-11-29", { from: "2026-11-16", to: "2026-11-30" }),
+    { from: "2026-11-16", to: "2026-11-29" }
+  );
+  // The wrong way round collapses onto the day that was picked.
+  eq(
+    CTX.profitPickedPeriod("from", "2026-12-02", { from: "2026-11-16", to: "2026-11-29" }),
+    { from: "2026-12-02", to: "2026-12-02" }
+  );
+  eq(
+    CTX.profitPickedPeriod("to", "2026-11-02", { from: "2026-11-16", to: "2026-11-29" }),
+    { from: "2026-11-02", to: "2026-11-02" }
+  );
+  // A field that is not a date yet (cleared, half typed) changes nothing.
+  eq(
+    CTX.profitPickedPeriod("from", "", { from: "2026-11-16", to: "2026-11-29" }),
+    { from: "2026-11-16", to: "2026-11-29" }
+  );
+  eq(
+    CTX.profitPickedPeriod("to", "", { from: "2026-11-16", to: "2026-11-29" }),
+    { from: "2026-11-16", to: "2026-11-29" }
+  );
+});
+
+check("a picked date recalculates the report at once, without a rebuild", () => {
+  const view = slice("async function profitsView(", "\n// Admin > Employee statistics");
+  // Both pickers listen to "input" (a pick in the calendar, a typed day) and to
+  // "change" (leaving the field): neither needs the Calculate button.
+  for (const which of ["from", "to"]) {
+    const name = which === "from" ? "fromInput" : "toInput";
+    const listens = (event) =>
+      view.split(`${name}.addEventListener("${event}"`).length - 1;
+    eq(listens("input"), 1, `${name} listens to every pick`);
+    eq(listens("change"), 1, `${name} listens to the committed value`);
+    ok(
+      view.includes(`applyPeriod(profitPickedPeriod("${which}", ${name}.value, period))`),
+      `${name} hands the pick to applyPeriod`
+    );
+  }
+  const applyAt = view.indexOf("function applyPeriod(next) {");
+  ok(applyAt >= 0, "applyPeriod exists");
+  const applyBody = view.slice(applyAt, view.indexOf("\n  }", applyAt));
+  ok(applyBody.includes("renderReport()"), "the report is recalculated in place");
+  ok(!applyBody.includes("profitsView("), "the tab is not rebuilt under the admin");
+  ok(applyBody.includes("setActiveMode()"), "the day/month/custom buttons follow");
+  ok(
+    view.includes("function reloadPolicies()") &&
+      view.includes("insurances = await profitInsuranceRows(true)"),
+    "Refresh re-reads the policies and redraws the same view"
+  );
+  // The arrows, the presets and the mode buttons go through the same path, so
+  // no control can leave a period on screen that the figures do not belong to.
+  for (const control of [
+    [/applyPeriod\(\s*profitShiftRange\(/, "the two arrows"],
+    [/applyPeriod\(\{ from: ref, to: ref \}\)/, "the Day button"],
+    [/applyPeriod\(\{\s*from: profitMonthStart\(ref\),/, "the Month button"],
+    [/applyPeriod\(\{\s*from: fromInput\.value \|\| ref,/, "the Custom button"],
+    [/applyPeriod\(\{ from: today, to: today \}\)/, "Today"],
+    [/applyPeriod\(\{ from: profitMonthStart\(today\), to: profitMonthEnd\(today\) \}\)/, "This month"],
+  ]) {
+    ok(control[0].test(view), `${control[1]} recalculates through applyPeriod`);
+  }
+  ok(!/\bgo\(\{/.test(view), "the old full-rebuild helper is gone");
+});
+
 // ---------------------------------------------------------------------------
 // Rendering (real builders + real renderTable, on the tiny DOM above)
 // ---------------------------------------------------------------------------
@@ -670,8 +871,8 @@ check("the totals, the channel card, the folded daily table and the statistics r
   eq(grids[0].children[1].children[0].textContent, "profits.bulinsPayment");
   eq(
     grids[0].children[1].children[1].textContent,
-    "119.00 EUR",
-    "the Bulins payment is the sum of the Bulins prices"
+    "108.00 EUR",
+    "the Bulins prices minus the profit kept on them"
   );
   eq(grids[0].children[2].children[0].textContent, "profits.profit");
   eq(grids[0].children[2].children[1].textContent, "12.00 EUR");
@@ -849,13 +1050,18 @@ check("the inputs are stored locally and never uploaded", () => {
   );
   eq(
     (profitsBlock.match(/api\(/g) || []).length,
-    1,
-    "the section makes exactly one API call"
+    2,
+    "the section makes two API calls, both of them reads"
   );
   ok(
     profitsBlock.includes('api("/admin/insurances")'),
-    "and that call only reads the policies"
+    "the policies are read"
   );
+  ok(
+    profitsBlock.includes("api(`/tariffs/branch/${encodeURIComponent(branch)}`)"),
+    "the branch tariff is read, to price a lira policy in euros"
+  );
+  ok(!profitsBlock.includes("method:"), "nothing is written back");
   ok(!profitsBlock.includes("fetch("), "nothing is posted anywhere");
   ok(
     !profitsBlock.includes("/cash") && !profitsBlock.includes("/expenses"),
@@ -928,8 +1134,52 @@ check("the view keeps both pickers and an arrow on each side", () => {
     "the period controls sit in the header row (top right)"
   );
   ok(
-    view.includes("profitsView().catch((err) => toast(err.message"),
-    "a period change rebuilds the view"
+    view.includes("applyPeriod(profitShiftRange(") ||
+      /applyPeriod\(\s*profitShiftRange\(/.test(view),
+    "a period change recalculates the report in place"
+  );
+});
+
+check("the two profits are called small and clean profit", () => {
+  for (const [label, value] of [
+    ["profits.settings", "Bulins price and small profit"],
+    ["profits.profitTable", "Small profit (per policy)"],
+    ["profits.profit", "Clean profit"],
+    ["profits.walkInProfit", "Walk-in clean profit"],
+    ["profits.brokerProfit", "Broker clean profit"],
+    ["profits.avgProfitPerPolicy", "Average clean profit per policy"],
+    ["profits.bulinsPayment", "Bulins payment"],
+  ]) {
+    ok(common.includes(`"${label}": "${value}"`), `${label} reads "${value}"`);
+  }
+  for (const [label, value] of [
+    ["profits.settings", "Цена на Булинс и малка печалба"],
+    ["profits.profitTable", "Малка печалба (за полица)"],
+    ["profits.profit", "Чиста печалба"],
+    ["profits.walkInProfit", "Чиста печалба на място"],
+    ["profits.brokerProfit", "Чиста печалба от брокери"],
+    ["profits.avgProfitPerPolicy", "Средна чиста печалба на полица"],
+  ]) {
+    ok(common.includes(`"${label}": "${value}"`), `${label} reads "${value}" (bg)`);
+  }
+  // The key inside profitSettings.v1 stays "profit", so a table saved before the
+  // rename is still read - and Calculate keeps writing the same key.
+  const section = slice("const PROFIT_SETTINGS_KEY", "\n// Admin > Employee statistics");
+  ok(
+    section.includes('storeValue("profit", type, key, value)'),
+    "the localStorage key of the per-policy value is unchanged"
+  );
+  ok(
+    section.includes('for (const table of ["bulins", "profit"])'),
+    "the stored settings keep their shape"
+  );
+  ok(
+    !common.includes('"profits.profit": "Profit"'),
+    'the report no longer shows a bare "Profit" column'
+  );
+  ok(
+    !common.includes('"profits.profitTable": "Profit (per policy)"'),
+    "the grid is labelled as the small profit"
   );
 });
 
@@ -947,6 +1197,7 @@ check("every label exists in both languages and the styles are shipped", () => {
     "profits.monthlyReport",
     "profits.statistics",
     "profits.unpriced",
+    "profits.refunded",
     "profits.otherCurrency",
     "profits.calculate",
     "profits.unsaved",

@@ -103,6 +103,16 @@ function dayOffset(days) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
+// The 10th of a salary month that is already behind us (the 11th starts a new
+// one), so a test about "which month does this day belong to" never depends on
+// the day the suite happens to run on.
+function dayInPreviousSalaryMonth() {
+  const d = new Date();
+  if (d.getDate() <= 10) d.setMonth(d.getMonth() - 1);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-10`;
+}
+
 // The policy every check starts from: a walk-in cash policy sold for 100.
 function resetFixtures(overrides = {}) {
   policy = {
@@ -152,14 +162,22 @@ function resetFixtures(overrides = {}) {
   periods = [];
   mistakes = [];
   queries = [];
+  warnings.length = 0;
   movements.length = 0;
   brokerRestores.length = 0;
   nextMistakeId = 500;
 }
 
 // --- the in-memory database --------------------------------------------------
+// MySQL compares these columns case-insensitively (utf8mb4_0900_ai_ci), which
+// matters here: a policy carries the name the worker typed at login ("IVAILO")
+// while the account is stored lower-cased ("ivailo"), and the payroll must still
+// find the person. The fake mirrors that.
+const sameName = (a, b) =>
+  String(a ?? "").trim().toLowerCase() === String(b ?? "").trim().toLowerCase();
+
 const userOf = (username) =>
-  users.find((u) => String(u.Username) === String(username)) || null;
+  users.find((u) => sameName(u.Username, username)) || null;
 
 const fakeDb = {
   query: async (sql, params) => {
@@ -230,10 +248,7 @@ const fakeDb = {
       q.includes("where username = ?")
     ) {
       const row = payroll.find(
-        (r) =>
-          String(r.Username) === String(p[0]) &&
-          !r.Deleted &&
-          Number(r.Active) === 1
+        (r) => sameName(r.Username, p[0]) && !r.Deleted && Number(r.Active) === 1
       );
       return [row ? [{ id: row.id, BaseSalary: row.BaseSalary }] : []];
     }
@@ -389,7 +404,21 @@ const STUBS = {
 };
 
 const mod = { exports: {} };
-const CTX = { console, module: mod, exports: mod.exports, Buffer, process };
+// The warnings the annulment writes when a tax cannot be put on a payroll are
+// captured here: a skipped deduction must never be silent, and the checks assert
+// it is said out loud.
+const warnings = [];
+const CTX = {
+  console: {
+    log: (...args) => console.log(...args),
+    warn: (...args) => warnings.push(args.map(String).join(" ")),
+    error: (...args) => console.error(...args),
+  },
+  module: mod,
+  exports: mod.exports,
+  Buffer,
+  process,
+};
 CTX.require = (id) => {
   if (!Object.prototype.hasOwnProperty.call(STUBS, id)) {
     throw new Error("unexpected require in TierEndpoints.js: " + id);
@@ -508,11 +537,13 @@ const decide = (body, opts = {}) =>
     eq(periods[0].BaseSalary, 2000, "from the payroll row");
   });
 
-  await check("the tax is dated when the worker asked, not when it was approved", async () => {
-    // Requested on the 10th: that day still belongs to the salary month before.
+  await check("the tax is dated the day it is annulled, not the day the worker asked", async () => {
+    // A request left waiting across the 11th is still paid from the salary month
+    // the annulment actually happened in: the deduction follows AnnulDate (the
+    // day the decision runs, here today), never the request day. `asked` is a day
+    // of the salary month BEFORE today's, whichever day the suite runs on.
     const { payrollPeriodKey } = require(PAYROLL_JS);
-    const asked = `${dayOffset(0).slice(0, 8)}10 10:00:00`;
-    const day = asked.slice(0, 10);
+    const asked = `${dayInPreviousSalaryMonth()} 10:00:00`;
     resetFixtures({ AnnulRequestedAt: asked });
     const r = await decide({
       payer: "worker",
@@ -520,8 +551,16 @@ const decide = (body, opts = {}) =>
       CreatedAt: `${dayOffset(0)} 12:00:00`,
     });
     eq(r.statusCode, 200, "status");
-    eq(mistakes[0].Day, day, "the mistake is dated the request day");
-    eq(mistakes[0].Period, payrollPeriodKey(day), "in that day's salary month");
+    eq(mistakes[0].Day, dayOffset(0), "dated the annulment day");
+    eq(
+      mistakes[0].Period,
+      payrollPeriodKey(dayOffset(0)),
+      "in the annulment's salary month"
+    );
+    ok(
+      mistakes[0].Period !== payrollPeriodKey(asked.slice(0, 10)),
+      "and not in the month the worker asked in"
+    );
   });
 
   await check("a no-fault decision refunds everything and docks nobody", async () => {
@@ -588,6 +627,14 @@ const decide = (body, opts = {}) =>
     eq(mistakes.length, 0, "a test account is not on the payroll");
     eq(r.body.mistake, null, "nothing was written");
     eq(r.body.insurance.AnnulMistakeId, null, "nothing linked");
+    // ... and it is said out loud, so a tax that never reaches a payslip is not
+    // discovered months later.
+    ok(
+      warnings.some(
+        (line) => line.includes("was NOT put on a payroll") && line.includes("test1")
+      ),
+      "the skipped deduction is logged"
+    );
   });
 
   await check("a worker without a payroll row gets one before it is docked", async () => {
@@ -667,6 +714,95 @@ const decide = (body, opts = {}) =>
     eq(mistakes.length, 1, "the row is kept for the audit trail");
     eq(mistakes[0].Deleted, 1, "but tagged as removed");
     eq(mistakes[0].DeletedBy, "admin1", "by the admin who changed the fault");
+  });
+
+  // -------------------------------------------------------------------------
+  // The ADMIN'S OWN annulment (the row's Annul action), not a decided request.
+  // Both routes promise the same deduction, so both are checked here.
+  // -------------------------------------------------------------------------
+  const annulDirect = (body, opts = {}) =>
+    call("post", "/insurances/:blancNumber/annul", {
+      params: { blancNumber: opts.blancNumber || "1234567" },
+      body,
+      user: opts.user || { role: 1, username: "admin1" },
+    });
+
+  await check("an admin's own annulment docks the author's pay", async () => {
+    resetFixtures({ AnnulPending: 0, AnnulRequestedAt: null, AnnulRequestedBy: null });
+    const r = await annulDirect({ payer: "worker", fee: 9 });
+    eq(r.statusCode, 200, "status");
+    eq(mistakes.length, 1, "one mistake on the author's payroll");
+    eq(mistakes[0].Amount, 9, "for the tax");
+    eq(mistakes[0].Reason, "1234567", "described by the blanc number");
+    eq(mistakes[0].Day, dayOffset(0), "dated the day it is annulled");
+    eq(mistakes[0].Period, require(PAYROLL_JS).payrollPeriodKey(dayOffset(0)), "in that salary month");
+    eq(policy.AnnulMistakeId, mistakes[0].id, "and linked to the policy");
+  });
+
+  await check("the author's account name is matched whatever its case", async () => {
+    // Live rows carry Author = "IVAILO" while the account is "ivailo": the
+    // lookup must still find the person (MySQL compares these case-insensitively).
+    resetFixtures({
+      AnnulPending: 0,
+      AnnulRequestedAt: null,
+      AnnulRequestedBy: null,
+      Author: "WORKER1",
+    });
+    const r = await annulDirect({ payer: "worker", fee: 1 });
+    eq(r.statusCode, 200, "status");
+    eq(mistakes.length, 1, "the deduction is written for the mixed-case author");
+    eq(mistakes[0].EmployeeId, 1, "on the existing payroll row, not a duplicate");
+  });
+
+  await check("a broker or no-fault admin annulment docks nobody", async () => {
+    resetFixtures({ AnnulPending: 0, AnnulRequestedAt: null, AnnulRequestedBy: null });
+    let r = await annulDirect({ payer: "broker", fee: 9 });
+    eq(r.statusCode, 200, "broker fault");
+    eq(mistakes.length, 0, "the company keeps the tax, nobody is docked");
+
+    resetFixtures({ AnnulPending: 0, AnnulRequestedAt: null, AnnulRequestedBy: null });
+    r = await annulDirect({ payer: "none", fee: 0 });
+    eq(r.statusCode, 200, "no fault");
+    eq(mistakes.length, 0, "nothing to dock");
+  });
+
+  await check("a worker's own call only requests the annulment", async () => {
+    resetFixtures({ AnnulPending: 0, AnnulRequestedAt: null, AnnulRequestedBy: null });
+    const r = await annulDirect(
+      { payer: "worker", fee: 9 },
+      { user: { role: 2, username: "worker1" } }
+    );
+    eq(r.statusCode, 202, "accepted as a request");
+    eq(policy.AnnulPending, 1, "the policy waits for a decision");
+    eq(mistakes.length, 0, "and no money moved");
+  });
+
+  await check("correcting the fault to the employee starts the deduction", async () => {
+    // The policy was annulled with the broker at fault (no deduction), then the
+    // admin decides the employee is at fault after all: the tax must start
+    // coming out of that person's pay from then on.
+    resetFixtures({
+      AnnulPending: 0,
+      Annulled: 1,
+      AnnulReason: "broker",
+      AnnulFee: 9,
+      AnnulDate: `${dayOffset(-2)} 12:00:00`,
+      OriginalPrice: 100,
+      Price: 9,
+      AnnulRequestedAt: null,
+      AnnulRequestedBy: null,
+    });
+    eq(mistakes.length, 0, "nothing to start with");
+
+    const r = await call("patch", "/insurances/:blancNumber", {
+      params: { blancNumber: "1234567" },
+      body: { AnnulReason: "worker", AnnulFee: 9, CreatedAt: `${dayOffset(0)} 13:00:00` },
+    });
+    eq(r.statusCode, 200, "status");
+    eq(mistakes.length, 1, "the deduction is written");
+    eq(mistakes[0].Amount, 9, "for the tax");
+    eq(mistakes[0].Reason, "1234567", "described by the blanc number");
+    eq(policy.AnnulMistakeId, mistakes[0].id, "and linked to the policy");
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);

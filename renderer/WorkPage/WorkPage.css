@@ -29,9 +29,23 @@
   background: rgba(154, 163, 178, 0.12);
   border: 1px solid rgba(154, 163, 178, 0.3);
 }
+/* The X on a request card DECLINES the request (after a confirmation), so it is
+   an action, not the email card's quiet dismiss: it is outlined at rest and
+   turns red on hover. */
+.email-card.email-card-request .request-decline {
+  top: 8px;
+  right: 8px;
+  background: rgba(154, 163, 178, 0.12);
+  border: 1px solid rgba(154, 163, 178, 0.28);
+}
+.email-card.email-card-request .request-decline:hover {
+  background: rgba(229, 83, 75, 0.22);
+  border-color: rgba(229, 83, 75, 0.55);
+  color: var(--danger);
+}
 
-/* The panel opened by a request card: what the broker sent, its files and the
-   conversation, with "Open form" / "Reject" at the bottom. */
+/* The panel of an already-decided request: what the broker sent, its files and
+   the conversation. A pending request never gets here - it opens the form. */
 .request-panel h3 {
   margin: 16px 0 8px;
   font-size: 12px;

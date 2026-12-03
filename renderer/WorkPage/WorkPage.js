@@ -369,8 +369,10 @@ function updateEmailCard(entry) {
 // cards. It is deliberately the SAME card: same size, same search, same waiting
 // time - only the outline and the "Broker request" chip make it recognisable.
 //
-// The card carries the policy details the broker already typed; the form opened
-// from it pre-fills them and marks whatever the broker left out.
+// The card IS the decision: clicking a pending request opens the form straight
+// away (saving the policy accepts the request), and the X on it declines the
+// request after a confirmation. The form is pre-filled with the policy details
+// the broker already typed and marks whatever it left out.
 // ---------------------------------------------------------------------------
 const requestCards = new Map(); // request id -> { request, node }
 
@@ -413,11 +415,62 @@ function createRequestCard(request) {
   );
   openBtn.appendChild(timeWrap);
 
-  openBtn.addEventListener("click", () => void openRequestPanel(request));
+  // A click IS the decision: a pending request goes straight to the form that
+  // approves it (no panel in between). A request that is already decided has no
+  // form left to open, so it keeps its read-only details instead.
+  openBtn.addEventListener("click", () => void openRequestCard(request));
 
   card.appendChild(openBtn);
   card.classList.toggle("email-card-request-pending", request.status === "pending");
+
+  // Declining, right on the card: the X asks first and only then rejects, so a
+  // misclick can never throw a broker's request away.
+  if (request.status === "pending") {
+    const declineBtn = el("button", "✕", {
+      class: "email-card-x request-decline",
+      type: "button",
+      title: t("requests.reject"),
+      "aria-label": t("requests.reject"),
+    });
+    declineBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      void declineRequest(request, declineBtn);
+    });
+    card.appendChild(declineBtn);
+  }
   return card;
+}
+
+// Opening a request from the dashboard. A pending one is the form's business:
+// the employee is taken straight into it, because saving the policy accepts the
+// request (see AddInsurance.js). A decided one cannot be accepted again, so it
+// shows what the office answered instead.
+function openRequestCard(request) {
+  if (request && request.status === "pending") return openRequestInForm(request);
+  return openRequestPanel(request);
+}
+
+// Decline a request from its card. The confirmation makes the mistake
+// impossible; the card disappears as soon as the server has the decision.
+async function declineRequest(request, button) {
+  const confirmed = await appConfirm(t("requests.rejectConfirm"), {
+    danger: true,
+    confirmLabel: t("requests.reject"),
+  });
+  if (!confirmed) return;
+  if (button) button.disabled = true;
+  try {
+    await api(`/requests/${request.id}/reply`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "rejected" }),
+    });
+    toast(t("requests.rejected"), "success");
+    await loadBrokerRequests();
+  } catch (err) {
+    if (button) button.disabled = false;
+    toast((err && err.message) || t("serverError"), "error");
+  }
 }
 
 function upsertRequestCard(request) {
@@ -504,8 +557,9 @@ function appendBrokerInfo(host, body) {
   host.appendChild(list);
 }
 
-// The request panel: what the broker sent, its files, the conversation, and the
-// two things an employee can do - open the form (which approves it) or reject it.
+// The request panel: what the broker sent, its files and the conversation. It is
+// only reached for a request that has already been decided - a pending one is
+// opened straight in the form (openRequestCard) and decided on its card.
 async function openRequestPanel(request) {
   let full = request;
   try {
@@ -614,40 +668,8 @@ async function openRequestPanel(request) {
     body.appendChild(thread);
   }
 
-  // What can be done with it.
-  const actions = el("div", null, { class: "row actions-row" });
-  if (full.status === "pending") {
-    const openForm = el("button", t("requests.open"), { type: "button" });
-    openForm.addEventListener("click", () => void openRequestInForm(full));
-    const reject = el("button", t("requests.reject"), {
-      class: "danger",
-      type: "button",
-    });
-    reject.addEventListener("click", async () => {
-      const confirmed = await appConfirm(t("requests.rejectConfirm"), {
-        confirmLabel: t("requests.reject"),
-      });
-      if (!confirmed) return;
-      reject.disabled = true;
-      try {
-        await api(`/requests/${full.id}/reply`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ status: "rejected" }),
-        });
-        toast(t("requests.rejected"), "success");
-        closeModal();
-        await loadBrokerRequests();
-      } catch (err) {
-        reject.disabled = false;
-        toast((err && err.message) || t("serverError"), "error");
-      }
-    });
-    actions.appendChild(openForm);
-    actions.appendChild(reject);
-  }
-  body.appendChild(actions);
-
+  // Nothing to decide here: a pending request goes straight to the form, and a
+  // decided one has already been answered. The panel only tells their story.
   openModal(full.subject || t("requests.cardTitle"), body);
 }
 
@@ -657,6 +679,16 @@ async function openRequestInForm(request) {
   try {
     const data = await api(`/requests/${request.id}`);
     const full = data.request || request;
+    // Somebody may have decided it while its card sat on this dashboard: there
+    // is no form left to open, so show what was answered instead.
+    if (full.status !== "pending") {
+      upsertRequestCard(full);
+      await openRequestPanel(full);
+      return;
+    }
+    // Opening it counts as reading it (the server keeps the office's side of
+    // the unread marks).
+    api(`/requests/${full.id}/seen`, { method: "POST" }).catch(() => {});
     localStorage.removeItem("pendingEmail");
     localStorage.setItem("pendingRequest", JSON.stringify(full));
     closeModal();
@@ -11111,14 +11143,28 @@ async function adminDiagnostics() {
 // ---------------------------------------------------------------------------
 // Profits (admin)
 //
-// The Bulins prices and the per-policy profit are typed by an admin and kept
-// ONLY on this computer (localStorage). Nothing here is ever sent to the
+// The Bulins prices and the per-policy small profits are typed by an admin and
+// kept ONLY on this computer (localStorage). Nothing here is ever sent to the
 // server: the report is computed from the insurance rows the app already reads
 // (/admin/insurances) plus these local inputs.
 //
 // Per counted policy (annulled and soft-deleted ones are left out):
-//   Bulins payment = Bulins price (type + duration)
-//   Profit         = price - Bulins price + profit (type + duration)
+//   Income         = price
+//   Bulins payment = Bulins price (type + duration) - small profit (type + duration)
+//   Clean profit   = price - Bulins price + small profit (type + duration)
+// The report sums each line over the policies of the period, so Income is the
+// total price of the counted insurances and the other two lines add up to it:
+// income = Bulins payment + clean profit. The Bulins price is the policy's
+// tariff and the small profit is our part of it, so what is actually paid to
+// Bulins is the tariff minus that small profit.
+//
+// What counts: every border policy of the period. A policy sold in liras is
+// counted in euros at the walk-in tariff of its branch for the same type and
+// duration (the same policy, the same money), next to the euro ones. A deleted
+// policy never counts; an annulled one counts only when the broker pays for it
+// (broker fault) - then the fee that was kept is the income and nothing is paid
+// to Bulins for it. Medical and civil liability policies are priced by hand and
+// are never part of these figures.
 // The price is the walk-in price for a walk-in policy and the broker price for a
 // policy a broker paid for, so the two channels are reported the same way but
 // kept apart in the statistics.
@@ -11172,7 +11218,7 @@ function profitDefaultSettings() {
   };
 }
 
-// A number typed into a profit input, or a stored decimal price. Accepts a
+// A number typed into a small-profit input, or a stored decimal price. Accepts a
 // comma as the decimal separator and ignores spaces and a currency sign, so
 // " 40,50 € " reads as 40.5. An empty or unreadable value is NaN, which is how
 // "this cell was never filled in" is told apart from a real 0.
@@ -11336,32 +11382,90 @@ function profitSettingsHasValues(settings) {
   return false;
 }
 
-// One policy's contribution to the report.
-function profitPolicyAmounts(policy, settings) {
+// Whether an annulled policy still brought money in: the broker pays for it
+// (the fault is the broker's), so the fee that was kept is income. The payer is
+// stored in AnnulReason ("broker" / "worker" / "none"); a cancellation with no
+// fault, or with the worker at fault, refunds the price and is left out.
+function profitAnnulmentIsBrokerFault(policy) {
+  return (
+    Number(policy && policy.Annulled) === 1 &&
+    String((policy && policy.AnnulReason) || "").trim().toLowerCase() === "broker"
+  );
+}
+
+// The euro price of a lira policy: the walk-in tariff of its branch for the
+// same vehicle type and duration, i.e. what the very same policy costs in
+// euros. A branch or a type/duration with no tariff row has no euro price, so
+// the policy cannot be measured and is only counted for the "not included"
+// note.
+function profitEuroPrice(policy, tariffs) {
+  const branch = String((policy && policy.Branch) || "").trim();
+  const table = tariffs && branch ? tariffs[branch] : null;
+  if (!table) return NaN;
+  const row = table[profitPolicyType(policy ? policy.Otomobil : "")];
+  const value = row ? profitNumber(row[profitDurationKey(policy ? policy.Duration : "")]) : NaN;
+  return Number.isFinite(value) ? value : NaN;
+}
+
+// One policy's contribution to the report. `options.income` replaces the
+// recorded price (a lira policy reported in euros) and `options.annulled` marks
+// the annulled policy the broker paid for.
+function profitPolicyAmounts(policy, settings, options = {}) {
   const price = profitNumber(policy ? policy.Price : "");
-  const income = Number.isFinite(price) ? price : 0;
   const type = profitPolicyType(policy ? policy.Otomobil : "");
   const durationKey = profitDurationKey(policy ? policy.Duration : "");
+  const annulled =
+    options.annulled === true || Number(policy && policy.Annulled) === 1;
+  // Income is the recorded price of the policy, unless the caller hands over
+  // the euro price of a lira sale.
+  const income = Number.isFinite(options.income)
+    ? options.income
+    : Number.isFinite(price)
+      ? price
+      : 0;
+  const broker = profitPolicyIsBroker(policy);
+  // An annulled policy never flew: what is left on the row is the fee the
+  // company kept, that fee is the income, and nothing is paid to Bulins for it.
+  if (annulled) {
+    return {
+      type,
+      durationKey,
+      broker,
+      annulled: true,
+      priced: true,
+      income,
+      bulins: 0,
+      profit: income,
+    };
+  }
   const cell = (table) => {
     const grid = settings ? settings[table] : null;
     const row = grid ? grid[type] : null;
     return row ? row[durationKey] : "";
   };
   const bulinsPrice = profitNumber(cell("bulins"));
-  const profitShare = profitNumber(cell("profit"));
+  const smallProfit = profitNumber(cell("profit"));
   const priced = Number.isFinite(bulinsPrice);
-  // The Bulins price is what the policy costs us. A policy with no Bulins price
+  const small = Number.isFinite(smallProfit) ? smallProfit : 0;
+  // The three lines of the report, per policy - each computed as it is written:
+  //   Income         = price
+  //   Bulins payment = Bulins price - small profit
+  //   Clean profit   = price - Bulins price + small profit
+  // Income is the policy's own price (the report sums it over the period), so it
+  // never depends on the two lines below it. The small profit is the per-policy
+  // value of the table (the stored key stays "profit") and it is our part of the
+  // Bulins price; a blank cell means nothing is kept back, so the whole Bulins
+  // price is paid. Because the small profit is subtracted once and added once,
+  // Bulins payment + clean profit = price = income. A policy with no Bulins price
   // for its type and duration cannot be measured against the tariff, so it is
   // left out of every figure and only counted for the "not included" note.
-  const bulins = priced ? bulinsPrice : 0;
-  // Profit = price - Bulins price + profit.
-  const profit = priced
-    ? income - bulinsPrice + (Number.isFinite(profitShare) ? profitShare : 0)
-    : 0;
+  const bulins = priced ? bulinsPrice - small : 0;
+  const profit = priced ? income - bulinsPrice + small : 0;
   return {
     type,
     durationKey,
-    broker: profitPolicyIsBroker(policy),
+    broker,
+    annulled: false,
     priced,
     income,
     bulins,
@@ -11417,8 +11521,9 @@ function profitMargin(profit, income) {
 }
 
 // The whole report for one period, computed in the browser from the insurance
-// rows and the local inputs. Nothing is written back to the server.
-function profitReport(insurances, settings, from, to) {
+// rows, the local inputs and the branch tariffs (used to price a lira policy in
+// euros). Nothing is written back to the server.
+function profitReport(insurances, settings, from, to, tariffs) {
   const currency = String(
     settings && settings.currency ? settings.currency : "EUR"
   ).toUpperCase();
@@ -11435,7 +11540,7 @@ function profitReport(insurances, settings, from, to) {
     to: end,
     totals: profitEmptyTotals(),
     // Walk-in and broker policies share the same formula, but their prices come
-    // from different lists, so their profit is also reported apart.
+    // from different lists, so their clean profit is also reported apart.
     walkIn: profitEmptyTotals(),
     broker: profitEmptyTotals(),
     days: [],
@@ -11444,12 +11549,17 @@ function profitReport(insurances, settings, from, to) {
     durations: [],
     bestDay: null,
     bestMonth: null,
-    // Policies of the period in another currency: they are left out of every
-    // figure above, so the view can say how many there are.
+    // Policies of the period in another currency with no euro price of their
+    // own: they are left out of every figure above, so the view can say how
+    // many there are.
     otherCurrency: 0,
     // Policies of the period with no Bulins price for their type and duration.
     // They are left out of every figure (not guessed) and only counted here.
     unpriced: 0,
+    // Annulled policies of the period that were refunded in full (no fault, or
+    // the worker at fault). Only an annulment the broker pays for keeps money in
+    // the company, so those are the ones that count.
+    refunded: 0,
     // Medical insurance and civil liability policies of the period. This report
     // is the border tariff's margin (the Bulins price list is per vehicle type
     // and duration), and those products have no tariff rows - their price is
@@ -11465,9 +11575,8 @@ function profitReport(insurances, settings, from, to) {
 
   for (const policy of Array.isArray(insurances) ? insurances : []) {
     if (!policy) continue;
-    // Deleted and annulled policies are not money the company kept.
+    // A deleted policy is undone: no money, no blanc.
     if (Number(policy.Deleted) === 1) continue;
-    if (Number(policy.Annulled) === 1) continue;
     const day = profitDayOf(policy.CreationDate);
     if (!day) continue;
     if (start && day < start) continue;
@@ -11477,13 +11586,36 @@ function profitReport(insurances, settings, from, to) {
       report.otherKind += 1;
       continue;
     }
-    const policyCurrency = String(policy.CurrencyType || "EUR").toUpperCase();
-    if (policyCurrency !== currency) {
-      report.otherCurrency += 1;
+    const annulled = Number(policy.Annulled) === 1;
+    // An annulled policy counts only when the broker pays for it (broker
+    // fault): the fee that was kept is income and nothing is paid to Bulins for
+    // a policy that never flew. A refunded annulment is not money the company
+    // kept, so it is left out and only counted for the note.
+    if (annulled && !profitAnnulmentIsBrokerFault(policy)) {
+      report.refunded += 1;
       continue;
     }
+    const policyCurrency = String(policy.CurrencyType || "EUR").toUpperCase();
+    let euroIncome = NaN;
+    if (policyCurrency !== currency) {
+      // A lira sale is reported in euros at the branch tariff of its type and
+      // duration - the same policy, the same money - so it is never dropped from
+      // a euro report. Any other currency, and a fee kept in another currency,
+      // has no euro price here.
+      euroIncome =
+        !annulled && currency === "EUR" && policyCurrency === "TRY"
+          ? profitEuroPrice(policy, tariffs)
+          : NaN;
+      if (!Number.isFinite(euroIncome)) {
+        report.otherCurrency += 1;
+        continue;
+      }
+    }
 
-    const amounts = profitPolicyAmounts(policy, settings);
+    const amounts = profitPolicyAmounts(policy, settings, {
+      annulled,
+      income: euroIncome,
+    });
     // No Bulins price for this type and duration: the policy cannot be priced
     // against the tariff, so it is left out of every figure instead of being
     // guessed (counted for the "not included" note).
@@ -11606,6 +11738,24 @@ function profitShiftRange(fromIso, toIso, direction) {
   return { from: profitShiftDays(from, span), to: profitShiftDays(to, span) };
 }
 
+// The period a date picker asks for. `which` is "from" or "to" and `period` is
+// the period on screen: the other end follows only while the report is on a
+// single day, so widening a range never happens by accident, and a reversed
+// pair is read as the period it describes instead of an empty one. A field the
+// admin has not finished typing (no readable day) keeps the period as it is.
+function profitPickedPeriod(which, value, period) {
+  const day = profitDayOf(value);
+  const from = profitDayOf(period && period.from);
+  const to = profitDayOf(period && period.to) || from;
+  if (!day) return { from, to };
+  if (which === "to") {
+    return { from: from && day < from ? day : from, to: day };
+  }
+  const single = !to || from === to;
+  const nextTo = single ? day : to;
+  return { from: day, to: nextTo && nextTo < day ? day : nextTo };
+}
+
 // A fresh-enough copy of every live insurance. The endpoint is admin-only and
 // the Profits tab is part of the admin navigation.
 async function profitInsuranceRows(force) {
@@ -11624,7 +11774,35 @@ async function profitInsuranceRows(force) {
   return rows;
 }
 
-// One editable grid (the Bulins prices or the profits). `onValue(type,
+// The walk-in tariff of every branch a lira policy was sold at, so a lira sale
+// can be reported in euros. Read once and kept until Refresh; a branch that
+// cannot be read stays unknown, and its lira policies are only counted for the
+// "not included" note - never guessed.
+let profitTariffsCache = null;
+async function profitBranchTariffs(insurances, force) {
+  if (force || !profitTariffsCache) profitTariffsCache = {};
+  const tariffs = profitTariffsCache;
+  const branches = new Set();
+  for (const policy of Array.isArray(insurances) ? insurances : []) {
+    if (!policy) continue;
+    if (String(policy.CurrencyType || "EUR").toUpperCase() !== "TRY") continue;
+    const branch = String(policy.Branch || "").trim();
+    if (branch) branches.add(branch);
+  }
+  for (const branch of branches) {
+    if (branch in tariffs) continue;
+    try {
+      const data = await api(`/tariffs/branch/${encodeURIComponent(branch)}`);
+      tariffs[branch] = (data && data.pricing) || {};
+    } catch (err) {
+      console.warn("Failed to read the branch tariff:", err);
+      tariffs[branch] = {};
+    }
+  }
+  return tariffs;
+}
+
+// One editable grid (the Bulins prices or the small profits). `onValue(type,
 // duration, text)` runs on every keystroke and only stores the text; `onEnter`
 // runs the calculation when Enter is pressed in a cell.
 function profitSettingsTable(title, grid, onValue, onEnter) {
@@ -11676,8 +11854,8 @@ function profitSettingsTable(title, grid, onValue, onEnter) {
 }
 
 // The six columns every breakdown table shares: the row's own name, the counted
-// policies, the money they brought in, the Bulins payment, the profit and the
-// margin that is left of the income.
+// policies, the money they brought in, the Bulins payment, the clean profit and
+// the margin that is left of the income.
 function profitBreakdownColumns(currency, labelKey) {
   const moneyColumn = (key, label) => ({
     key,
@@ -11699,7 +11877,7 @@ function profitBreakdownColumns(currency, labelKey) {
 }
 
 // A breakdown row carries no margin of its own: it is worked out from the row's
-// own profit and income.
+// own clean profit and income.
 function profitWithMargin(rows) {
   return rows.map((row) => ({
     ...row,
@@ -11887,8 +12065,8 @@ function profitReportNodes(report) {
     })
   );
   // The formula in plain words, right under the figures it produced: a walk-in
-  // and a broker policy are both price - Bulins price + profit, only the price
-  // comes from a different place.
+  // and a broker policy are both price - Bulins price + small profit, only the
+  // price comes from a different place.
   nodes.push(
     el("p", t("profits.calcHint"), {
       class: "muted profit-period-line profit-calc-hint",
@@ -11899,6 +12077,13 @@ function profitReportNodes(report) {
   nodes.push(
     el("p", t("profits.scopeHint"), { class: "muted profit-period-line" })
   );
+  if (report.refunded > 0) {
+    nodes.push(
+      el("p", fmt(t("profits.refunded"), { n: report.refunded }), {
+        class: "muted profit-period-line",
+      })
+    );
+  }
   if (report.unpriced > 0) {
     nodes.push(
       el("p", fmt(t("profits.unpriced"), { n: report.unpriced }), {
@@ -11977,8 +12162,8 @@ function profitReportNodes(report) {
 }
 
 // The Profits tab. Everything is computed here, in this window: the server only
-// supplies the insurance rows it always supplies, and the Bulins prices/profits
-// never leave localStorage.
+// supplies the insurance rows it always supplies, and the Bulins prices and
+// small profits never leave localStorage.
 async function profitsView() {
   const today = localDateString();
   const settings =
@@ -11997,36 +12182,61 @@ async function profitsView() {
   const fromInput = input("date", period.from);
   const toInput = input("date", period.to);
 
-  // Switching the period throws the view away and rebuilds it (like the
-  // Current cash day picker), so every figure is rendered from one period.
-  const go = (next) => {
-    profitPeriodState = { from: next.from, to: next.to };
-    profitsView().catch((err) => toast(err.message, "error"));
-  };
+  // ---- the period, and the report that follows it
+  // Picking a date recalculates the report at once: the period is written into
+  // one state object and only the report is re-rendered, so the tab is never
+  // thrown away under the admin's hands - the pickers keep their focus while a
+  // date is typed, the prices stay open and the fold of the daily table stays
+  // as it was. (Calculate is about the prices, never about the period.)
+  const modeButtons = [];
+  function setActiveMode() {
+    const mode = profitRangeMode(period.from, period.to);
+    for (const item of modeButtons) {
+      const active = item.mode === mode;
+      item.button.className = active ? "branch-btn active" : "branch-btn";
+      item.button.setAttribute("aria-pressed", active ? "true" : "false");
+    }
+  }
+  function applyPeriod(next) {
+    const from = profitDayOf(next.from) || period.from;
+    const to = profitDayOf(next.to) || from;
+    // Half-typed dates and re-clicks land on the period already on screen: no
+    // figures change, so nothing is redrawn.
+    if (from === period.from && to === period.to) return;
+    period.from = from;
+    period.to = to;
+    fromInput.value = from;
+    toInput.value = to;
+    setActiveMode();
+    renderReport();
+  }
 
-  fromInput.addEventListener("change", () => {
-    let from = fromInput.value || period.from;
-    let to = toInput.value || from;
-    if (profitRangeMode(period.from, period.to) === "day") to = from;
-    if (from && to && to < from) to = from;
-    go({ from, to });
-  });
-  toInput.addEventListener("change", () => {
-    let to = toInput.value || period.to;
-    let from = fromInput.value || period.from;
-    if (from && to && to < from) from = to;
-    go({ from, to });
-  });
+  // "input" fires on every completed pick (the calendar, the spin buttons, a
+  // typed day), "change" once the field is left; both mean the same thing here,
+  // and applyPeriod ignores a pick that did not change the period.
+  fromInput.addEventListener("input", () =>
+    applyPeriod(profitPickedPeriod("from", fromInput.value, period))
+  );
+  fromInput.addEventListener("change", () =>
+    applyPeriod(profitPickedPeriod("from", fromInput.value, period))
+  );
+  toInput.addEventListener("input", () =>
+    applyPeriod(profitPickedPeriod("to", toInput.value, period))
+  );
+  toInput.addEventListener("change", () =>
+    applyPeriod(profitPickedPeriod("to", toInput.value, period))
+  );
 
   // One step button on each side of the two pickers: a day period moves one
   // day, a whole month moves one month, any other period keeps its length.
   const step = (direction) => {
-    const next = profitShiftRange(
-      fromInput.value || period.from,
-      toInput.value || period.to,
-      direction
+    applyPeriod(
+      profitShiftRange(
+        fromInput.value || period.from,
+        toInput.value || period.to,
+        direction
+      )
     );
-    go(next);
   };
   const previousBtn = el("button", "‹", {
     type: "button",
@@ -12064,39 +12274,56 @@ async function profitsView() {
     });
     btn.addEventListener("click", () => {
       const ref = fromInput.value || period.from || today;
-      if (def.mode === "day") return go({ from: ref, to: ref });
+      if (def.mode === "day") return applyPeriod({ from: ref, to: ref });
       if (def.mode === "month") {
-        return go({ from: profitMonthStart(ref), to: profitMonthEnd(ref) });
+        return applyPeriod({
+          from: profitMonthStart(ref),
+          to: profitMonthEnd(ref),
+        });
       }
-      go({
+      applyPeriod({
         from: fromInput.value || ref,
         to: toInput.value || fromInput.value || ref,
       });
     });
     modeRow.appendChild(btn);
+    // The active button follows the period, so a picked date that turns a day
+    // into a range (or the other way round) is shown on the buttons as well.
+    modeButtons.push({ mode: def.mode, button: btn });
   }
 
   const todayBtn = el("button", t("profits.today"), {
     type: "button",
     class: "secondary small",
   });
-  todayBtn.addEventListener("click", () => go({ from: today, to: today }));
+  todayBtn.addEventListener("click", () => applyPeriod({ from: today, to: today }));
   const monthBtn = el("button", t("profits.thisMonth"), {
     type: "button",
     class: "secondary small",
   });
   monthBtn.addEventListener("click", () =>
-    go({ from: profitMonthStart(today), to: profitMonthEnd(today) })
+    applyPeriod({ from: profitMonthStart(today), to: profitMonthEnd(today) })
   );
   const refreshBtn = el("button", t("profits.refresh"), {
     type: "button",
     class: "secondary small",
   });
-  refreshBtn.addEventListener("click", () => {
+  // Refresh reads the policies again and redraws the report in place: the one
+  // thing that needs a round trip must not cost the admin the tab they are on.
+  refreshBtn.addEventListener("click", () => void reloadPolicies());
+  async function reloadPolicies() {
     profitInsurancesCache = null;
     profitInsurancesCacheAt = 0;
-    profitsView().catch((err) => toast(err.message, "error"));
-  });
+    profitTariffsCache = null;
+    try {
+      insurances = await profitInsuranceRows(true);
+      loadError = null;
+      tariffs = await profitBranchTariffs(insurances, true);
+    } catch (err) {
+      loadError = err;
+    }
+    renderReport();
+  }
 
   const presets = el("div", null, { class: "profit-period-presets" });
   presets.appendChild(todayBtn);
@@ -12120,8 +12347,21 @@ async function profitsView() {
   } catch (err) {
     loadError = err;
   }
+  // The branch tariffs are only needed to price a lira policy in euros, and they
+  // are read after the policies: a failure there leaves those few policies in
+  // the "not included" note instead of hiding the report.
+  let tariffs = {};
+  if (insurances) {
+    try {
+      tariffs = await profitBranchTariffs(insurances);
+    } catch (err) {
+      console.warn("Failed to read the branch tariffs:", err);
+    }
+  }
 
-  // ---- report (recomputed only when Calculate runs)
+  // ---- the report. Redrawn on every period change, on Calculate and after
+  // Refresh; it always reads the period on screen and the working copy of the
+  // prices, so what is shown is never a leftover of another period.
   const reportHost = el("div", null, { class: "profit-report" });
   function renderReport() {
     if (!insurances) {
@@ -12139,7 +12379,7 @@ async function profitsView() {
     const from = fromInput.value || period.from;
     const to = toInput.value || from;
     reportHost.replaceChildren(
-      ...profitReportNodes(profitReport(insurances, settings, from, to))
+      ...profitReportNodes(profitReport(insurances, settings, from, to, tariffs))
     );
   }
 
@@ -12185,9 +12425,10 @@ async function profitsView() {
   toolbar.appendChild(calculateBtn);
   settingsBody.appendChild(toolbar);
 
-  // Typing only changes the working copy. Nothing is written to localStorage
-  // until Calculate (or Enter in a cell) runs - and that is also the only
-  // moment the report is recomputed.
+  // Typing a price only changes the working copy. Nothing is written to
+  // localStorage until Calculate (or Enter in a cell) runs - and that is also
+  // when the new prices are applied to the report. The period is the other way
+  // round: it recalculates the report the moment a date is picked.
   function markDirty() {
     profitSettingsDirty = true;
     saveStatus.textContent = t("profits.unsaved");

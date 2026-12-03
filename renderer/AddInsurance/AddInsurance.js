@@ -1091,6 +1091,12 @@ function renderRequestSide() {
     .join(" · ");
   EmailSideBody.appendChild(meta);
 
+  // The form and the request cannot disagree: saving the policy is what accepts
+  // the request on the server, so say it where the employee cannot miss it.
+  EmailSideBody.appendChild(
+    el("p", t("requests.saveAccepts"), { class: "request-side-hint" })
+  );
+
   // What the broker wrote: the client/vehicle facts it put in the body (see
   // renderer/requestInfo.js), then its own words.
   const brokerInfo = parseBrokerInfo(request.body);
@@ -1111,6 +1117,8 @@ function renderRequestSide() {
 
   // The policy details it reported. A value it did not send is marked in red -
   // the employee still has to fill it in, and the form marks the same fields.
+  // The currency is the exception: every request is priced in euro unless the
+  // broker said otherwise, exactly like the form's own default.
   const fields = request.fields || {};
   const rows = [
     ["requests.fields.carNumber", fields.carNumber],
@@ -1119,7 +1127,7 @@ function renderRequestSide() {
     ["requests.fields.duration", fields.duration],
     ["requests.fields.vehicleType", fields.vehicleType],
     ["requests.fields.startDate", fields.startDate],
-    ["requests.fields.currency", fields.currency],
+    ["requests.fields.currency", fields.currency || "EUR"],
   ];
   EmailSideBody.appendChild(el("h3", t("requests.fields.title")));
   const list = el("dl", null, { class: "request-side-fields" });
@@ -1568,15 +1576,19 @@ function prefillFromRequest() {
     const input = document.getElementById(id);
     if (!input) continue;
     const raw = fields[key];
-    const provided = raw !== null && raw !== undefined && String(raw).trim() !== "";
+    const given = raw !== null && raw !== undefined && String(raw).trim() !== "";
+    // Every request is priced in euro unless it says otherwise: the broker's
+    // form does not ask for a currency, so the office form must not greet the
+    // employee with an empty "not provided" currency on every single request.
+    const value = given ? String(raw) : key === "currency" ? "EUR" : "";
+    const provided = Boolean(value);
     if (provided && input.tagName === "SELECT") {
-      const value = String(raw);
       // Only take the value when this form still offers it; otherwise the
       // select would silently point at a different option.
       const option = Array.from(input.options).find((o) => o.value === value);
       if (option) input.value = value;
     } else if (provided) {
-      input.value = String(raw);
+      input.value = value;
     }
     markMissingFromRequest(input, !provided);
     const clearMark = () => markMissingFromRequest(input, false);
@@ -2911,6 +2923,9 @@ async function sendReply() {
       });
       toast(t("add.replySent"), "success");
       if (ReplyInput) ReplyInput.value = "";
+      // The message is the whole point of the card: go back to the dashboard,
+      // exactly like an email reply does, instead of leaving the form open.
+      await closeFormAfterReply();
     } catch (err) {
       console.error("Failed to answer the request:", err);
       toast(

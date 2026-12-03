@@ -638,6 +638,17 @@ button.reply-button.reply-empty:hover {
   margin: 0 0 8px;
   font-size: 12px;
 }
+/* "Saving the policy accepts this request." - the one rule of this form. */
+.request-side-hint {
+  margin: 0 0 12px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(163, 113, 247, 0.45);
+  background: rgba(163, 113, 247, 0.12);
+  color: #cdb6fb;
+  font-size: 12px;
+  line-height: 1.4;
+}
 .request-side-body {
   margin: 0 0 12px;
   white-space: pre-wrap;

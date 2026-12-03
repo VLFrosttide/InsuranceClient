@@ -111,6 +111,10 @@ const STUBS = {
     }
   ),
   "./AccountTags.js": require(serverFile("Requests", "AccountTags.js")),
+  // The real payroll rules: an edit that makes the employee at fault for an
+  // annulled policy writes (or corrects) that person's payroll deduction, so the
+  // salary-month rule and the default base salary come from the real module.
+  "./Payroll.js": require(serverFile("Requests", "Payroll.js")),
   "./Auth.js": {
     requireAuth: () => (req, res, next) => next(),
     requireRole: () => (req, res, next) => next(),

@@ -65,6 +65,7 @@ const I18N = {
     "requests.rejectConfirm": "Reject this request?",
     "requests.rejectPrompt": "Why is it rejected?",
     "requests.rejected": "The request was rejected.",
+    "requests.saveAccepts": "Saving the policy accepts this request.",
     "requests.replyPlaceholder": "Answer the broker…",
     "requests.loadFailed": "The broker requests could not be loaded.",
     "add.notProvidedByBroker": "not provided by the broker",
@@ -123,17 +124,17 @@ const I18N = {
     "nav.diagnostics": "Diagnostics",
     settingsSaved: "Setting saved",
 
-    // Admin > Profits. The Bulins prices and the per-policy profits stay on the
-    // admin's PC: they live in localStorage and only the report is computed
-    // from the policies the server already returns.
+    // Admin > Profits. The Bulins prices and the per-policy small profits stay
+    // on the admin's PC: they live in localStorage and only the report is
+    // computed from the policies the server already returns.
     "nav.profits": "Profits",
     "profits.localOnly":
       "Calculated on this computer only - the prices below are never uploaded to the server.",
-    "profits.settings": "Bulins price and profit",
+    "profits.settings": "Bulins price and small profit",
     "profits.settingsHint":
-      "Per policy: profit = price - Bulins price + the profit entered below. A walk-in uses the walk-in price, a broker policy the broker price. Only policies with a Bulins price are counted; press Calculate to refresh the report and save the inputs on this computer.",
+      "Per policy: clean profit = base insurance price - Bulins price + the small profit entered below, and the Bulins payment is the Bulins price - that small profit. A walk-in uses the walk-in price, a broker policy the broker price. Only policies with a Bulins price are counted. Picking a new date recalculates the report straight away; press Calculate to apply the prices below and save them on this computer.",
     "profits.bulinsTable": "Bulins price (per policy)",
-    "profits.profitTable": "Profit (per policy)",
+    "profits.profitTable": "Small profit (per policy)",
     "profits.type": "Vehicle type",
     "profits.otherType": "Other",
     "profits.otherDuration": "Other",
@@ -158,22 +159,22 @@ const I18N = {
       "The price of every counted policy, without the annulled, deleted and unpriced ones.",
     "profits.bulinsPayment": "Bulins payment",
     "profits.bulinsPaymentHint":
-      "The Bulins price of every counted policy that has one.",
-    "profits.profit": "Profit",
+      "The Bulins price of every counted policy minus the small profit kept on its type and duration.",
+    "profits.profit": "Clean profit",
     "profits.profitHint":
-      "Price minus Bulins price plus the profit input, for every counted policy.",
+      "Base insurance price minus Bulins price plus the small profit, for every counted policy.",
     "profits.calcHint":
-      "Profit = price - Bulins price + the profit input. A walk-in uses the walk-in price, a broker policy the broker price.",
+      "Clean profit = base insurance price - Bulins price + small profit, and Bulins payment = Bulins price - small profit, so base insurance price = Bulins payment + clean profit. A walk-in uses the walk-in price, a broker policy the broker price.",
     "profits.scopeHint":
-      "Only border-tariff policies with a Bulins price are counted. Medical and civil liability policies, policies without a Bulins price, annulled or deleted policies, other currencies and cash expenses are never part of the figures.",
+      "Only border-tariff policies are counted. A policy paid in lira is counted in euros at its branch tariff, next to the euro ones. An annulled policy counts only when the broker pays for it (broker fault): the fee that was kept is income and nothing is paid to Bulins for it. A refunded annulment, a deleted policy, a medical or civil liability policy and cash expenses are never part of the figures.",
     "profits.walkIn": "Walk-in",
     "profits.broker": "Broker",
-    "profits.walkInProfit": "Walk-in profit",
+    "profits.walkInProfit": "Walk-in clean profit",
     "profits.walkInProfitHint":
-      "Walk-in price minus Bulins price plus the profit input, for every counted walk-in policy.",
-    "profits.brokerProfit": "Broker profit",
+      "Walk-in price minus Bulins price plus the small profit, for every counted walk-in policy.",
+    "profits.brokerProfit": "Broker clean profit",
     "profits.brokerProfitHint":
-      "Broker price minus Bulins price plus the profit input, for every counted broker policy.",
+      "Broker price minus Bulins price plus the small profit, for every counted broker policy.",
     "profits.channel": "Payment channel",
     "profits.byChannel": "By payment channel",
     "profits.policies": "Policies",
@@ -181,8 +182,10 @@ const I18N = {
       "Annulled, deleted and unpriced policies are not counted.",
     "profits.unpriced":
       "{n} policies in the period have no Bulins price for their type and duration and are not included in any figure.",
+    "profits.refunded":
+      "{n} annulled policies in the period were refunded in full (no fault, or the employee at fault) and are not counted.",
     "profits.otherCurrency":
-      "{n} policies in the period are in another currency and are not included - switch the currency above to report them.",
+      "{n} policies in the period are in another currency with no euro price in their branch tariff and are not included.",
     "profits.otherKind":
       "{n} medical / civil liability policies in the period are not part of this report: they are priced by hand, not from the border tariff.",
     "profits.dailyReport": "Daily report",
@@ -194,9 +197,9 @@ const I18N = {
     "profits.bestDay": "Best day",
     "profits.bestMonth": "Best month",
     "profits.sellingDays": "Days with sales",
-    "profits.avgProfitPerPolicy": "Average profit per policy",
+    "profits.avgProfitPerPolicy": "Average clean profit per policy",
     "profits.avgIncomePerPolicy": "Average income per policy",
-    "profits.avgProfitPerDay": "Average profit per selling day",
+    "profits.avgProfitPerDay": "Average clean profit per selling day",
     "profits.refresh": "Refresh",
 
     // Admin > Employee statistics: how many insurances each employee wrote per
@@ -1381,6 +1384,7 @@ const I18N = {
     "requests.rejectConfirm": "Да се откаже ли заявката?",
     "requests.rejectPrompt": "Причина за отказа",
     "requests.rejected": "Заявката е отказана.",
+    "requests.saveAccepts": "Записването на полицата приема заявката.",
     "requests.replyPlaceholder": "Отговор до брокера…",
     "requests.loadFailed": "Заявките от брокери не могат да бъдат заредени.",
     "add.notProvidedByBroker": "не е подадено от брокера",
@@ -1431,17 +1435,17 @@ const I18N = {
     "nav.diagnostics": "Диагностика",
     settingsSaved: "Настройката е запазена",
 
-    // Админ > Печалби. Цените на Булинс и печалбите остават на компютъра на
-    // админа: пазят се в localStorage и само отчетът се изчислява от
-    // полиците, които сървърът и без това връща.
+    // Админ > Печалби. Цените на Булинс и малките печалби за полица остават на
+    // компютъра на админа: пазят се в localStorage и само отчетът се изчислява
+    // от полиците, които сървърът и без това връща.
     "nav.profits": "Печалби",
     "profits.localOnly":
       "Изчислява се само на този компютър - цените по-долу никога не се качват на сървъра.",
-    "profits.settings": "Цена на Булинс и печалба",
+    "profits.settings": "Цена на Булинс и малка печалба",
     "profits.settingsHint":
-      "За всяка полица: печалба = цена - цена на Булинс + печалбата, въведена по-долу. За полиците на място се използва цената на място, а за брокерските - брокерската цена. Броят се само полиците с въведена цена на Булинс; натиснете Изчисли, за да се обнови отчетът и да се запазят стойностите на този компютър.",
+      "За всяка полица: чиста печалба = базова цена на застраховката - цена на Булинс + малката печалба, въведена по-долу, а плащането към Булинс е цената на Булинс минус същата малка печалба. За полиците на място се използва цената на място, а за брокерските - брокерската цена. Броят се само полиците с въведена цена на Булинс. Нова дата преизчислява отчета веднага; натиснете Изчисли, за да приложите цените по-долу и да ги запазите на този компютър.",
     "profits.bulinsTable": "Цена на Булинс (за полица)",
-    "profits.profitTable": "Печалба (за полица)",
+    "profits.profitTable": "Малка печалба (за полица)",
     "profits.type": "Вид превозно средство",
     "profits.otherType": "Други",
     "profits.otherDuration": "Друга",
@@ -1466,22 +1470,22 @@ const I18N = {
       "Цената на всяка отчетена полица, без анулираните, изтритите и тези без цена на Булинс.",
     "profits.bulinsPayment": "Плащане към Булинс",
     "profits.bulinsPaymentHint":
-      "Цената на Булинс за всяка отчетена полица, за която има въведена цена.",
-    "profits.profit": "Печалба",
+      "Цената на Булинс за всяка отчетена полица минус малката печалба за нейния вид и продължителност.",
+    "profits.profit": "Чиста печалба",
     "profits.profitHint":
-      "Цена минус цена на Булинс плюс въведената печалба, за всяка отчетена полица.",
+      "Базова цена на застраховката минус цена на Булинс плюс малката печалба, за всяка отчетена полица.",
     "profits.calcHint":
-      "Печалба = цена - цена на Булинс + въведената печалба. За полиците на място се използва цената на място, а за брокерските - брокерската цена.",
+      "Чиста печалба = базова цена на застраховката - цена на Булинс + малката печалба, а плащането към Булинс = цена на Булинс - малката печалба, тоест базовата цена = плащане към Булинс + чиста печалба. За полиците на място се използва цената на място, а за брокерските - брокерската цена.",
     "profits.scopeHint":
-      "Броят се само полиците по граничната тарифа с въведена цена на Булинс. Медицинските и гражданските застраховки, полиците без цена на Булинс, анулираните или изтритите полици, другите валути и касовите разходи не участват в цифрите.",
+      "Броят се само полиците по граничната тарифа. Полица, платена в лири, се отчита в евро по тарифата на своя клон, заедно с евровите. Анулирана полица се брои само когато брокерът я плаща (по вина на брокера): останалата такса е приход и към Булинс не се плаща нищо за нея. Върнатите анулирания, изтритите полици, медицинските и гражданските застраховки и касовите разходи не участват в цифрите.",
     "profits.walkIn": "На място",
     "profits.broker": "Брокер",
-    "profits.walkInProfit": "Печалба на място",
+    "profits.walkInProfit": "Чиста печалба на място",
     "profits.walkInProfitHint":
-      "Цена на място минус цена на Булинс плюс въведената печалба, за всяка отчетена полица на място.",
-    "profits.brokerProfit": "Печалба от брокери",
+      "Цена на място минус цена на Булинс плюс малката печалба, за всяка отчетена полица на място.",
+    "profits.brokerProfit": "Чиста печалба от брокери",
     "profits.brokerProfitHint":
-      "Брокерска цена минус цена на Булинс плюс въведената печалба, за всяка отчетена брокерска полица.",
+      "Брокерска цена минус цена на Булинс плюс малката печалба, за всяка отчетена брокерска полица.",
     "profits.channel": "Канал на плащане",
     "profits.byChannel": "По канал на плащане",
     "profits.policies": "Полици",
@@ -1489,8 +1493,10 @@ const I18N = {
       "Анулираните, изтритите и полиците без цена на Булинс не се броят.",
     "profits.unpriced":
       "{n} полици в периода нямат цена на Булинс за своя вид и продължителност и не участват в нито една цифра.",
+    "profits.refunded":
+      "{n} анулирани полици в периода са върнати изцяло (без вина или по вина на служителя) и не се броят.",
     "profits.otherCurrency":
-      "{n} полици в периода са в друга валута и не са включени - сменете валутата по-горе, за да ги отчетете.",
+      "{n} полици в периода са в друга валута без цена в евро в тарифата на клона им и не са включени.",
     "profits.otherKind":
       "{n} медицински / граждански застраховки в периода не участват в справката: цената им се въвежда ръчно, не по граничната тарифа.",
     "profits.dailyReport": "Дневен отчет",
@@ -1502,9 +1508,9 @@ const I18N = {
     "profits.bestDay": "Най-добър ден",
     "profits.bestMonth": "Най-добър месец",
     "profits.sellingDays": "Дни с продажби",
-    "profits.avgProfitPerPolicy": "Средна печалба на полица",
+    "profits.avgProfitPerPolicy": "Средна чиста печалба на полица",
     "profits.avgIncomePerPolicy": "Среден приход на полица",
-    "profits.avgProfitPerDay": "Средна печалба на ден с продажби",
+    "profits.avgProfitPerDay": "Средна чиста печалба на ден с продажби",
     "profits.refresh": "Опресни",
 
     // Админ > Статистика на служителите: колко застраховки е създал всеки
