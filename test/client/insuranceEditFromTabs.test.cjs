@@ -347,7 +347,7 @@ function reset() {
     );
   });
 
-  await check("the broker history has only the hover insurance editor", () => {
+  await check("the broker history edits each row with the hover pencil", () => {
     const viewStart = src.indexOf("function renderBrokerHistory(");
     const viewEnd = src.indexOf(
       "// Restore a previously soft-deleted broker movement",
@@ -358,11 +358,13 @@ function reset() {
       block.includes("openInsuranceEditorForRow(m, refreshHistory)"),
       "a policy row opens the policy editor on hover"
     );
+    // The money rows (a top-up, a hand-over) have no policy behind them, so the
+    // same pencil corrects the movement itself (see brokerMovementEdit.test.cjs).
     ok(
-      !block.includes(
+      block.includes(
         "brokerHistoryEditForm(broker, m, page, date, includeDeleted)"
       ),
-      "the always-visible movement Edit is gone"
+      "a payment row opens the movement editor on hover"
     );
     ok(
       !/rowActions\.push\(\s*\{\s*label: t\("edit"\)/.test(block),

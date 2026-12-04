@@ -5187,10 +5187,23 @@ async function currentCashView(overrideBranch, overrideDate) {
   fillBalanceCard(balanceCard, daily.availableCash || {});
   leftCol.appendChild(balanceCard);
 
-  // The branch's card balance - cleared together with the cash by "Reset to 0".
-  cardCard = el("div", null, { class: "balance-card" });
+  // The picked day's walk-in card money of this branch: the prices of the
+  // walk-in card policies CREATED that day, added together - exactly the figure
+  // the Daily report shows as "Balance from walk-ins card" (same server rows,
+  // summed with the same helper) and exactly the list the card opens. It follows
+  // the day picker like every other card of this column, so walking the dates
+  // back shows what each day collected by card instead of one running balance.
+  //
+  // An annulled card policy still counts at the price it was sold for: the
+  // server sends the walk-in card rows at their full price, so the card, the
+  // heading of the list and the Daily report line can never disagree.
+  const dayWalkInCard = cashRowsTotal(daily.cardPayments);
+  cardCard = el("div", null, {
+    class: "balance-card",
+    title: t("cardBalanceHint"),
+  });
   cardCard.appendChild(el("h3", t("cardBalance")));
-  cardCard.appendChild(el("p", money(data.cardBalance), { class: "big" }));
+  fillBalanceCard(cardCard, dayWalkInCard);
   leftCol.appendChild(cardCard);
 
   // Cash from brokers: the money brokers handed over at this branch on the
@@ -6406,10 +6419,11 @@ async function currentCashView(overrideBranch, overrideDate) {
   );
   activateCashCard(
     cardCard,
-    // The card balance is the sum of the walk-in card policies of the picked
-    // day, so the card opens exactly that list.
+    // The Card balance card is the sum of the walk-in card policies of the
+    // picked day, so the card opens exactly that list - and it stays clickable
+    // whenever the list has rows, even if their prices add up to zero.
     cardInsurancesSection,
-    Number(data.cardBalance) !== 0
+    hasNonZeroCash(dayWalkInCard) || (data.cardInsurances || []).length > 0
   );
   activateCashCard(
     expensesCard,
@@ -7299,6 +7313,22 @@ function movementHasInsurance(movement) {
   );
 }
 
+// Movement types a person types in by hand: the money the broker actually paid
+// (a balance top-up - "increase" - or a hand-over to the owner). No policy
+// stands behind those rows, so the row IS the record and correcting it means
+// editing the row itself - unlike a policy-derived row (corrected on the
+// insurance, see movementHasInsurance above) or a retired reduce/adjust row
+// (legacy history that never moves the balance). Mirrors the manual payments of
+// InsuranceServer/Requests/Brokers.js.
+const MANUAL_MOVEMENT_TYPES = new Set(["increase", "handover"]);
+
+function movementIsManualPayment(movement) {
+  if (!movement) return false;
+  return MANUAL_MOVEMENT_TYPES.has(
+    String(movement.Type ?? "").trim().toLowerCase()
+  );
+}
+
 // Label for a broker balance movement type (policy, annulment, deletion,
 // price_change, increase, reduce, adjust). Unknown types are shown as they are.
 function movementTypeLabel(type) {
@@ -7596,10 +7626,12 @@ function renderBrokerHistory(broker, data, page, date = "", includeDeleted = fal
 
   // Admins can remove a single movement; workers and broker clients only read
   // the history, so the action column stays hidden for them - except for the
-  // hover "Edit insurance" above: a movement that belongs to a policy is
-  // corrected on the INSURANCE, which is what the money actually follows (see
-  // openInsuranceEditorForRow). There is deliberately no second, always-visible
-  // "Edit" on a policy row: it would open the same editor.
+  // hover pencils above: a movement that belongs to a policy is corrected on
+  // the INSURANCE, which is what the money actually follows (see
+  // openInsuranceEditorForRow), and a top-up or a hand-over - money the broker
+  // paid by hand, with no policy behind it - is corrected on its own row (see
+  // brokerHistoryEditForm). Neither is an always-visible "Edit": the pencil only
+  // appears on hover, so a row cannot be opened by a stray click.
   const refreshHistory = () =>
     brokerHistoryView(broker, page, date, includeDeleted);
   const historyActions = (m) => {
@@ -7614,6 +7646,21 @@ function renderBrokerHistory(broker, data, page, date = "", includeDeleted = fal
         hover: true,
         icon: "✎",
         onClick: () => openInsuranceEditorForRow(m, refreshHistory),
+      });
+    } else if (movementIsManualPayment(m) && userRole === "1") {
+      // Money the broker paid on its own (a top-up or a hand-over) has no policy
+      // behind it: the row itself is the record, so the same hover pencil
+      // corrects THAT row - the amount, the reason, the author and, on a
+      // hand-over, who received it and which day and clock it belongs to. Only
+      // an admin may correct a movement (PATCH /brokers/:id/history/:movementId
+      // requires it); anything else needs the row deleted and recorded again.
+      rowActions.push({
+        label: t("editMovement"),
+        class: "edit",
+        hover: true,
+        icon: "✎",
+        onClick: () =>
+          brokerHistoryEditForm(broker, m, page, date, includeDeleted),
       });
     }
     if (userRole !== "1") return rowActions;

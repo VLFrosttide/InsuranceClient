@@ -973,10 +973,10 @@ const I18N = {
     cardPaymentsHint:
       "Card payments collected at this branch on this day.",
     cardBalanceHint:
-      "This branch's live card balance: the walk-in card policies since its last reset (an “End shift” clears it together with the drawer).",
+      "The prices of this branch's walk-in card insurances created on the selected day, added together (an annulled one counts at the price it was sold for). This is the same money as “Balance from walk-ins card” in the Daily report, and the card opens that list.",
     cardInsurances: "Walk-in card insurances",
     cardInsurancesHint:
-      "Walk-in policies paid by card at this branch on the selected day. The Card balance card opens this list.",
+      "Walk-in policies paid by card at this branch on the selected day. The Card balance card shows their total and opens this list.",
     brokerBalanceTotal: "Broker balance total",
     brokerBalanceTotalHint:
       "Money funded from a broker's balance at this branch on this day (email policies).",
@@ -2330,10 +2330,10 @@ const I18N = {
     cardPaymentsHint:
       "Плащания с карта, събрани в този клон на този ден.",
     cardBalanceHint:
-      "Текущият баланс на картата за този клон: застраховките с карта на място от последното нулиране („Завърши смяна“ го изчиства заедно с касата).",
+      "Цените на застраховките с карта на място, създадени в този клон на избрания ден, събрани заедно (анулирана се брои с цената, на която е продадена). Това са същите пари като „Баланс от плащания с карта на място“ в Дневния отчет, а картата отваря този списък.",
     cardInsurances: "Застраховки с карта (на място)",
     cardInsurancesHint:
-      "Застраховки на място, платени с карта в този клон на избрания ден. Картата „Баланс на картата“ отваря този списък.",
+      "Застраховки на място, платени с карта в този клон на избрания ден. Картата „Баланс карта“ показва общата им сума и отваря този списък.",
     brokerBalanceTotal: "Общ баланс на брокери",
     brokerBalanceTotalHint:
       "Пари, финансирани от баланс на брокер, в този клон на този ден (застраховки по имейл).",

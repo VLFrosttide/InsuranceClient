@@ -99,6 +99,36 @@ check("Card balance is a card that opens the walk-in card list", () => {
   );
 });
 
+check("Card balance shows the picked day's walk-in card money", () => {
+  ok(
+    flat.includes("const dayWalkInCard = cashRowsTotal(daily.cardPayments)"),
+    "the branch's walk-in card rows of the shown day are added up"
+  );
+  ok(
+    flat.includes("fillBalanceCard(cardCard, dayWalkInCard)"),
+    "the total is rendered per currency, like Available cash"
+  );
+  ok(
+    !flat.includes("money(data.cardBalance)"),
+    "the live since-last-reset balance is no longer shown"
+  );
+  ok(
+    /activateCashCard\(\s*cardCard,[\s\S]{0,400}?hasNonZeroCash\(dayWalkInCard\)/.test(
+      WORKPAGE
+    ),
+    "the card opens the very list it sums"
+  );
+  ok(
+    flatCommon.includes("same money as “Balance from walk-ins card”"),
+    "the hint names the Daily report line it matches"
+  );
+  ok(
+    flat.includes("const walkInCard = cashRowsTotal(dailyAll.cardPayments)") &&
+      !flat.includes("const walkInCard = cashRowsTotal(daily.cardPayments)"),
+    "the Daily report line stays country-wide, the card stays branch-scoped"
+  );
+});
+
 check("Transactions is the first table on the page", () => {
   const view = WORKPAGE.indexOf("async function currentCashView(");
   const start = WORKPAGE.indexOf("Content.replaceChildren(", view);
