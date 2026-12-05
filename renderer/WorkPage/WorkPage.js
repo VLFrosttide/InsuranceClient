@@ -40,8 +40,9 @@ let emailSearchQuery = "";
 // The emails the server handled today (completed, dismissed or read outside the
 // app). They are read-only and only shown while the worker searches: a lookup,
 // not part of the queue (see emailArchive.js). Refreshed with every list_emails
-// answer.
-let archivedEmails = [];
+// answer, and seeded from the copy this PC cached last time so the search
+// answers the moment the app opens - before the socket has answered.
+let archivedEmails = emailArchiveCacheLoad(localStorage);
 
 // Typing in the search field asks the server for a fresh archive, but only once
 // per short pause instead of once per keystroke.
@@ -489,16 +490,18 @@ async function declineRequest(request, button) {
 function upsertRequestCard(request) {
   if (!request || !request.id) return;
   const id = Number(request.id);
+  // A tombstone: the broker deleted the request, or the daily sweep removed an
+  // expired one. There is no request to show, only an id to forget.
+  if (request.deleted === true) {
+    dropRequestCard(id);
+    return;
+  }
   // A decided request is no longer queue work: its card is hidden and only kept
   // (for the search) while its day is still today. Once the date has changed it
   // is gone for good, so no card is built for it - and a card left over from
   // yesterday is dropped here.
   if (requestCardState(request) === REQUEST_CARD_EXPIRED) {
-    const stale = requestCards.get(id);
-    if (stale) {
-      stale.node.remove();
-      requestCards.delete(id);
-    }
+    dropRequestCard(id);
     return;
   }
   const existing = requestCards.get(id);
@@ -510,6 +513,19 @@ function upsertRequestCard(request) {
   } else {
     requestCards.set(id, { request, node });
   }
+}
+
+// Take one card off the dashboard and forget it. The request stopped existing
+// for this view: the broker deleted it, the daily sweep removed it, or the
+// server no longer lists it (withdrawn, or decided on another PC).
+function dropRequestCard(id) {
+  const key = Number(id);
+  if (!Number.isInteger(key) || key <= 0) return false;
+  const entry = requestCards.get(key);
+  if (!entry) return false;
+  entry.node.remove();
+  requestCards.delete(key);
+  return true;
 }
 
 // Drop the cards of decided requests whose day has passed. They must not be on
@@ -544,12 +560,11 @@ async function loadBrokerRequests() {
       seen.add(Number(request.id));
       upsertRequestCard(request);
     }
-    // A request that is no longer listed (withdrawn by the broker, or handled
-    // elsewhere) must not keep a card on screen.
-    for (const [id, entry] of Array.from(requestCards.entries())) {
+    // A request that is no longer listed (withdrawn by the broker, handled
+    // elsewhere, deleted, or swept) must not keep a card on screen.
+    for (const id of Array.from(requestCards.keys())) {
       if (seen.has(id)) continue;
-      entry.node.remove();
-      requestCards.delete(id);
+      dropRequestCard(id);
     }
     renderEmailCardsIfVisible();
   } catch (err) {
@@ -1675,7 +1690,8 @@ function reconcileEmailCards(serverEmails, archived) {
 // Keep today's archive in step with the server. Emails that are live cards again
 // are dropped (the server re-surfaced a released email), and so is anything
 // waiting in the outbox: a policy saved offline is already handled and must not
-// come back as a lookup result.
+// come back as a lookup result. The answer is also cached on this PC, so the
+// search works from the first second of the next start (emailArchive.js).
 function reconcileArchivedEmails(list) {
   const skip = new Set(outboxEmailIds());
   for (const entry of emailCards.values()) {
@@ -1684,6 +1700,7 @@ function reconcileArchivedEmails(list) {
     }
   }
   archivedEmails = emailArchiveEntries(list, { skipIds: skip });
+  emailArchiveCacheSave(localStorage, list);
 }
 
 // The server rebuilds a broker's balance on every change (policy sold, edited,
@@ -1723,6 +1740,13 @@ function setupEmailSocket() {
     },
     request_updated: (msg) => {
       upsertRequestCard(msg.data);
+      renderEmailCardsIfVisible();
+    },
+    // The broker deleted the request, or the daily sweep removed an expired one:
+    // the card leaves this dashboard at once, exactly as it left the broker's
+    // list. Without this it would linger until the next list refresh.
+    request_deleted: (msg) => {
+      dropRequestCard(msg.data && msg.data.id);
       renderEmailCardsIfVisible();
     },
     auth_ok: () => {

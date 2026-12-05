@@ -120,3 +120,93 @@ function emailArchiveSnippet(body, max) {
   const space = cut.lastIndexOf(" ");
   return `${space > limit * 0.6 ? cut.slice(0, space) : cut}…`;
 }
+
+// ---------------------------------------------------------------------------
+// The copy kept on this PC
+// ---------------------------------------------------------------------------
+// The dashboard keeps today's archive in memory, so the search answers straight
+// away while the app is open. This copy is what makes it answer as soon as the
+// app starts (before the WebSocket has answered list_emails) and keeps it
+// working while the server cannot be reached. It is only ever a cache: every
+// list_emails answer replaces it, and the same 24-hour filter runs when it is
+// read back, so yesterday's mail can never appear from a stale copy.
+//
+// The two limits guard the browser's storage quota: only the newest entries are
+// kept, and each body is cut down to more than the read-only card shows (its
+// 180-character snippet) while still holding enough text for the search to
+// match. A cache that cannot be written is dropped silently - losing it may
+// never break the dashboard.
+const EMAIL_ARCHIVE_CACHE_KEY = "emailArchiveCache";
+const EMAIL_ARCHIVE_CACHE_LIMIT = 200;
+const EMAIL_ARCHIVE_CACHE_BODY_LIMIT = 4000;
+
+/**
+ * Write today's archive to `storage` (window.localStorage in the dashboard).
+ *
+ * @param {Storage|*} storage  Anything with setItem/removeItem.
+ * @param {Array} list  The `archived` payload of list_emails.
+ * @param {{now?: number, maxAgeMs?: number, skipIds?: Set<string>|string[],
+ *   limit?: number}} [options]
+ * @returns {number} How many entries were written (0 when storage refused).
+ */
+function emailArchiveCacheSave(storage, list, options) {
+  if (!storage || typeof storage.setItem !== "function") return 0;
+  const opts = options || {};
+  const limit =
+    Number.isFinite(opts.limit) && opts.limit > 0
+      ? Math.floor(opts.limit)
+      : EMAIL_ARCHIVE_CACHE_LIMIT;
+  const entries = emailArchiveEntries(list, opts).slice(0, limit);
+
+  const items = entries.map((entry) => {
+    const email = { ...entry.email };
+    if (
+      typeof email.body === "string" &&
+      email.body.length > EMAIL_ARCHIVE_CACHE_BODY_LIMIT
+    ) {
+      email.body = email.body.slice(0, EMAIL_ARCHIVE_CACHE_BODY_LIMIT);
+    }
+    // The shape list_emails sends, so the cache round-trips through the same
+    // emailArchiveEntries() filter the live payload goes through.
+    return { ...email, archivedAt: entry.archivedAt, archivedStatus: entry.status };
+  });
+
+  try {
+    storage.setItem(EMAIL_ARCHIVE_CACHE_KEY, JSON.stringify(items));
+  } catch (err) {
+    // Full or disabled storage: nobody needs this copy, so give the space back
+    // and stay on the server's payload.
+    try {
+      storage.removeItem(EMAIL_ARCHIVE_CACHE_KEY);
+    } catch (ignored) {
+      // ignore
+    }
+    return 0;
+  }
+  return items.length;
+}
+
+/**
+ * Read the archive cached on this PC, already filtered like a fresh payload.
+ *
+ * @param {Storage|*} storage
+ * @param {{now?: number, maxAgeMs?: number, skipIds?: Set<string>|string[]}} [options]
+ * @returns {Array<{messageId: string, email: object, status: string, archivedAt: number}>}
+ */
+function emailArchiveCacheLoad(storage, options) {
+  if (!storage || typeof storage.getItem !== "function") return [];
+  let raw;
+  try {
+    raw = storage.getItem(EMAIL_ARCHIVE_CACHE_KEY);
+  } catch (err) {
+    return [];
+  }
+  if (!raw) return [];
+  let items;
+  try {
+    items = JSON.parse(raw);
+  } catch (err) {
+    return [];
+  }
+  return emailArchiveEntries(items, options);
+}

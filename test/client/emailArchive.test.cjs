@@ -25,6 +25,8 @@ const {
   emailArchiveEntries,
   emailArchiveStatusKey,
   emailArchiveSnippet,
+  emailArchiveCacheLoad,
+  emailArchiveCacheSave,
   emailCardMatchesSearch,
 } = CTX;
 
@@ -63,6 +65,17 @@ function archived(messageId, overrides) {
     archivedAt: NOW - 60 * 1000,
     archivedStatus: "completed",
     ...overrides,
+  };
+}
+
+// A stand-in for window.localStorage: the cache helpers only use these three
+// methods, so the dashboard's real storage is never touched by a test.
+function memoryStorage() {
+  const map = new Map();
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: (k) => map.delete(k),
   };
 }
 
@@ -191,6 +204,113 @@ check("a missing or non-array list is empty", () => {
   eq(emailArchiveEntries(null, { now: NOW }), [], "null");
   eq(emailArchiveEntries(undefined, { now: NOW }), [], "undefined");
   eq(emailArchiveEntries({ messageId: "m1" }, { now: NOW }), [], "object");
+});
+
+// --- the copy kept on this PC (search works before the socket answers) ------
+
+check("the archive is cached locally and read back searchable", () => {
+  const storage = memoryStorage();
+  const saved = emailArchiveCacheSave(
+    storage,
+    [
+      archived("m1"),
+      archived("m2", {
+        archivedAt: NOW - 5 * 60 * 1000,
+        archivedStatus: "dismissed",
+      }),
+    ],
+    { now: NOW }
+  );
+  eq(saved, 2, "both entries written");
+
+  const loaded = emailArchiveCacheLoad(storage, { now: NOW });
+  eq(
+    loaded.map((entry) => entry.messageId),
+    ["m1", "m2"],
+    "newest first"
+  );
+  eq(loaded[0].status, "completed", "status kept");
+  eq(loaded[1].status, "dismissed", "dismissed kept");
+  eq(loaded[0].archivedAt, NOW - 60 * 1000, "handled time kept");
+  eq(
+    emailCardMatchesSearch({ emails: [loaded[1].email] }, "1234"),
+    true,
+    "the cached email still matches the search"
+  );
+});
+
+check("the cached copy still honours the one-day window", () => {
+  const storage = memoryStorage();
+  emailArchiveCacheSave(
+    storage,
+    [archived("fresh", { archivedAt: NOW }), archived("gone", { archivedAt: NOW })],
+    { now: NOW }
+  );
+  // A cache read a day later must not show yesterday's mail: the same prune the
+  // live payload gets runs on the way out.
+  eq(
+    emailArchiveCacheLoad(storage, { now: NOW + DAY_MS + 1000 }).length,
+    0,
+    "expired"
+  );
+  eq(
+    emailArchiveCacheLoad(storage, { now: NOW + DAY_MS - 1000 }).length,
+    2,
+    "still fresh"
+  );
+});
+
+check("only the newest entries are kept", () => {
+  const storage = memoryStorage();
+  const list = ["old", "middle", "new"].map((id, i) =>
+    archived(id, { archivedAt: NOW - (3 - i) * 60 * 1000 })
+  );
+  eq(emailArchiveCacheSave(storage, list, { now: NOW, limit: 2 }), 2, "capped");
+  eq(
+    emailArchiveCacheLoad(storage, { now: NOW }).map((entry) => entry.messageId),
+    ["new", "middle"],
+    "the two most recent"
+  );
+});
+
+check("a long body is cut when cached, so the quota is never filled", () => {
+  const storage = memoryStorage();
+  const long = "x".repeat(9000);
+  emailArchiveCacheSave(storage, [archived("m1", { body: long })], {
+    now: NOW,
+  });
+  const [entry] = emailArchiveCacheLoad(storage, { now: NOW });
+  // Same value as EMAIL_ARCHIVE_CACHE_BODY_LIMIT in renderer/emailArchive.js
+  // (a top-level `const` is not exposed on the vm context).
+  eq(entry.email.body.length, 4000, "body trimmed");
+  eq(emailCardMatchesSearch({ emails: [entry.email] }, "xxxxxxx"), true, "searchable");
+});
+
+check("a full or disabled storage never breaks the dashboard", () => {
+  const full = {
+    getItem: () => null,
+    setItem: () => {
+      throw new Error("quota");
+    },
+    removeItem: () => {},
+  };
+  eq(emailArchiveCacheSave(full, [archived("m1")], { now: NOW }), 0, "save reports 0");
+  const broken = {
+    getItem: () => {
+      throw new Error("denied");
+    },
+  };
+  eq(emailArchiveCacheLoad(broken), [], "load is empty");
+  eq(emailArchiveCacheLoad(null), [], "no storage");
+  eq(emailArchiveCacheSave(undefined, [archived("m1")]), 0, "no storage on save");
+});
+
+check("an unreadable cache is ignored", () => {
+  const storage = memoryStorage();
+  storage.setItem("emailArchiveCache", "{not json");
+  eq(emailArchiveCacheLoad(storage, { now: NOW }), [], "corrupt copy");
+  storage.setItem("emailArchiveCache", "{}");
+  eq(emailArchiveCacheLoad(storage, { now: NOW }), [], "not a list");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
