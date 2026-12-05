@@ -7,10 +7,12 @@ counting as a normal one, because nothing has been refunded yet.
 
 ## Why a request is not an annulment
 
-An annulment is a money movement: the price minus the tax is refunded through
-the channel the policy was paid through (cash drawer, card balance, broker
-balance). All of that depends on the tax and on the fault, which only an admin
-may decide. So a request stores **no** tax, **no** fault and moves **no** money:
+An annulment is a money movement: the price is refunded through the channel the
+policy was paid through (cash drawer, card balance, broker balance), minus the
+tax only when the party at fault is the one whose money the channel holds (see
+"Who keeps the tax" below). All of that depends on the tax and on the fault,
+which only an admin may decide. So a request stores **no** tax, **no** fault and
+moves **no** money:
 
 | Column | Meaning |
 | --- | --- |
@@ -24,6 +26,27 @@ lists keep counting the policy at its price - the money is still held. The only
 visible difference is the status ("Annulled · awaiting decision") and the amber
 row tint (`tr.row-annul-pending`).
 
+## Who keeps the tax
+
+The tax is kept back from the money of the party AT FAULT, and the only party
+whose money the policy's channel holds is the **broker**:
+
+| Payer | Refund through the channel | Where the tax goes |
+| --- | --- | --- |
+| `broker` | price - tax | the broker's balance and the Broker part keep it |
+| `worker` | the WHOLE price | the payroll of the policy's author (a mistake) |
+| `none` | the WHOLE price | nowhere - a no-fault annulment is free |
+
+So an employee-fault annulment - the one the payroll is docked for - never
+raises the branch's cash: it is not counted in current cash, available cash, the
+Daily report's "Balance from walk-ins cash" or the card/broker figures, because
+the drawer/card/broker balance gave the customer the whole price back. The tax
+is collected exactly once, out of the employee's salary. `annulmentRefund` and
+`annulledChannelAmount` in `Requests/TierEndpoints.js` are the only place this
+rule lives; the cash sums (`Requests/CurrentCash.js`, `Requests/Reports.js`) and
+the client (`policyLedgerAmount`, the refund previews in `WorkPage.js`) mirror
+it.
+
 ## Endpoints
 
 | Route | Who | What |
@@ -31,7 +54,7 @@ row tint (`tr.row-annul-pending`).
 | `POST /insurances/:blancNumber/annul` | role 2 | flags `AnnulPending = 1`; the payer/tax in the body are ignored |
 | `POST /insurances/:blancNumber/annul` | role 1 | unchanged: decides and refunds in one call |
 | `GET /admin/annulments` | admin | the waiting policies, oldest first, with the 1/9 suggestion and the author's payroll card |
-| `POST /admin/annulments/:blancNumber` | admin | decides `{ payer, fee }`: stores both, refunds, returns the broker's money, writes the payroll mistake |
+| `POST /admin/annulments/:blancNumber` | admin | decides `{ payer, fee }`: stores both, refunds the whole price unless the broker pays the tax, returns the broker's money, writes the payroll mistake |
 | `DELETE /admin/annulments/:blancNumber` | admin | refuses the request (only the flag is cleared - nothing was refunded) |
 
 The decision is validated server-side: it only runs while `AnnulPending = 1` and
@@ -52,7 +75,8 @@ at 0, and the figure that was typed comes back if another payer is chosen again.
 
 When the employee is at fault (`payer = "worker"`) and the tax is above `0`, the
 decision writes the tax as a **mistake** on the payroll of the policy's author
-(`insurance.Author`):
+(`insurance.Author`) - and, because the tax is then not kept from the refund,
+this is the ONLY place the money is collected:
 
 * the amount is the tax, the description (`Reason`) is the **blanc number**;
 * the day is `AnnulRequestedAt`, so approving a few days later never moves the

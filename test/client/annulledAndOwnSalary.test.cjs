@@ -59,6 +59,18 @@ const ANNULLED_START = WORKPAGE.indexOf(
 const ANNULLED_END = WORKPAGE.indexOf("function syncLangButton()", ANNULLED_START);
 const ANNULLED_SECTION = WORKPAGE.slice(ANNULLED_START, ANNULLED_END);
 
+// The admin's own annul dialog (the one the Annul button opens): it previews the
+// refund the tax leaves for the customer.
+const ANNUL_FORM_START = WORKPAGE.indexOf("function openAnnulForm(");
+const ANNUL_FORM_END = WORKPAGE.indexOf("// Admin views", ANNUL_FORM_START);
+const ANNUL_FORM_SECTION = WORKPAGE.slice(ANNUL_FORM_START, ANNUL_FORM_END);
+
+// What a policy row shows in a cash ledger (the card/cash lists of the Current
+// cash tab and the combined Transactions table).
+const LEDGER_START = WORKPAGE.indexOf("function policyLedgerAmount(");
+const LEDGER_END = WORKPAGE.indexOf("\n// The Transactions table is the day's full ledger", LEDGER_START);
+const LEDGER_SECTION = WORKPAGE.slice(LEDGER_START, LEDGER_END);
+
 // The two language blocks of the I18N dictionary.
 const enStart = COMMON.indexOf("  en: {");
 const bgStart = COMMON.indexOf("  bg: {");
@@ -159,6 +171,19 @@ const STUBS = `
   async function api(url, options) { return __api(url, options); }
   function appConfirm() { return Promise.resolve(__confirmAnswer); }
   const Content = { children: [], replaceChildren(...kids) { this.children = kids; } };
+  // The annul dialog's neighbours in WorkPage.js.
+  const ANNUL_FEE_IN_EFFECT = 9;
+  const ANNUL_FEE_NOT_IN_EFFECT = 1;
+  let __modal = null;
+  function isPolicyInEffect(item) { return Boolean(item && item.StartDate); }
+  function field(label, control) {
+    const wrap = el("div", null, { class: "field" });
+    wrap.appendChild(el("label", label));
+    wrap.appendChild(control);
+    return wrap;
+  }
+  function openModal(title, form) { __modal = { title, form }; }
+  function closeModal() { __modal = null; }
 `;
 
 const renderContext = () => {
@@ -167,8 +192,12 @@ const renderContext = () => {
   vm.runInContext(CORE, ctx, { filename: "salary-core.js" });
   ok(SALARY_SECTION.length > 0, "the salary section is found");
   ok(ANNULLED_SECTION.length > 0, "the annulled section is found");
+  ok(ANNUL_FORM_SECTION.length > 0, "the annul dialog is found");
+  ok(LEDGER_SECTION.length > 0, "the ledger amount helper is found");
   vm.runInContext(SALARY_SECTION, ctx, { filename: "WorkPage-salaries.js" });
   vm.runInContext(ANNULLED_SECTION, ctx, { filename: "WorkPage-annulled.js" });
+  vm.runInContext(ANNUL_FORM_SECTION, ctx, { filename: "WorkPage-annul-form.js" });
+  vm.runInContext(LEDGER_SECTION, ctx, { filename: "WorkPage-ledger-amount.js" });
   vm.runInContext(STUBS, ctx, { filename: "stubs.js" });
   ctx.__toasts = [];
   ctx.__confirmAnswer = true;
@@ -421,7 +450,18 @@ const PENDING = {
     tax.value = "12,50";
     fire(tax, "input");
     const note = findClass(card, "annulled-decision-note")[0];
-    ok(note.text.includes("87.50 EUR"), "the refund follows the typed tax");
+    // The default fault of a walk-in policy is the employee, whose tax is docked
+    // from the salary - so the whole price goes back and the box only sets the
+    // deduction, never the refund.
+    ok(note.text.includes("100.00 EUR"), "the whole price is refunded to a walk-in");
+    // With the BROKER at fault the tax IS kept from the refund.
+    const fault = collect(card, "select")[0];
+    fault.value = "broker";
+    fire(fault, "change");
+    ok(
+      findClass(card, "annulled-decision-note")[0].text.includes("87.50 EUR"),
+      "a broker's tax is kept from the refund"
+    );
     const submit = collect(card, "button").find(
       (button) => button.text === "annulled.submit"
     );
@@ -529,6 +569,84 @@ const PENDING = {
     );
     ok(del, "the request is deleted");
     eq(del.url, "/admin/annulments/2223334", "by its blanc number");
+  });
+
+  await check("the annul dialog refunds the whole price unless the broker pays", () => {
+    const ctx = renderContext();
+    run(ctx, 'userRole = "1";');
+    run(ctx, "openAnnulForm(__policy, null)", {
+      __policy: {
+        BlancNumber: "1234567",
+        Price: "100.00",
+        CurrencyType: "EUR",
+        StartDate: "2026-01-01",
+        PaymentType: "Cash",
+        Annulled: 0,
+      },
+    });
+    const form = run(ctx, "__modal.form");
+    ok(form, "the dialog opens");
+    const refundLine = findClass(form, "big")[0];
+    const payer = collect(form, "select")[0];
+    const fee = collect(form, "input")[0];
+
+    // The dialog opens with the broker as the payer, so the tax IS kept from
+    // the refund (the suggested 9 pre-fills the box).
+    eq(payer.value, "broker", "the payer starts as the broker");
+    eq(fee.value, "9", "the suggested tax pre-fills the box");
+    eq(refundLine.text, "annulRefund: 91.00 EUR", "the broker's tax is kept");
+
+    // An employee-fault annulment docks the tax from the salary instead, so the
+    // customer gets the whole price back - the drawer keeps no cash.
+    payer.value = "worker";
+    fire(payer, "change");
+    eq(refundLine.text, "annulRefund: 100.00 EUR", "a worker's tax is not kept");
+
+    payer.value = "none";
+    fire(payer, "change");
+    eq(refundLine.text, "annulRefund: 100.00 EUR", "no fault refunds everything");
+  });
+
+  await check("a cash ledger shows no money for an employee-fault annulment", () => {
+    const ctx = renderContext();
+    // An active policy is its price.
+    eq(
+      run(ctx, "policyLedgerAmount(__p)", {
+        __p: { Price: "100.00", Annulled: 0 },
+      }),
+      100,
+      "an active policy contributes its price"
+    );
+    // Only a broker's tax is money the channel kept.
+    eq(
+      run(ctx, "policyLedgerAmount(__p)", {
+        __p: { Price: "9.00", Annulled: 1, AnnulReason: "broker", AnnulFee: 9 },
+      }),
+      9,
+      "a broker's tax is the kept money"
+    );
+    // A row from before the fee column: its price IS the tax.
+    eq(
+      run(ctx, "policyLedgerAmount(__p)", {
+        __p: { Price: "7.00", Annulled: 1, AnnulReason: "broker", AnnulFee: null },
+      }),
+      7,
+      "a legacy broker row falls back to its price"
+    );
+    eq(
+      run(ctx, "policyLedgerAmount(__p)", {
+        __p: { Price: "9.00", Annulled: 1, AnnulReason: "worker", AnnulFee: 9 },
+      }),
+      0,
+      "an employee's tax never becomes cash"
+    );
+    eq(
+      run(ctx, "policyLedgerAmount(__p)", {
+        __p: { Price: "0.00", Annulled: 1, AnnulReason: "none", AnnulFee: 0 },
+      }),
+      0,
+      "a no-fault annulment left nothing behind"
+    );
   });
 
   await check("an employee's annulment dialog has no tax and no fault", () => {

@@ -396,7 +396,7 @@ const I18N = {
     "annulled.notInEffect": "not started yet",
     "annulled.tax": "Annulment tax",
     "annulled.taxHint":
-      "Type the amount to keep from the refund - any number, decimals allowed. Empty keeps the suggestion. No fault is always free.",
+      "Type the amount to keep from the refund - any number, decimals allowed. Empty keeps the suggestion. No fault is always free. Only a broker's tax is kept from the refund; a worker's tax is docked from their salary instead, so the whole price goes back to the customer.",
     "annulled.fault": "At fault",
     "annulled.submit": "Submit decision",
     "annulled.submitting": "Submitting…",
@@ -952,7 +952,7 @@ const I18N = {
       "Money funded from a broker's balance by the policies created on this day.",
     balanceFromWalkInsCash: "Balance from walk-ins cash",
     balanceFromWalkInsCashHint:
-      "The price of the walk-in policies paid in cash on this day (annulled ones count with their annulment fee).",
+      "The price of the walk-in policies paid in cash on this day (an annulled one counts with the annulment fee only when a broker paid it - a fee charged to an employee comes off the salary, so it never shows up as cash here).",
     balanceFromWalkInsCard: "Balance from walk-ins card",
     balanceFromWalkInsCardHint:
       "The prices of all walk-in policies paid by card on this day, added together.",
@@ -1012,7 +1012,7 @@ const I18N = {
     annulFee: "Fee",
     annulRefund: "Refund",
     annulFeeNote:
-      "The fee is typed by hand: 1 (not started yet) or 9 (already in effect) is only a suggestion - type the amount you actually charge. No fault: no fee.",
+      "The fee is typed by hand: 1 (not started yet) or 9 (already in effect) is only a suggestion - type the amount you actually charge. No fault: no fee. Only a broker's fee is kept from the refund: a fee charged to a worker is docked from their salary, so the whole price goes back and no cash is kept.",
     annulFeeSetNote:
       "The fee you leave here is stored exactly as shown, and a later correction (start date, car number...) never changes it.",
     annulFeeInvalid: "Fee must be a non-negative number.",
@@ -1743,7 +1743,7 @@ const I18N = {
     "annulled.notInEffect": "още не е започнала",
     "annulled.tax": "Такса за анулиране",
     "annulled.taxHint":
-      "Въведете сумата, която се задържа от връщането - произволно число, може и с десетични. Празно поле оставя предложената такса. Без вина такса не се дължи.",
+      "Въведете сумата, която се задържа от връщането - произволно число, може и с десетични. Празно поле оставя предложената такса. Без вина такса не се дължи. От връщането се задържа само такса на брокер; таксата на служител се удържа от заплатата му, затова на клиента се връща цялата сума.",
     "annulled.fault": "Виновен",
     "annulled.submit": "Потвърди решението",
     "annulled.submitting": "Изпращане…",
@@ -2312,7 +2312,7 @@ const I18N = {
       "Пари, финансирани от баланс на брокер чрез застраховките, създадени на този ден.",
     balanceFromWalkInsCash: "Баланс от плащания в брой на място",
     balanceFromWalkInsCashHint:
-      "Цената на застраховките на място, платени в брой на този ден (анулираните се броят с таксата за анулиране).",
+      "Цената на застраховките на място, платени в брой на този ден (анулирана се брои с таксата за анулиране само когато брокер я е платил - такса, начислена на служител, се удържа от заплатата и не се показва като кеш).",
     balanceFromWalkInsCard: "Баланс от плащания с карта на място",
     balanceFromWalkInsCardHint:
       "Цените на всички застраховки на място, платени с карта на този ден, събрани заедно.",
@@ -2372,7 +2372,7 @@ const I18N = {
     annulFee: "Такса",
     annulRefund: "Възстановена сума",
     annulFeeNote:
-      "Таксата се въвежда ръчно: 1 (още не е започнала) или 9 (вече е в сила) е само предложение - въведете сумата, която реално взимате. Без вина: без такса.",
+      "Таксата се въвежда ръчно: 1 (още не е започнала) или 9 (вече е в сила) е само предложение - въведете сумата, която реално взимате. Без вина: без такса. От възстановената сума се задържа само такса на брокер: такса, начислена на служител, се удържа от заплатата му, затова се връща цялата сума и не остава кеш.",
     annulFeeSetNote:
       "Таксата, която оставите тук, се записва точно както е показана и по-късна корекция (начална дата, номер на автомобил...) не я променя.",
     annulFeeInvalid: "Таксата трябва да е неотрицателно число.",

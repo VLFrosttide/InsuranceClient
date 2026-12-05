@@ -2142,15 +2142,26 @@ function cashTypeLabel(type) {
   return kind;
 }
 
-// The money a policy row contributes to a ledger: its price while active, or
-// just the annulment fee once annulled. A walk-in policy writes no row to
-// cash_transactions, so the combined Transactions table reads it from the
-// policy itself.
+// The money a policy row contributes to a cash ledger: its price while active,
+// or - once annulled - only the annulment fee the channel actually kept. That
+// fee is kept only when the BROKER paid it; an employee-fault tax is docked from
+// the payroll and a no-fault annulment is free, so both refunded the whole price
+// and left nothing behind (the server sums cash the same way, see
+// annulledChannelAmount in the server's TierEndpoints.js). A walk-in policy
+// writes no row to cash_transactions, so the combined Transactions table reads
+// it from the policy itself.
 function policyLedgerAmount(policy) {
   if (!policy) return 0;
-  return Number(policy.Annulled) === 1
-    ? Number(policy.AnnulFee) || 0
-    : Number(policy.Price) || 0;
+  if (Number(policy.Annulled) !== 1) return Number(policy.Price) || 0;
+  const payer = String(policy.AnnulReason || "").trim().toLowerCase();
+  if (payer !== "broker") return 0;
+  // A row from before the fee column has no stored tax: its price IS the tax
+  // while it is annulled, so that is what the channel kept (same fallback as
+  // annulledChannelAmount on the server).
+  const raw = policy.AnnulFee;
+  const fee =
+    raw === null || raw === undefined || raw === "" ? NaN : Number(raw);
+  return Number.isFinite(fee) ? fee : Number(policy.Price) || 0;
 }
 
 // One row of the combined Transactions table for an insurance policy.
@@ -4021,12 +4032,6 @@ function openAnnulForm(insurance, onDone) {
       : insurance.Price;
   const price = Number(salePrice) || 0;
   const currency = insurance.CurrencyType || "";
-  // A broker-linked (email) policy is funded by the broker's own balance, so its
-  // refund goes back to the broker rather than out of the cash drawer / card.
-  const isBrokerLinked =
-    insurance.BrokerId !== null &&
-    insurance.BrokerId !== undefined &&
-    insurance.BrokerId !== "";
 
   // The suggested fee (1 before the start date, 9 once it is in effect). It only
   // PRE-FILLS the field below: the fee that gets stored is the one a person
@@ -4099,14 +4104,15 @@ function openAnnulForm(insurance, onDone) {
     // No fault is always free; otherwise the suggestion (or the typed fee).
     const noFault = payerSelect.value === "none";
     const fee = previewFee();
-    // The broker is refunded the full price unless the broker itself is at
-    // fault, in which case only the price minus the fee comes back. Everyone
-    // else (cash/card) always gets price - fee.
-    const refund = isBrokerLinked
-      ? payerSelect.value === "broker"
+    // The fee is kept back from the refund ONLY when the broker pays it. An
+    // employee-fault annulment docks the tax from the payer's salary instead (a
+    // payroll mistake), and a no-fault one is free, so both give the whole price
+    // back - the tax must never stay in the cash drawer / card balance as extra
+    // cash. Mirrors annulmentRefund in the server's TierEndpoints.js.
+    const refund =
+      payerSelect.value === "broker"
         ? Math.max(0, Math.round((price - fee) * 100) / 100)
-        : price
-      : Math.max(0, Math.round((price - fee) * 100) / 100);
+        : price;
     // The status line explains the SUGGESTION. A policy that already has a fee
     // keeps it, so the suggested 1/9 is only explained when the field starts
     // from it - otherwise the line would sit next to a different fee.
@@ -14741,7 +14747,14 @@ function annulledDecisionNode(row, info) {
 
   function refreshNote() {
     const fee = currentFee();
-    const refund = Math.max(0, Math.round((info.price - fee) * 100) / 100);
+    // Only a broker-fault annulment keeps the tax back from the refund; an
+    // employee-fault one docks it from the payroll and a no-fault one is free,
+    // so both give the whole price back - the drawer/card balance never keeps
+    // the tax. Mirrors annulmentRefund in the server's TierEndpoints.js.
+    const refund =
+      fault.value === "broker"
+        ? Math.max(0, Math.round((info.price - fee) * 100) / 100)
+        : info.price;
     const parts = [
       fmt(t("annulled.suggested"), {
         fee: `${money(Number(row.SuggestedFee ?? 0))} ${info.currency}`,

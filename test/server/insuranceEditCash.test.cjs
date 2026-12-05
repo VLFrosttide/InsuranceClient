@@ -1555,13 +1555,15 @@ async function patch(body, opts = {}) {
     eq(r.status, 200, "status");
     eq(r.body.fee, 1, "fee");
     eq(r.body.inEffect, false, "not in effect");
-    eq(r.body.refund, 99, "refund = price - fee");
+    // The worker pays the fee out of their salary, so the drawer gives back the
+    // whole price - the fee never stays in it as cash.
+    eq(r.body.refund, 100, "the whole price leaves the drawer");
     eq(r.storedFee, 1, "stored fee");
     eq(r.storedPayer, "worker", "stored payer");
     eq(
       r.movements,
-      ["cash reduce 99 EUR @ Офис Харманли (Annul 1234567) by admin1"],
-      "refund leaves the drawer"
+      ["cash reduce 100 EUR @ Офис Харманли (Annul 1234567) by admin1"],
+      "the full refund leaves the drawer"
     );
   });
 
@@ -1702,7 +1704,7 @@ async function patch(body, opts = {}) {
     );
     eq(r.status, 200, "status");
     eq(r.body.fee, 5, "the typed fee is used");
-    eq(r.body.refund, 95, "refund = price - manual fee");
+    eq(r.body.refund, 100, "a worker's fee is not kept from the refund");
     eq(r.storedFee, 5, "stored fee");
   });
 
@@ -1831,7 +1833,11 @@ async function patch(body, opts = {}) {
     eq(r.status, 200, "status");
     eq(r.row.AnnulReason, "worker", "stored AnnulReason");
     eq(r.row.AnnulFee, 9, "fee stays 9");
-    eq(r.movements, [], "channel movement unchanged (still 9 kept)");
+    eq(
+      r.movements,
+      ["total/Broker reduce 9 EUR @ Офис Харманли (Annul 1234567) by admin1"],
+      "the 9 the broker had kept is refunded to the Broker channel"
+    );
     eq(r.brokerRestores, ["9 -> broker 7"], "broker gets the kept 9 fee back");
   });
 
@@ -1852,11 +1858,18 @@ async function patch(body, opts = {}) {
     eq(r.status, 200, "status");
     eq(r.row.AnnulReason, "broker", "stored AnnulReason");
     eq(r.row.AnnulFee, 9, "fee stays 9");
-    eq(r.movements, [], "channel movement unchanged");
+    eq(
+      r.movements,
+      ["total/Broker increase 9 EUR @ Офис Харманли (Annul 1234567) by admin1"],
+      "the 9 the broker now pays is taken back into the Broker channel"
+    );
     eq(r.brokerRestores, ["-9 -> broker 7"], "broker is now charged the 9 fee");
   });
 
-  await check("an admin changing fault to none refunds the kept fee from the channel", async () => {
+  await check("an admin changing fault to none leaves the drawer alone", async () => {
+    // The tax was the employee's, so it never sat in the drawer: the customer
+    // had the whole price back already and the drawer holds nothing to refund.
+    // Only the payroll mistake is taken back.
     const r = await patch(
       { AnnulReason: "none" },
       {
@@ -1872,11 +1885,7 @@ async function patch(body, opts = {}) {
     eq(r.status, 200, "status");
     eq(r.row.AnnulReason, "none", "stored AnnulReason");
     eq(r.row.AnnulFee, 0, "fee becomes 0");
-    eq(
-      r.movements,
-      ["cash reduce 9 EUR @ Офис Харманли (Annul 1234567) by admin1"],
-      "the kept 9 is refunded out of the drawer"
-    );
+    eq(r.movements, [], "no cash was ever kept, so none is refunded");
   });
 
   await check("changing the fault alone never invents a fee", async () => {
@@ -1951,6 +1960,8 @@ async function patch(body, opts = {}) {
   });
 
   await check("an admin can change the fee of an annulled insurance", async () => {
+    // The employee pays the tax, so the drawer never held it: changing the fee
+    // moves no cash, it only re-amounts the payroll deduction.
     const r = await patch(
       { AnnulFee: 5 },
       {
@@ -1969,11 +1980,7 @@ async function patch(body, opts = {}) {
     eq(r.row.AnnulReason, "worker", "payer unchanged");
     eq(r.row.AnnulFee, 5, "stored fee");
     eq(r.row.Price, 5, "the tax is the new price");
-    eq(
-      r.movements,
-      ["cash reduce 4 EUR @ Офис Харманли (Annul 1234567) by admin1"],
-      "the 4 difference is refunded out of the drawer"
-    );
+    eq(r.movements, [], "a worker's fee never touches the drawer");
   });
 
   await check("raising a zero fee without changing the fault takes effect", async () => {
@@ -1997,8 +2004,8 @@ async function patch(body, opts = {}) {
     eq(r.row.Price, 1, "Price mirrors the fee");
     eq(
       r.movements,
-      ["cash increase 1 EUR @ Офис Харманли (Annul 1234567) by admin1"],
-      "the refund is 1 lower, so 1 comes back into the drawer"
+      [],
+      "the whole price was already refunded, so the drawer does not move"
     );
   });
 
@@ -2202,10 +2209,12 @@ async function patch(body, opts = {}) {
 
   await check("an annulment computes the refund from OriginalPrice, not the tax in Price", async () => {
     // A converted row: Price already holds the previous tax (9), the sale
-    // price lives in OriginalPrice (100). Changing the fee to 5 must refund
-    // 100 - 5 and keep Price in step with the new tax.
+    // price lives in OriginalPrice (100). Deciding the BROKER at fault with a
+    // fee of 5 must refund 100 - 5, and keep Price in step with the new tax.
+    // The row was annulled on the employee's fault, so it had the whole price
+    // back already: the 5 the broker now keeps comes back INTO the drawer.
     const r = await annul(
-      { payer: "worker", fee: 5 },
+      { payer: "broker", fee: 5 },
       {
         Annulled: 1,
         AnnulReason: "worker",
@@ -2221,8 +2230,8 @@ async function patch(body, opts = {}) {
     eq(r.storedPrice, 5, "the new tax is the price");
     eq(
       r.movements,
-      ["cash reduce 4 EUR @ Офис Харманли (Annul 1234567) by admin1"],
-      "the 4 difference leaves the drawer"
+      ["cash increase 5 EUR @ Офис Харманли (Annul 1234567) by admin1"],
+      "the 5 the broker keeps comes back into the drawer"
     );
   });
 
@@ -2275,8 +2284,8 @@ async function patch(body, opts = {}) {
     eq(r.row.OriginalPrice, null, "and the saved original is cleared");
     eq(
       r.movements,
-      ["cash increase 91 EUR @ Офис Харманли (Restore 1234567) by admin1"],
-      "the 91 refund goes back into the drawer"
+      ["cash increase 100 EUR @ Офис Харманли (Restore 1234567) by admin1"],
+      "the whole price goes back into the drawer (an employee's tax was never kept)"
     );
   });
 
@@ -2300,8 +2309,8 @@ async function patch(body, opts = {}) {
     eq(r.row.Annulled, 0, "annulled flag cleared");
     eq(
       r.movements,
-      ["total/Broker increase 91 EUR @ Офис Харманли (Restore 1234567) by admin1"],
-      "the refund returns to the Broker channel"
+      ["total/Broker increase 100 EUR @ Офис Харманли (Restore 1234567) by admin1"],
+      "the whole refund returns to the Broker channel"
     );
     eq(r.brokerDeltas, ["100 -> broker 7"], "the broker is recharged the full price");
     eq(
@@ -2362,8 +2371,8 @@ async function patch(body, opts = {}) {
     eq(
       r.movements,
       [
-        "card increase 91 (Restore 1234567) by admin1",
-        "total/Card increase 91 EUR @ Офис Харманли (Restore 1234567) by admin1",
+        "card increase 100 (Restore 1234567) by admin1",
+        "total/Card increase 100 EUR @ Офис Харманли (Restore 1234567) by admin1",
       ],
       "card and total/Card movements"
     );

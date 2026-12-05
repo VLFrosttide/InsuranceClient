@@ -7,9 +7,10 @@
 //   * GET /admin/annulments lists those requests, with the author's payroll card
 //     so the admin knows whose salary the tax would be docked from;
 //   * POST /admin/annulments/:blanc decides: the tax and the fault are stored,
-//     the price minus the tax is refunded through the policy's channel, and an
-//     EMPLOYEE-fault decision writes the tax as a payroll mistake described by
-//     the blanc number (the Employees tab then shows it under that person);
+//     the whole price is refunded through the policy's channel (only a
+//     BROKER's tax is kept back), and an EMPLOYEE-fault decision writes the tax
+//     as a payroll mistake described by the blanc number (the Employees tab then
+//     shows it under that person) - the tax never stays in the cash drawer;
 //   * a no-fault or broker-fault decision docks nobody;
 //   * DELETE /admin/annulments/:blanc refuses the request without touching money.
 //
@@ -511,11 +512,19 @@ const decide = (body, opts = {}) =>
 
   await check("the employee at fault pays the tax as a mistake", async () => {
     resetFixtures();
-    const r = await decide({ payer: "worker", fee: 9 });
+    // A fixed CreatedAt pins the decision to the policy's own day, so the refund
+    // is a live drawer movement and not a back-dated ledger entry.
+    const r = await decide({
+      payer: "worker",
+      fee: 9,
+      CreatedAt: `${dayOffset(0)} 12:00:00`,
+    });
     eq(r.statusCode, 200, "status");
     eq(r.body.fee, 9, "the typed tax");
-    eq(r.body.refund, 91, "price - tax leaves the drawer");
-    eq(movements, ["cash reduce 91 EUR (Annul 1234567)"], "the refund");
+    // The tax never stays in the drawer: the employee pays it out of their
+    // salary, so the whole price is refunded and no cash is kept.
+    eq(r.body.refund, 100, "the whole price leaves the drawer");
+    eq(movements, ["cash reduce 100 EUR (Annul 1234567)"], "the full refund");
     eq(r.body.insurance.Annulled, 1, "the policy is annulled");
     eq(r.body.insurance.AnnulPending, 0, "and no longer pending");
     eq(r.body.insurance.AnnulReason, "worker", "who was at fault");
@@ -566,7 +575,11 @@ const decide = (body, opts = {}) =>
 
   await check("a no-fault decision refunds everything and docks nobody", async () => {
     resetFixtures();
-    const r = await decide({ payer: "none", fee: 9 });
+    const r = await decide({
+      payer: "none",
+      fee: 9,
+      CreatedAt: `${dayOffset(0)} 12:00:00`,
+    });
     eq(r.statusCode, 200, "status");
     eq(r.body.fee, 0, "no fault is always free");
     eq(r.body.refund, 100, "the whole price comes back");
@@ -624,7 +637,7 @@ const decide = (body, opts = {}) =>
     resetFixtures({ Author: "test1" });
     const r = await decide({ payer: "worker", fee: 9 });
     eq(r.statusCode, 200, "status");
-    eq(r.body.refund, 91, "the refund still happens");
+    eq(r.body.refund, 100, "the whole price still goes back");
     eq(mistakes.length, 0, "a test account is not on the payroll");
     eq(r.body.mistake, null, "nothing was written");
     eq(r.body.insurance.AnnulMistakeId, null, "nothing linked");

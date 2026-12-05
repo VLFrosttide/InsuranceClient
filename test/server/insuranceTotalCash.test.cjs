@@ -539,8 +539,15 @@ async function query(sql, params = []) {
     return [[{ firstPolicy: null, lastPolicy: null }]];
   }
   if (s.includes("FROM insurance")) {
-    const amountOf = (i) =>
-      Number(i.Annulled) ? Number(i.AnnulFee) || 0 : Number(i.Price) || 0;
+    // A policy's contribution, exactly like the SQL that runs in production:
+    // its price while active, and - once annulled - only the annulment fee a
+    // BROKER paid (an employee-fault tax is docked from the payroll instead and
+    // a no-fault annulment is free, so both leave nothing in the channel).
+    const amountOf = (i) => {
+      if (!Number(i.Annulled)) return Number(i.Price) || 0;
+      const payer = String(i.AnnulReason || "").trim().toLowerCase();
+      return payer === "broker" ? Number(i.AnnulFee) || 0 : 0;
+    };
     const currencyOf = (v) => String(v || "EUR").toUpperCase();
     const live = tables.insurance.filter((i) => !i.Deleted);
     const totals = new Map();
@@ -1738,6 +1745,57 @@ const ledger = () =>
         r.body.availableCash,
         { EUR: 0, TRY: 0 },
         "today keeps showing the live drawer"
+      );
+    }
+  );
+
+  await check(
+    "an annulled policy adds no cash when the employee paid the tax",
+    async () => {
+      // The employee-fault tax is docked from the salary, so it must never show
+      // up in the drawer (or the day's cash): the customer was refunded the
+      // whole price. A tax a BROKER paid is the only one the drawer keeps.
+      resetTables();
+      const today = CC.clientLocalDate(0);
+      const yesterday = CC.addDays(today, -1);
+      const policy = (blanc, reason, fee) => ({
+        BlancNumber: blanc,
+        Branch: BRANCH,
+        PaymentType: "Cash",
+        Price: String(fee),
+        OriginalPrice: "100.00",
+        CurrencyType: "EUR",
+        CreationDate: `${yesterday} 10:00:00`,
+        Annulled: 1,
+        AnnulReason: reason,
+        AnnulFee: fee,
+        Deleted: 0,
+        BrokerId: null,
+      });
+      tables.insurance.push(
+        policy("W1", "worker", 9),
+        policy("B1", "broker", 9),
+        policy("N1", "none", 0)
+      );
+
+      eq(
+        await CC.getDayCash(fakeDb, BRANCH, yesterday, today),
+        { EUR: 9, TRY: 0 },
+        "only the broker's tax stays in the drawer"
+      );
+
+      const call = routeCaller("/currentcash/daily");
+      const r = await call({ date: yesterday, tzOffset: "0", branch: BRANCH });
+      eq(r.code, 200, "status");
+      eq(
+        r.body.availableCash,
+        { EUR: 9, TRY: 0 },
+        "the available cash follows the same rule"
+      );
+      eq(
+        r.body.cashPayments.reduce((sum, row) => sum + Number(row.EUR || 0), 0),
+        9,
+        "and so does the Daily report's walk-in cash line"
       );
     }
   );

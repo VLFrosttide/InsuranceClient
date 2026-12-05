@@ -379,8 +379,10 @@ const SetupAutoUpdater = () => {
   });
 
   // Check for new releases while the app keeps running, so users do not have
-  // to restart it just to discover that an update is live.
-  const UPDATE_CHECK_INTERVAL_MS = 5 * 60 * 1000; // regular background poll
+  // to restart it just to discover that an update is live. One check an hour is
+  // enough: a published release stays published, and the focus/resume checks
+  // below catch the moment someone comes back to the app.
+  const UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000; // hourly background poll
   const MIN_CHECK_GAP_MS = 60 * 1000; // throttle for focus/resume triggers
   let checking = false;
   let lastCheckAt = 0;

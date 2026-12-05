@@ -400,7 +400,10 @@ async function restore(opts = {}) {
   });
 
   await check("an annulled policy re-adds only the kept annulment fee", async () => {
-    const r = await restore({ row: { Annulled: 1, AnnulFee: 9 } });
+    // Only a broker's fee sits in the channel, so only that one comes back.
+    const r = await restore({
+      row: { Annulled: 1, AnnulReason: "broker", AnnulFee: 9 },
+    });
     eq(
       r.movements,
       ["cash increase 9 EUR @ Офис Харманли (Restore 1234567) by admin1"],
@@ -408,6 +411,18 @@ async function restore(opts = {}) {
     );
     eq(r.row.Deleted, 0, "Deleted cleared");
     eq(r.body.restored, 9, "restored amount");
+  });
+
+  await check("restoring an employee-fault annulment moves no cash", async () => {
+    // The employee paid the tax through the payroll and the drawer had the
+    // whole price back, so there is nothing to re-add: the tax must never
+    // become cash of the branch.
+    const r = await restore({
+      row: { Annulled: 1, AnnulReason: "worker", AnnulFee: 9 },
+    });
+    eq(r.movements, [], "no cash comes back");
+    eq(r.body.restored, 0, "nothing was removed from the channel");
+    eq(r.row.Deleted, 0, "Deleted cleared");
   });
 
   await check("a broker policy re-adds Broker cash and re-charges the broker", async () => {
@@ -436,10 +451,8 @@ async function restore(opts = {}) {
     });
     eq(
       r.movements,
-      [
-        "total/Broker increase 9 EUR @ Офис Харманли (Restore 1234567) by admin1",
-      ],
-      "movements"
+      [],
+      "the worker's tax was never in the Broker channel, so nothing comes back"
     );
     eq(r.brokerCharges, [], "the broker is not charged again");
     eq(r.body.brokerCharge, 0, "broker charge amount");
