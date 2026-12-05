@@ -303,6 +303,7 @@ const STUBS = {
     resolveBrokerCutOff: async () => false,
     getBrokerAllowNegativeBalance: async () => allowNegativeBalance,
   },
+  "./BrokerCutOff.js": { isCutOffByBill: async () => false },
   "./PaymentSchedule.js": { getSchedule: async () => null },
   "../db/branches.js": { isBranchEnabled: async () => true },
   "../Mail/SendReply.js": { sendReply: async () => {} },

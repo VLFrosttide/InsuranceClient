@@ -122,6 +122,7 @@ const STUBS = {
   },
 };
 STUBS["./PaymentSchedule.js"] = { getSchedule: async () => null };
+STUBS["./BrokerCutOff.js"] = { isCutOffByBill: async () => false };
 STUBS["../db/branches.js"] = { isBranchEnabled: async () => true };
 STUBS["../Mail/SendReply.js"] = { sendReply: async () => {} };
 STUBS["../Mail/mailStore.js"] = { markAnswered: () => null };

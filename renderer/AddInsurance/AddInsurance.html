@@ -88,7 +88,10 @@
           </div>
           <div class="field">
             <!-- Read-only: the price is calculated from the tariffs (vehicle
-                 type + duration) plus the selected fees and cannot be typed. -->
+                 type + duration) plus the selected fees and cannot be typed.
+                 A form opened from a broker email or a broker request has no
+                 price field at all - the employee must not read the broker's
+                 price (see hidePriceFromEmployee in AddInsurance.js). -->
             <span class="field-label" data-i18n="add.price">Цена</span>
             <output
               id="TotalPriceDisplay"

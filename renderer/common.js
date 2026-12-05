@@ -68,6 +68,9 @@ const I18N = {
     "requests.saveAccepts": "Saving the policy accepts this request.",
     "requests.replyPlaceholder": "Answer the broker…",
     "requests.loadFailed": "The broker requests could not be loaded.",
+    "requests.archiveSection": "Handled requests · {n}",
+    "requests.archiveHint":
+      "Requests accepted or declined today. They are kept until the end of the day so this search can still find them.",
     "add.notProvidedByBroker": "not provided by the broker",
     username: "Username",
     password: "Password",
@@ -1423,6 +1426,9 @@ const I18N = {
     "requests.saveAccepts": "Записването на полицата приема заявката.",
     "requests.replyPlaceholder": "Отговор до брокера…",
     "requests.loadFailed": "Заявките от брокери не могат да бъдат заредени.",
+    "requests.archiveSection": "Обработени заявки · {n}",
+    "requests.archiveHint":
+      "Заявки, приети или отказани днес. Пазят се до края на деня, за да могат да се намерят с това търсене.",
     "add.notProvidedByBroker": "не е подадено от брокера",
     username: "Потребителско име",
     password: "Парола",

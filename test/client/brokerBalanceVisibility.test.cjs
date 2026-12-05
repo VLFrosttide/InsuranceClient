@@ -3,13 +3,14 @@
 // Node test for hiding a broker's balance from employees (role 2).
 //
 // An employee works the brokers tab - they record top-ups and hand-overs, hand
-// out blancs and read the payment history - but the balance itself is the
-// owner's business. So for a worker the brokers table has no Balance column, the
-// totals strip keeps only the broker count, the names and rows are not entry
-// points to the balance history, and the history refuses to paint even if a
-// stale handler tries. The server answers CashBalance = null for a worker as
-// well (test/server/brokerLastPayment.test.cjs and brokerHistory.test.cjs), so
-// the figure is not even on the wire.
+// out blancs - but the balance itself is the owner's business, and so is the
+// last payment (money the broker paid: a balance movement). So for a worker the
+// brokers table has neither the Balance nor the Last payment column, the totals
+// strip keeps only the broker count, the names and rows are not entry points to
+// the balance history, and the history refuses to paint even if a stale handler
+// tries. The server answers CashBalance = null and LastPayment* = null for a
+// worker as well (test/server/brokerLastPayment.test.cjs and
+// brokerHistory.test.cjs), so the figures are not even on the wire.
 //
 // canSeeBrokerBalance / brokerStatsStrip are the REAL functions cut out of
 // renderer/WorkPage/WorkPage.js (which cannot be loaded directly) and run in a
@@ -171,12 +172,33 @@ check("the workers view asks for the strip without the money", () => {
 check("the balance column exists only for the users allowed to see it", () => {
   const start = source.indexOf("...(showBalance");
   ok(start >= 0, "the column is built conditionally");
-  const block = source.slice(start, start + 1600);
+  const block = source.slice(start, start + 2400);
   ok(
     block.includes('key: asOf ? "CashBalanceAt" : "CashBalance"'),
     "the balance column sits inside it"
   );
   ok(block.includes(": []),"), "and it is omitted otherwise");
+});
+
+check("the last payment - a balance movement - goes with it", () => {
+  const start = source.indexOf("...(showBalance");
+  ok(start >= 0, "the money columns are built conditionally");
+  const block = source.slice(start, start + 2400);
+  ok(
+    block.includes('key: "LastPaymentAt"') &&
+      block.includes("render: (_v, b) => brokerLastPaymentCell(b)"),
+    "the last-payment column sits inside the same block"
+  );
+  ok(
+    block.indexOf('key: "LastPaymentAt"') < block.indexOf(": []),"),
+    "so an employee never gets it"
+  );
+  // Outside the block it would be an unconditional column again.
+  const outside = source.slice(0, start) + source.slice(start + 2400);
+  ok(
+    !/key: "LastPaymentAt"/.test(outside),
+    "the column is not also added unconditionally"
+  );
 });
 
 check("an employee's name and row do not open the balance history", () => {

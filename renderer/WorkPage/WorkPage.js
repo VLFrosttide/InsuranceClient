@@ -52,6 +52,10 @@ function scheduleEmailListRefresh() {
   archiveRefreshTimer = setTimeout(() => {
     archiveRefreshTimer = null;
     fetchUnreadEmails();
+    // Today's decided broker requests are a lookup too: read them again, so a
+    // request decided on another PC can be found by this search (see
+    // requestsArchive.js).
+    void loadBrokerRequests();
   }, ARCHIVE_REFRESH_DELAY_MS);
 }
 
@@ -373,8 +377,17 @@ function updateEmailCard(entry) {
 // away (saving the policy accepts the request), and the X on it declines the
 // request after a confirmation. The form is pre-filled with the policy details
 // the broker already typed and marks whatever it left out.
+//
+// A decided request (accepted or declined) leaves the queue like a handled
+// email card: its card is hidden, stays searchable for the rest of its day and
+// is gone - from the search too - once the date changes (requestsArchive.js).
 // ---------------------------------------------------------------------------
 const requestCards = new Map(); // request id -> { request, node }
+
+// The local date the cards were last rendered for. A decided request is only
+// searchable for the rest of its day, so the date changing below has to take
+// its card off the dashboard (see requestsArchive.js).
+let requestArchiveRenderDay = requestArchiveDayKey(Date.now());
 
 function requestStatusLabel(request) {
   return t(`requests.status.${request.status || "pending"}`);
@@ -475,14 +488,41 @@ async function declineRequest(request, button) {
 
 function upsertRequestCard(request) {
   if (!request || !request.id) return;
-  const existing = requestCards.get(Number(request.id));
+  const id = Number(request.id);
+  // A decided request is no longer queue work: its card is hidden and only kept
+  // (for the search) while its day is still today. Once the date has changed it
+  // is gone for good, so no card is built for it - and a card left over from
+  // yesterday is dropped here.
+  if (requestCardState(request) === REQUEST_CARD_EXPIRED) {
+    const stale = requestCards.get(id);
+    if (stale) {
+      stale.node.remove();
+      requestCards.delete(id);
+    }
+    return;
+  }
+  const existing = requestCards.get(id);
   const node = createRequestCard(request);
   if (existing) {
     existing.node.replaceWith(node);
     existing.request = request;
     existing.node = node;
   } else {
-    requestCards.set(Number(request.id), { request, node });
+    requestCards.set(id, { request, node });
+  }
+}
+
+// Drop the cards of decided requests whose day has passed. They must not be on
+// the dashboard at all any more (not even in the search), and their in-memory
+// node would only keep a card alive that can no longer be shown. Cheap: only
+// the (few) decided requests are looked at.
+function pruneRequestCards(now = Date.now()) {
+  for (const [id, entry] of Array.from(requestCards.entries())) {
+    if (requestCardState(entry.request, { now }) !== REQUEST_CARD_EXPIRED) {
+      continue;
+    }
+    entry.node.remove();
+    requestCards.delete(id);
   }
 }
 
@@ -496,6 +536,11 @@ async function loadBrokerRequests() {
     const list = Array.isArray(data.requests) ? data.requests : [];
     const seen = new Set();
     for (const request of list) {
+      // The server keeps every decision for the broker's history. Only the
+      // requests that still belong on this dashboard are counted as seen, so a
+      // card of an earlier day is removed by the cleanup below instead of
+      // lingering (see requestsArchive.js).
+      if (requestCardState(request) === REQUEST_CARD_EXPIRED) continue;
       seen.add(Number(request.id));
       upsertRequestCard(request);
     }
@@ -895,7 +940,37 @@ function emailCardsContainer() {
   // Today's archive is only consulted while searching: it is a lookup of emails
   // already handled today, never part of the queue.
   const archived = searching ? emailArchiveMatches(emailSearchQuery) : [];
-  if (searching && entries.length === 0 && archived.length === 0) {
+
+  // Broker requests follow the same rule as the email cards. A pending one is
+  // queue work and stays in the grid. A decided one (accepted or declined) is
+  // hidden like a handled email: only a search can reach it, and only for the
+  // rest of its day - once the date changes the card is dropped entirely
+  // (requestsArchive.js).
+  pruneRequestCards(now);
+  const liveRequests = [];
+  const archivedRequests = [];
+  for (const entry of requestCards.values()) {
+    const state = requestCardState(entry.request, { now });
+    if (state === REQUEST_CARD_ARCHIVED) {
+      if (searching && requestCardMatchesQuery(entry)) {
+        archivedRequests.push(entry);
+      }
+      continue;
+    }
+    if (!searching || requestCardMatchesQuery(entry)) liveRequests.push(entry);
+  }
+  // Newest decision first, like the email archive: the request handled a moment
+  // ago is the one most likely to be looked up.
+  archivedRequests.sort(
+    (a, b) => requestArchiveAt(b.request) - requestArchiveAt(a.request)
+  );
+
+  if (
+    searching &&
+    entries.length === 0 &&
+    archived.length === 0 &&
+    archivedRequests.length === 0
+  ) {
     container.appendChild(
       el(
         "p",
@@ -916,17 +991,12 @@ function emailCardsContainer() {
     .filter((entry) => entry.answeredAt)
     .sort((a, b) => compareEmailArrival(a.arrivalMs, b.arrivalMs));
 
-  // Broker requests (BrokerClient) share this grid: same card, violet outline.
-  // They are listed first because they are the newest way a broker reaches us.
-  const requestEntries = Array.from(requestCards.values()).filter((entry) =>
-    searching ? requestCardMatchesQuery(entry) : true
-  );
-
   const activeGrid = el("div", null, { class: "email-cards" });
   if (
     active.length === 0 &&
-    requestEntries.length === 0 &&
-    archived.length === 0
+    liveRequests.length === 0 &&
+    archived.length === 0 &&
+    archivedRequests.length === 0
   ) {
     activeGrid.appendChild(
       el(
@@ -940,7 +1010,9 @@ function emailCardsContainer() {
       )
     );
   }
-  for (const entry of requestEntries) activeGrid.appendChild(entry.node);
+  // Broker requests (BrokerClient) share this grid: same card, violet outline.
+  // They are listed first because they are the newest way a broker reaches us.
+  for (const entry of liveRequests) activeGrid.appendChild(entry.node);
   for (const entry of active) activeGrid.appendChild(entry.node);
   container.appendChild(activeGrid);
 
@@ -987,6 +1059,31 @@ function emailCardsContainer() {
     block.appendChild(grid);
     block.appendChild(
       el("p", t("email.archiveHint"), { class: "muted email-archive-hint" })
+    );
+    container.appendChild(block);
+  }
+
+  // Requests decided today, shown only because the search matched them: the
+  // same "today's archive" as the emails above. The card stays clickable - a
+  // decided request opens its read-only panel - but it can no longer be worked.
+  if (archivedRequests.length) {
+    const block = el("div", null, { class: "email-archive request-archive" });
+    block.appendChild(
+      el(
+        "h3",
+        t("requests.archiveSection").replace("{n}", archivedRequests.length),
+        { class: "email-answered-heading" }
+      )
+    );
+    const grid = el("div", null, {
+      class: "email-cards email-cards-archived",
+    });
+    for (const entry of archivedRequests) grid.appendChild(entry.node);
+    block.appendChild(grid);
+    block.appendChild(
+      el("p", t("requests.archiveHint"), {
+        class: "muted email-archive-hint",
+      })
     );
     container.appendChild(block);
   }
@@ -1053,10 +1150,28 @@ function refreshEmailCardAges() {
 }
 
 
+// The calendar date is part of what the dashboard shows: a decided request is
+// searchable only for the rest of its day, so when the date changes its cards
+// have to leave the dashboard (and the search) even if nothing else happens.
+// The ticker below calls this, so the dashboard is correct at midnight without a
+// reload.
+function refreshRequestArchiveDay(now = Date.now()) {
+  const day = requestArchiveDayKey(now);
+  if (day === requestArchiveRenderDay) return false;
+  requestArchiveRenderDay = day;
+  // The render prunes the expired cards (emailCardsContainer) and rebuilds the
+  // grid, so yesterday's decisions disappear from the screen too.
+  renderEmailCardsIfVisible();
+  return true;
+}
+
 // Ages change while the dashboard sits open: refresh them periodically.
 // Cheap (text/class updates only) and harmless when the dashboard is hidden.
 const EMAIL_AGE_REFRESH_MS = 30 * 1000;
-setInterval(refreshEmailCardAges, EMAIL_AGE_REFRESH_MS);
+setInterval(() => {
+  refreshEmailCardAges();
+  refreshRequestArchiveDay();
+}, EMAIL_AGE_REFRESH_MS);
 
 function createEmailCard(key, email) {
   const card = el("div", null, { class: "email-card" });
@@ -6586,7 +6701,9 @@ function brokerCutOffAction(b) {
 
 // The last payment a broker made (the newest manual top-up), as a calm
 // two-line cell: the amount (with its currency) over the date. A broker without
-// a top-up shows a quiet dash.
+// a top-up shows a quiet dash. A top-up is a balance movement, so the whole
+// column belongs to the users who may see a broker's money (see
+// canSeeBrokerBalance) - an employee never gets it.
 function brokerLastPaymentCell(b) {
   const wrap = el("span", null, { class: "broker-last-payment" });
   if (!b || !b.LastPaymentAt) {
@@ -6634,10 +6751,11 @@ function brokerInactiveChip(b) {
 // Whether the signed-in user may see how much money a broker holds. Employees
 // (role 2) work the tab - they record top-ups and hand-overs, hand out blancs
 // and read the payment history - but the balance itself is the owner's
-// business, so for them the balance column, the totals strip and the balance
-// history are left out. The server does the same (it answers CashBalance = null
-// for a worker), so the figure is not even on the wire. Admins see every
-// balance and a broker client (role 3) sees its own.
+// business, so for them the balance column, the last-payment column (a balance
+// movement), the totals strip and the balance history are left out. The server
+// does the same (it answers CashBalance and LastPayment* = null for a worker),
+// so the figures are not even on the wire. Admins see every balance and a
+// broker client (role 3) sees its own.
 function canSeeBrokerBalance() {
   return userRole !== "2";
 }
@@ -7102,8 +7220,9 @@ async function brokersView() {
           render: (_v, b) => brokerCodeChip(b),
           ...sortHeader("Code"),
         },
-        // The balance column exists only for the users allowed to see it. An
-        // employee's list therefore runs Name, ID, last payment, blancs,
+        // The money columns exist only for the users allowed to see it: the
+        // balance and the broker's newest manual top-up, which is a balance
+        // movement. An employee's list therefore runs Name, ID, blancs,
         // inactive - the money is left out entirely rather than shown as a dash.
         ...(showBalance
           ? [
@@ -7130,16 +7249,18 @@ async function brokersView() {
                 },
                 ...sortHeader(asOf ? "CashBalanceAt" : "CashBalance"),
               },
+              {
+                // The newest manual top-up of the broker's balance (amount +
+                // date), so a broker who has not paid for a long time is
+                // obvious at a glance. Money the broker paid, so it is a
+                // balance movement and an employee never sees it.
+                key: "LastPaymentAt",
+                label: t("lastPayment"),
+                render: (_v, b) => brokerLastPaymentCell(b),
+                ...sortHeader("LastPaymentAt"),
+              },
             ]
           : []),
-        {
-          // The newest manual top-up of the broker's balance (amount + date),
-          // so a broker who has not paid for a long time is obvious at a glance.
-          key: "LastPaymentAt",
-          label: t("lastPayment"),
-          render: (_v, b) => brokerLastPaymentCell(b),
-          ...sortHeader("LastPaymentAt"),
-        },
         {
           key: "batches",
           label: t("blancBatches"),

@@ -82,6 +82,7 @@ const STUBS = {
     refreshBrokerBalance: async () => null,
     getBrokerAllowNegativeBalance: async () => true,
   },
+  "./BrokerCutOff.js": { isCutOffByBill: async () => false },
   "./PaymentSchedule.js": { getSchedule: async () => null },
   "../db/branches.js": { isBranchEnabled: async () => true },
   // The walk-in branch → broker mapping lives in BrokerInfo.BranchPricingKeys

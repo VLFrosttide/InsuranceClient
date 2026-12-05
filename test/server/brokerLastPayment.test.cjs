@@ -15,7 +15,10 @@
 //   - a soft-deleted payment is skipped; only an 'increase' (branch top-up) or
 //     a 'handover' (paid to the owner) counts; a tie inside the same second
 //     goes to the row recorded last;
-//   - a broker who never paid shows nulls (the client paints a dash).
+//   - a broker who never paid shows nulls (the client paints a dash);
+//   - a worker (role 2) gets nulls for the balance AND the last payment: the
+//     column is money the broker paid, and an employee never sees a broker's
+//     money (the client drops the column as well, see canSeeBrokerBalance).
 //
 // The REAL server file (InsuranceServer/Requests/Brokers.js, see
 // test/serverPath.cjs) is loaded in a vm with its requires stubbed, and the
@@ -417,9 +420,10 @@ async function check(name, fn) {
   });
 
   // A worker works the brokers tab (top-ups, hand-overs, blancs) but must never
-  // see how much money a broker holds: the balance and the overdue flag read off
-  // it are null for a worker, while the payment history stays.
-  await check("a worker gets the brokers without their balance", async () => {
+  // see how much money a broker holds - and a payment is money as well. The
+  // balance, the overdue flag read off it and the last payment (amount,
+  // currency and day) are all null for a worker; an admin keeps them.
+  await check("a worker gets the brokers without their balance or payments", async () => {
     db.brokers[0].CashBalance = 120;
     db.brokers[1].CashBalance = -40;
     db.payments = [pay(1, 1, 2000, "increase", "2026-11-26 10:07:48")];
@@ -428,6 +432,11 @@ async function check(name, fn) {
       (b) => b.id === 1
     );
     eq(admin.CashBalance, 120, "an admin still sees the balance");
+    eq(
+      [admin.LastPaymentAmount, admin.LastPaymentAt],
+      [2000, "2026-11-26 10:07:48"],
+      "and the last payment"
+    );
 
     const asWorker = async () =>
       (await call("get", "/brokers", { user: { username: "worker1", role: 2 } }))
@@ -437,14 +446,14 @@ async function check(name, fn) {
     eq(mine.CashBalance, null, "a worker does not get the balance");
     eq(mine.overdue, false, "nor the overdue flag read off it");
     eq(
-      [mine.LastPaymentAmount, mine.LastPaymentAt],
-      [2000, "2026-11-26 10:07:48"],
-      "the payment history is still there"
+      [mine.LastPaymentAmount, mine.LastPaymentCurrency, mine.LastPaymentAt],
+      [null, null, null],
+      "nor the last payment"
     );
-    eq(mine.LastPaymentCurrency, "EUR", "with its currency");
 
     const negative = (await asWorker()).find((b) => b.id === 2);
     eq(negative.CashBalance, null, "a negative balance is hidden too");
+    eq(negative.LastPaymentAmount, null, "and no payment leaks through it");
   });
 
   console.log(

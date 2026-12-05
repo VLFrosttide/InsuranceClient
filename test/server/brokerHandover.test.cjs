@@ -212,6 +212,7 @@ const BROKER_STUBS = {
       return { time: `${p(h)}:${p(mi)}:${p(s)}` };
     },
   },
+  "./BrokerCutOff.js": { isCutOffByBill: async () => false },
   "./PaymentSchedule.js": {
     getSchedule: () => ({ periodStart: "2026-11-01", days: 14 }),
   },

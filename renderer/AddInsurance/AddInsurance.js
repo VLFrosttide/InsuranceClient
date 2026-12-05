@@ -2300,6 +2300,21 @@ const CashInput = document.getElementById("CashInput");
 // fees, and that calculated value is what gets saved.
 const TotalPriceDisplay = document.getElementById("TotalPriceDisplay");
 
+// A policy that came in on a broker email or a broker request is paid from the
+// broker's balance and its price is the broker's own - the employee must not
+// read it, exactly like the insurance lists, where a worker never sees a broker
+// (email) price (see canSeePrice in WorkPage.js). Only a walk-in keeps its
+// price on the form, because the worker has to charge exactly that amount.
+// The value itself is still calculated and sent with the policy (see the submit
+// handler), so saving is unchanged - only the read-only field is taken away
+// (see hidePriceFromEmployee below).
+// `typeof` guards keep the block runnable on its own in the Node test harness
+// (test/client/addInsurancePrice.test.cjs), which does not define the flags.
+const HidePrice = Boolean(
+  (typeof OpenedFromEmail !== "undefined" && OpenedFromEmail) ||
+    (typeof OpenedFromRequest !== "undefined" && OpenedFromRequest)
+);
+
 // The tariff price without the optional fees, or null while there is none -
 // either the tariffs are still loading, or the selected vehicle type +
 // duration has no price ("n/a"). A policy cannot be saved without a price.
@@ -2341,9 +2356,11 @@ function currentDisplayPrice() {
   return round2(total + cardFee);
 }
 
-// Shows the calculated total in the read-only price field.
+// Shows the calculated total in the read-only price field. A broker policy
+// (email / request) has no price field on the form at all (see HidePrice), so
+// nothing is ever written into it - not even the loading "…".
 function renderTotalPrice() {
-  if (!TotalPriceDisplay) return;
+  if (!TotalPriceDisplay || HidePrice) return;
   const total = currentDisplayPrice();
   const unavailable = total === null;
   TotalPriceDisplay.classList.toggle("price-unavailable", unavailable);
@@ -2353,6 +2370,24 @@ function renderTotalPrice() {
       : "n/a"
     : total.toFixed(2);
 }
+
+// Takes the price field off the form entirely when the policy came in on a
+// broker email or a broker request: the employee must not be able to read the
+// price anywhere on the screen, and a hidden-but-present node would still hold
+// it. Only the field is removed - the value is still calculated and sent with
+// the policy, so the save flow is untouched.
+function hidePriceFromEmployee() {
+  if (!HidePrice || !TotalPriceDisplay) return;
+  const field =
+    typeof TotalPriceDisplay.closest === "function"
+      ? TotalPriceDisplay.closest(".field")
+      : null;
+  if (field && typeof field.remove === "function") field.remove();
+  else if (typeof TotalPriceDisplay.remove === "function")
+    TotalPriceDisplay.remove();
+}
+
+hidePriceFromEmployee();
 
 // The card fee is only allowed when the payment is NOT cash. Switching to card
 // auto-applies the +2 bank tax so the worker immediately sees the total to

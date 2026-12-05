@@ -132,6 +132,7 @@ const STUBS = {
     attachSubBrokerStatus: async () => {},
     computePolicyTariffPrice: () => null,
   },
+  "./BrokerCutOff.js": { isCutOffByBill: async () => false },
   "./PaymentSchedule.js": { getSchedule: async () => null },
   "../db/branches.js": { isBranchEnabled: async () => true },
   "../Mail/SendReply.js": { sendReply: async () => {} },

@@ -18,6 +18,8 @@ const BROKER_SENDERS_JS = serverFile("Mail", "brokerSenders.js");
 let allowNegativeBalance = false;
 // brokerId -> CashBalance for the stubbed balance lookup.
 const balances = {};
+// brokerId -> whether the automatic bill cut-off is on.
+const billCutOffs = {};
 
 const STUBS = {
   "../db/BrokerInfo.js": {
@@ -36,6 +38,10 @@ const STUBS = {
       return null;
     },
     getBrokerAllowNegativeBalance: async () => allowNegativeBalance,
+  },
+  "../Requests/BrokerCutOff.js": {
+    // Mirrors the real helper's answer for this broker.
+    isCutOffByBill: async (conn, brokerId) => Boolean(billCutOffs[brokerId]),
   },
 };
 
@@ -119,6 +125,22 @@ function eq(actual, expected, msg) {
     allowNegativeBalance = false;
     balances[1] = 0;
     eq(await M.shouldShowBrokerEmail("alpha@example.com"), true, "shown");
+  });
+
+  await check("an unpaid bill past its grace hides the email", async () => {
+    // The automatic cut-off (bill unpaid after the grace) blocks exactly like
+    // the admin's manual one: nothing is stored, broadcast or shown.
+    allowNegativeBalance = true;
+    balances[1] = 50;
+    billCutOffs[1] = true;
+    eq(await M.shouldShowBrokerEmail("alpha@example.com"), false, "hidden");
+    eq(await M.isCutOffBrokerSender("alpha@example.com"), true, "cut off");
+  });
+
+  await check("paying the bill shows the emails again", async () => {
+    billCutOffs[1] = false;
+    eq(await M.shouldShowBrokerEmail("alpha@example.com"), true, "shown again");
+    eq(await M.isCutOffBrokerSender("alpha@example.com"), false, "free");
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);
