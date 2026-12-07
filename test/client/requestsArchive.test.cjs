@@ -47,6 +47,9 @@ function eq(actual, expected, label) {
   const e = JSON.stringify(expected);
   if (a !== e) throw new Error(`${label}: expected ${e}, got ${a}`);
 }
+function ok(value, label) {
+  if (!value) throw new Error(label || "expected a truthy value");
+}
 
 // Every instant is built in LOCAL time, like the office's clock, so the test does
 // not depend on the machine's time zone.
@@ -302,6 +305,9 @@ function node(tag, text, attrs) {
     tag,
     text: text === undefined || text === null ? "" : String(text),
     attrs: attrs || {},
+    // A real element has both; the request cards write their id into dataset.
+    dataset: {},
+    offsetWidth: 0,
     children: [],
     classes: [],
     style: {},
@@ -329,8 +335,16 @@ function node(tag, text, attrs) {
           n.classes.splice(n.classes.indexOf(name), 1);
         }
       },
-      add(name) {
-        if (n.classes.indexOf(name) === -1) n.classes.push(name);
+      add(...names) {
+        for (const name of names) {
+          if (n.classes.indexOf(name) === -1) n.classes.push(name);
+        }
+      },
+      remove(...names) {
+        for (const name of names) {
+          const at = n.classes.indexOf(name);
+          if (at !== -1) n.classes.splice(at, 1);
+        }
       },
       contains(name) {
         return n.classes.indexOf(name) !== -1;
@@ -352,8 +366,15 @@ function loadDashboard() {
     toast() {},
     appConfirm: async () => false,
     formatDateTime: (value) => String(value || ""),
+    formatEmailArrival: (ms) => String(ms || ""),
+    emailWaitingLabel: (arrivalMs) => String(arrivalMs || ""),
     t: (key) => key,
     el: node,
+    // The card builds the broker's note out of a text node, and the arrival
+    // highlight is timed; neither needs the rest of a document.
+    document: { createTextNode: (text) => node("#text", text) },
+    setTimeout: () => 0,
+    clearTimeout: () => {},
     renderEmailCardsIfVisible() {
       ctx.renders++;
     },
@@ -367,6 +388,13 @@ function loadDashboard() {
     "\n" +
     fs.readFileSync(
       path.join(__dirname, "..", "..", "renderer", "requestsSearch.js"),
+      "utf8"
+    ) +
+    "\n" +
+    // The card reads the request's newest message through these (unread badge,
+    // broker note), exactly as WorkPage.html loads them.
+    fs.readFileSync(
+      path.join(__dirname, "..", "..", "renderer", "requestMessages.js"),
       "utf8"
     ) +
     "\n" +
@@ -415,12 +443,152 @@ async function checkAsync(name, fn) {
 (async () => {
   console.log("\nThe dashboard's request cards");
 
+  await checkAsync("an unread message from the broker is shown on the card", async () => {
+    const page = loadDashboard();
+    page.api = async () => ({
+      requests: [
+        brokerRequest({
+          lastMessage: {
+            direction: "client",
+            author: "broker1",
+            text: "Има ли новини?\nБлагодаря!",
+            at: minutesAgo(2),
+          },
+          seenByOfficeAt: null,
+        }),
+      ],
+    });
+    await page.__dashboard.loadBrokerRequests();
+    const entry = page.__dashboard.cards.get(7);
+    ok(entry, "the card exists");
+    ok(
+      entry.node.classes.indexOf("email-card-reply") !== -1,
+      "the card wears the same unread look an email reply wears"
+    );
+    const text = textOf(entry.node);
+    ok(text.indexOf("requests.unreadBrokerMessage") !== -1, "the badge says a message arrived");
+    ok(
+      text.indexOf("requests.cardChip") === -1,
+      "one badge only: no second violet chip"
+    );
+    ok(
+      text.indexOf("requests.status.pending") === -1,
+      "and no awaiting-approval pill"
+    );
+  });
+
+  await checkAsync("a message that arrives while the board is open never animates the card", async () => {
+    const page = loadDashboard();
+    page.api = async () => ({
+      requests: [
+        brokerRequest({
+          lastMessage: { direction: "employee", text: "Готово е.", at: minutesAgo(20) },
+        }),
+      ],
+    });
+    await page.__dashboard.loadBrokerRequests();
+    const before = page.__dashboard.cards.get(7).node;
+    ok(
+      before.classes.indexOf("email-card-reply") !== -1,
+      "a pending request is an amber request card"
+    );
+    eq(
+      before.classes.some((name) => /answer|revive|pulse/.test(name)),
+      false,
+      "and a card that was merely read never animates"
+    );
+
+    page.__dashboard.upsertRequestCard(
+      brokerRequest({
+        lastMessage: { direction: "client", text: "Има ли новини?", at: minutesAgo(1) },
+        seenByOfficeAt: null,
+      })
+    );
+    const node = page.__dashboard.cards.get(7).node;
+    ok(
+      node.classes.indexOf("email-card-reply") !== -1,
+      "the new message turns it into an unread reply card"
+    );
+    eq(
+      node.classes.some((name) => /answer|revive|pulse/.test(name)),
+      false,
+      "nothing is added to play an animation - the rebuild IS the announcement"
+    );
+  });
+
+  await checkAsync("a request somebody is working on cannot be worked", async () => {
+    const page = loadDashboard();
+    page.api = async () => ({
+      requests: [
+        brokerRequest({
+          claimedBy: "broker",
+          claimExpiresAt: minutesAgo(-2),
+        }),
+      ],
+    });
+    await page.__dashboard.loadBrokerRequests();
+    const entry = page.__dashboard.cards.get(7);
+    ok(entry, "the card exists");
+    ok(
+      entry.node.classes.indexOf("email-card-request-claimed") !== -1,
+      "the card says so"
+    );
+    ok(
+      entry.node.classes.indexOf("email-card-low-priority") !== -1,
+      "and is parked like a low-priority card"
+    );
+    const text = textOf(entry.node);
+    ok(text.indexOf("requests.brokerEditing") !== -1, "the chip names the broker");
+    eq(findByClass(entry.node, "request-decline").length, 0, "and it cannot be declined here");
+  });
+
+  await checkAsync("an employee's claim marks the card too", async () => {
+    const page = loadDashboard();
+    page.api = async () => ({
+      requests: [
+        brokerRequest({ claimedBy: "office", claimExpiresAt: minutesAgo(-2) }),
+      ],
+    });
+    await page.__dashboard.loadBrokerRequests();
+    const entry = page.__dashboard.cards.get(7);
+    ok(entry, "the card exists");
+    ok(
+      entry.node.classes.indexOf("email-card-request-claimed") !== -1,
+      "the card is marked as claimed"
+    );
+    ok(
+      textOf(entry.node).indexOf("requests.claimed") !== -1,
+      "and the badge says who has it"
+    );
+  });
+
+  await checkAsync("a lapsed claim does not block the card", async () => {
+    const page = loadDashboard();
+    page.api = async () => ({
+      requests: [
+        brokerRequest({ claimedBy: "broker", claimExpiresAt: minutesAgo(5) }),
+      ],
+    });
+    await page.__dashboard.loadBrokerRequests();
+    eq(
+      page.__dashboard.cards.get(7).node.classes.indexOf("email-card-request-claimed"),
+      -1,
+      "nobody is working on it any more, so it is work again"
+    );
+  });
+
   await checkAsync("a pending request keeps its card", async () => {
     const page = loadDashboard();
     page.api = async () => ({ requests: [brokerRequest()] });
     await page.__dashboard.loadBrokerRequests();
     eq(page.__dashboard.cards.size, 1, "one card");
     eq(page.renders > 0, true, "the dashboard is re-rendered");
+    const card = page.__dashboard.cards.get(7).node;
+    const text = textOf(card);
+    ok(text.indexOf("requests.cardChip") !== -1, "one amber badge names the request");
+    eq(text.indexOf("requests.status.pending"), -1, "no awaiting-approval pill");
+    eq(findByClass(card, "email-card-badge").length, 1, "and no second chip");
+    eq(findByClass(card, "request-card-note").length, 0, "and no note box");
   });
 
   await checkAsync("an accepted request keeps a hidden card for today", async () => {
@@ -586,6 +754,7 @@ function loadCardsView() {
   };
   vm.createContext(ctx);
   const helpers = [
+    "requestMessages.js",
     "emailThread.js",
     "emailConversation.js",
     "emailAge.js",
@@ -631,6 +800,27 @@ async function runCardsViewChecks() {
     eq(text.includes("pending-card"), true, "pending card shown");
     eq(text.includes("approved-card"), false, "decided card hidden");
     eq(findByClass(container, "request-archive").length, 0, "no archive block");
+  });
+
+  await checkAsync("a claimed request is parked in the low-priority block", async () => {
+    const page = loadCardsView();
+    page.requestCards.set(1, {
+      request: brokerRequest({
+        subject: "Claimed policy",
+        claimedBy: "office",
+        claimExpiresAt: minutesAgo(-2),
+      }),
+      node: node("div", "claimed-card"),
+    });
+    const container = page.build();
+    const text = textOf(container);
+    eq(text.includes("claimed-card"), true, "the card is shown");
+    eq(
+      findByClass(container, "email-cards-answered").length,
+      1,
+      "it sits in the low-priority block"
+    );
+    eq(text.includes("requests.lowPrioritySection"), true, "with its own heading");
   });
 
   await checkAsync("searching finds today's decided request", async () => {

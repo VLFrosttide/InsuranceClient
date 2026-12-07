@@ -1,33 +1,23 @@
 /* Broker requests (BrokerClient) on the same dashboard.
-   They are an email card in every respect - size, grid, search, waiting time -
-   with one difference: a slight violet outline and a "Broker request" chip, so an
-   employee can tell a request that came through the server from an email at a
-   glance. Violet is already the "forwarded" accent, so it cannot be confused
-   with the yellow reply edge, the green answered edge or the red overdue ring. */
-.email-card.email-card-request {
-  box-shadow: inset 0 0 0 1px rgba(163, 113, 247, 0.55);
+   They are an email card in EVERY respect - size, grid, search, waiting time and
+   colours - because they are read and answered the same way: a pending request
+   wears the amber "reply" edge and badge, a handled one the green "answered"
+   edge. A request somebody is working on right now is parked like a low-priority
+   card. */
+/* A request somebody is working on RIGHT NOW - an employee in the form, or the
+   broker correcting it: the details are about to change, so nobody else must
+   start on it. It is parked in the low-priority block (dimmed and dashed, see
+   .email-card-low-priority) and says who has it. */
+.email-card.email-card-request-claimed {
+  opacity: 0.6;
+  filter: saturate(0.7);
 }
-.email-card.email-card-request:hover {
-  box-shadow: inset 0 0 0 1px rgba(163, 113, 247, 0.9);
+.email-card.email-card-request-claimed:hover {
+  opacity: 0.85;
+  filter: none;
 }
-.email-card.email-card-request .request-chip,
-.email-card .request-chip {
-  color: #c4a5fb;
-  background: rgba(163, 113, 247, 0.16);
-  border: 1px solid rgba(163, 113, 247, 0.45);
-  margin-right: 6px;
-}
-/* The state of the request on the card: awaiting approval keeps the quiet grey,
-   an approved one turns green like a completed email card. */
-.email-card.email-card-request-pending .request-status {
-  color: var(--muted);
-  background: rgba(154, 163, 178, 0.14);
-  border: 1px solid rgba(154, 163, 178, 0.35);
-}
-.email-card.email-card-request .request-status {
-  color: var(--muted);
-  background: rgba(154, 163, 178, 0.12);
-  border: 1px solid rgba(154, 163, 178, 0.3);
+.email-card.email-card-request-claimed .email-card-open {
+  cursor: default;
 }
 /* The X on a request card DECLINES the request (after a confirmation), so it is
    an action, not the email card's quiet dismiss: it is outlined at rest and

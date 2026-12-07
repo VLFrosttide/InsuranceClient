@@ -134,6 +134,11 @@ function createPage({ role = "2", withEmailSocket = true } = {}) {
     setTimeout: () => 0,
     clearTimeout: () => {},
     PendingEmail: null,
+    // A walk-in form has neither an email nor a broker request. The page sets
+    // both before setupEmailSocket() runs (see the request handling in
+    // AddInsurance.js); the harness has to say so too.
+    PendingRequest: null,
+    OpenedFromRequest: false,
     getRole: () => role,
     userRole: role,
     UnreadEmailSocket: FakeSocket,

@@ -157,6 +157,175 @@ const OpenedFromEmail = !!PendingEmail;
 const OpenedFromRequest = !!PendingRequest;
 
 // ---------------------------------------------------------------------------
+// The request while the form is open
+// ---------------------------------------------------------------------------
+// A request lives on the server, so the broker can write on it while the
+// employee is filling the policy in ("please hurry", a corrected number). The
+// socket (see setupEmailSocket) only says that this one changed; the form then
+// re-reads it, so the side panel and the conversation always show the server's
+// copy - never the snapshot the page was opened with. The form's inputs are
+// never touched, so nothing typed is lost.
+let lastBrokerMessageSeenAt = newestBrokerMessageAt(PendingRequest);
+
+/** Epoch ms of the broker's newest message of a full request; 0 when none. */
+function newestBrokerMessageAt(request) {
+  const messages = Array.isArray(request && request.messages)
+    ? request.messages
+    : [];
+  let newest = 0;
+  for (const message of messages) {
+    if (!message || message.direction === "employee") continue;
+    const at = requestMessageTime(message.at);
+    if (at > newest) newest = at;
+  }
+  return newest;
+}
+
+/**
+ * Apply a fresh copy of the request: the side panel, the conversation and the
+ * hand-off in localStorage all follow it.
+ */
+function applyPendingRequest(request) {
+  if (!request || !request.id) return;
+  PendingRequest = request;
+  try {
+    localStorage.setItem("pendingRequest", JSON.stringify(request));
+  } catch (err) {
+    // storage blocked: the page still works with what it holds in memory
+  }
+  renderEmailSide();
+  const newest = newestBrokerMessageAt(request);
+  if (newest > lastBrokerMessageSeenAt) {
+    lastBrokerMessageSeenAt = newest;
+    // The employee is looking at it now: tell the server it was read, and let
+    // the conversation say a new message just landed.
+    api(`/requests/${request.id}/seen`, { method: "POST" }).catch(() => {});
+    pulseRequestConversation();
+  }
+}
+
+/** Re-read the request from the server (a socket message, or a reconnect). */
+async function refreshPendingRequest() {
+  if (!OpenedFromRequest || !PendingRequest) return;
+  try {
+    const data = await api(`/requests/${PendingRequest.id}`);
+    if (data && data.request) applyPendingRequest(data.request);
+  } catch (err) {
+    console.warn("Failed to refresh the request:", err);
+  }
+}
+
+/** The socket's request_updated: the payload already carries the whole request. */
+function handleRequestUpdated(msg) {
+  if (!OpenedFromRequest || !PendingRequest) return;
+  const data = msg && msg.data;
+  if (!data || Number(data.id) !== Number(PendingRequest.id)) return;
+  if (Array.isArray(data.messages)) {
+    applyPendingRequest(data);
+    return;
+  }
+  void refreshPendingRequest();
+}
+
+/** The broker withdrew the request (or the daily sweep removed it). */
+function handleRequestDeleted(msg) {
+  if (!OpenedFromRequest || !PendingRequest) return;
+  const data = msg && msg.data;
+  if (!data || Number(data.id) !== Number(PendingRequest.id)) return;
+  // Nothing typed is lost, but the policy can no longer be accepted: the request
+  // it answers no longer exists (the broker deleted it, or the daily sweep took
+  // it). Say so plainly and stop the Save button - from here on it could only
+  // ever fail, and typing on would waste the employee's time.
+  setMessage(t("requests.deletedWhileWorking"), true);
+  requestClaimReleased = true;
+  stopRequestClaim();
+  if (SubmitFormButton) SubmitFormButton.disabled = true;
+}
+
+// ---------------------------------------------------------------------------
+// The lease on the request while the form is open
+// ---------------------------------------------------------------------------
+// A pending request is leased to whoever is changing it (see the server's
+// db/brokerRequests.js). This form takes the lease when it opens, renews it
+// while it stays open and gives it back when it closes - so the broker cannot
+// rewrite the details the employee is filling in, and the dashboard can show the
+// card as "being worked on" instead of offering it to everybody.
+//
+// The lease is short on purpose: a PC that dies, or a page that is closed without
+// a word, must not keep a request blocked. It simply runs out.
+const REQUEST_CLAIM_RENEW_MS = 60000;
+let requestClaimTimer = null;
+let requestClaimReleased = false;
+
+/** Take the lease, or renew it. One the broker took meanwhile is reported. */
+async function claimPendingRequest() {
+  if (!OpenedFromRequest || !PendingRequest || requestClaimReleased) return;
+  try {
+    await api(`/requests/${PendingRequest.id}/claim`, { method: "POST" });
+  } catch (err) {
+    if (err && err.status === 409) {
+      // Somebody else is on it: an employee filling in the policy (this form's
+      // lease ran out while the PC was offline, say), or another employee. What
+      // is on screen may already be out of date.
+      setMessage(
+        t(
+          err.code === "claimed_by_office"
+            ? "requests.alreadyClaimed"
+            : "requests.brokerEditingHint"
+        ),
+        true
+      );
+      return;
+    }
+    // 404 is a request that is gone (or an older server without the endpoint):
+    // the save and the deletion message answer that; there is nothing to renew.
+    if (!err || err.status !== 404) {
+      console.warn("Could not take the request's lease:", err);
+    }
+  }
+}
+
+/** Keep the lease alive for as long as the form is open. */
+function startRequestClaim() {
+  if (!OpenedFromRequest || !PendingRequest) return;
+  void claimPendingRequest();
+  if (requestClaimTimer) clearInterval(requestClaimTimer);
+  requestClaimTimer = setInterval(
+    () => void claimPendingRequest(),
+    REQUEST_CLAIM_RENEW_MS
+  );
+}
+
+/** Stop renewing without telling the server (the request itself is gone). */
+function stopRequestClaim() {
+  if (requestClaimTimer) {
+    clearInterval(requestClaimTimer);
+    requestClaimTimer = null;
+  }
+}
+
+/** Give the lease back: the form is closing, or the policy is saved. */
+function releaseRequestClaim() {
+  if (!OpenedFromRequest || !PendingRequest || requestClaimReleased) return;
+  requestClaimReleased = true;
+  stopRequestClaim();
+  api(`/requests/${PendingRequest.id}/claim`, { method: "DELETE" }).catch(() => {});
+}
+
+/** One calm highlight on the conversation when a new message lands while open. */
+let requestConversationPulseTimer = null;
+function pulseRequestConversation() {
+  if (!ConversationHistory) return;
+  ConversationHistory.classList.remove("has-new-message");
+  void ConversationHistory.offsetWidth;
+  ConversationHistory.classList.add("has-new-message");
+  clearTimeout(requestConversationPulseTimer);
+  requestConversationPulseTimer = setTimeout(() => {
+    ConversationHistory.classList.remove("has-new-message");
+  }, 1800);
+}
+
+// ---------------------------------------------------------------------------
 // Certificate mode (Bulins)
 // ---------------------------------------------------------------------------
 // The dashboard opens this same page - the email, its attachments and the reply
@@ -801,11 +970,26 @@ function conversationMessages() {
 }
 
 function renderConversationHistory() {
-  if (!ConversationSection || !ConversationHistory || !PendingEmail) return;
+  if (!ConversationSection || !ConversationHistory) return;
+  // Both sources keep their conversation in this section: an email's comes from
+  // Gmail plus what this PC remembers, a request's from the thread the server
+  // sends with it (see requestMessages.js). A form opened for a request has no
+  // PendingEmail at all, which used to leave the section empty and hidden.
+  const requestMode = Boolean(OpenedFromRequest && PendingRequest);
+  if (!requestMode && !PendingEmail) return;
   ConversationSection.classList.remove("hidden");
   ConversationHistory.replaceChildren();
 
-  const messages = conversationMessages();
+  // A request's entries carry the author, not an email address: `from` is what
+  // the shared loop below reads, so both sources arrive in the same shape.
+  const messages = requestMode
+    ? requestConversationEntries(PendingRequest).map((entry) => ({
+        direction: entry.direction,
+        from: entry.author,
+        at: entry.at,
+        text: entry.text,
+      }))
+    : conversationMessages();
   if (messages.length === 0) {
     if (ConversationStatus) {
       ConversationStatus.textContent = t("add.conversationEmpty");
@@ -825,13 +1009,16 @@ function renderConversationHistory() {
     });
 
     const meta = el("div", null, { class: "conversation-meta" });
-    meta.appendChild(
-      el(
-        "span",
-        t(employee ? "add.messageFromEmployee" : "add.messageFromBroker"),
-        { class: "conversation-who" }
-      )
-    );
+    // "Client" is right for an email; on a request those words come from the
+    // BROKER, so the label says so (both are already translated).
+    const whoKey = requestMode
+      ? employee
+        ? "requests.office"
+        : "requests.broker"
+      : employee
+        ? "add.messageFromEmployee"
+        : "add.messageFromBroker";
+    meta.appendChild(el("span", t(whoKey), { class: "conversation-who" }));
     if (message.from) meta.appendChild(el("span", message.from));
     const when = formatConversationDate(message.date || message.at);
     if (when) meta.appendChild(el("span", when));
@@ -1071,6 +1258,106 @@ async function printRequestDocument(requestId, document) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// The files of a request
+// ---------------------------------------------------------------------------
+// The payload carries a document's name, type and size only; its BYTES come from
+// GET /requests/:id/documents/:docId - the endpoint the Print button already
+// uses. A picture is therefore fetched when the panel is drawn and cached by
+// document id, so a language change re-renders the panel without downloading it
+// again. Anything else stays a named row: a PDF is printed on demand.
+const requestDocumentBytes = new Map(); // document id -> base64
+
+/** The files a broker attached, with a preview for every picture. */
+function requestDocumentsList(request) {
+  const files = el("ul", null, { class: "request-side-files" });
+  for (const document of request.documents || []) {
+    files.appendChild(requestDocumentRow(request, document));
+  }
+  return files;
+}
+
+/** One attached file: a picture preview, or a tile with the file's type. */
+function requestDocumentRow(request, document) {
+  const isImage = requestDocumentIsImage(document);
+  const item = el("li", null, isImage ? { class: "is-image" } : null);
+  item.dataset.documentId = String(document.id);
+
+  if (isImage) {
+    const img = el("img", null, {
+      class: "request-side-thumb attachment-loading",
+      alt: document.filename || t("email.attachment"),
+    });
+    img.addEventListener("load", () => img.classList.remove("attachment-loading"));
+    img.addEventListener("error", () => {
+      img.classList.remove("attachment-loading");
+      img.classList.add("attachment-unavailable");
+    });
+    wireAttachmentImage(img, document.filename);
+    trackCtrlCursor(img);
+    item.appendChild(img);
+  } else {
+    item.appendChild(
+      el("span", attachmentTypeLabel(document), { class: "request-side-kind" })
+    );
+  }
+
+  item.appendChild(el("span", document.filename || "file", { class: "name" }));
+
+  const printBtn = el("button", t("requests.print"), {
+    class: "secondary small",
+    type: "button",
+  });
+  printBtn.addEventListener("click", () => {
+    void printRequestDocument(request.id, document);
+  });
+  item.appendChild(printBtn);
+
+  loadRequestDocumentBytes(request.id, document, item);
+  return item;
+}
+
+/**
+ * Fill a picture's preview in, fetching its bytes once. A failure leaves the
+ * file's name in place with the thumbnail marked unavailable: the Print button
+ * still works, and the next render tries again.
+ */
+function loadRequestDocumentBytes(requestId, document, item) {
+  const id = Number(document && document.id);
+  if (!Number.isInteger(id) || id <= 0) return;
+  // Only pictures are downloaded for the panel itself.
+  if (!requestDocumentIsImage(document)) return;
+
+  const show = (base64) => {
+    const img = item.querySelector("img.request-side-thumb");
+    if (!img || !base64) return;
+    img.src = `data:${requestDocumentImageMime(document)};base64,${base64}`;
+    img.classList.remove("attachment-unavailable");
+  };
+
+  const cached = requestDocumentBytes.get(id);
+  if (cached) {
+    show(cached);
+    return;
+  }
+  api(`/requests/${requestId}/documents/${id}`)
+    .then((data) => {
+      const file = data && data.document;
+      if (!file || !file.base64) throw new Error(t("serverError"));
+      requestDocumentBytes.set(id, file.base64);
+      show(file.base64);
+    })
+    .catch((err) => {
+      console.warn("Failed to load a request document:", err);
+      const img = item.querySelector("img.request-side-thumb");
+      if (img) {
+        img.classList.remove("attachment-loading");
+        img.classList.add("attachment-unavailable");
+      }
+    });
+}
+
+
 function renderRequestSide() {
   if (!PendingRequest || !EmailSide || !EmailSideBody || !EmailSideTitle) return;
   const request = PendingRequest;
@@ -1140,55 +1427,29 @@ function renderRequestSide() {
   }
   EmailSideBody.appendChild(list);
 
-  // Files the broker attached.
+  // Files the broker attached: a picture is PREVIEWED - the employee has to read
+  // the document, not its name - and anything else stays a named row that
+  // prints (see requestDocumentsList).
   if (Array.isArray(request.documents) && request.documents.length > 0) {
     EmailSideBody.appendChild(el("h3", t("requests.documents")));
-    const files = el("ul", null, { class: "request-side-files" });
-    for (const document of request.documents) {
-      const item = el("li");
-      item.appendChild(el("span", document.filename || "file", { class: "name" }));
-      const printBtn = el("button", t("requests.print"), {
-        class: "secondary small",
-        type: "button",
-      });
-      printBtn.addEventListener("click", () => {
-        void printRequestDocument(request.id, document);
-      });
-      item.appendChild(printBtn);
-      files.appendChild(item);
-    }
-    EmailSideBody.appendChild(files);
+    EmailSideBody.appendChild(requestDocumentsList(request));
   }
 
-  // The conversation so far (the broker's message and the office's answers).
-  const messages = Array.isArray(request.messages) ? request.messages : [];
-  if (messages.length > 0) {
-    EmailSideBody.appendChild(el("h3", t("requests.conversation")));
-    const thread = el("ol", null, { class: "request-side-thread" });
-    for (const message of messages) {
-      const item = el("li", null, {
-        class: message.direction === "employee" ? "is-employee" : "",
-      });
-      item.appendChild(
-        el(
-          "span",
-          `${message.direction === "employee" ? t("requests.office") : t("requests.broker")}` +
-            `${message.author ? ` · ${message.author}` : ""} · ${formatDateOnly(message.at)}`,
-          { class: "meta muted" }
-        )
-      );
-      item.appendChild(document.createTextNode(message.text || ""));
-      thread.appendChild(item);
-    }
-    EmailSideBody.appendChild(thread);
-  }
+  // The conversation is NOT repeated here: the same form already shows the whole
+  // thread underneath itself (renderConversationHistory), oldest first, with a
+  // highlight when a new message lands. A second copy in this panel only put the
+  // same words twice on one screen.
 }
 
 function renderEmailSide() {
   // A broker request has no email to show: the same panel carries the request's
-  // details, its files and the conversation instead.
+  // details and its files - the conversation itself is under the form.
   if (OpenedFromRequest) {
     renderRequestSide();
+    // The conversation under the form is fed from the same thread, so a message
+    // the broker sends after the request was opened shows up where an email's
+    // replies would.
+    renderConversationHistory();
     return;
   }
   if (!PendingEmail || !EmailSide || !EmailSideBody || !EmailSideTitle) {
@@ -1295,14 +1556,26 @@ let leavingEmail = false;
 function setupEmailSocket() {
   if (!PendingEmail || !PendingEmail.messageId) {
     // Walk-in form: no email of its own. Connect a single shared socket for
-    // worker presence ("working" / "afk") and outbox email reservations.
-    if (getRole() === "2") {
+    // worker presence ("working" / "afk") and outbox email reservations - and,
+    // for a form opened from a broker REQUEST, for the broker's later messages:
+    // the request lives on the server, so it can change while this page is open.
+    const followsRequest = Boolean(OpenedFromRequest && PendingRequest);
+    if (getRole() === "2" || followsRequest) {
       emailSocket = new UnreadEmailSocket({
         close: () => resetOutboxEmailClaims(),
         auth_ok: () => {
-          sendPresence(presenceStatusFor("working", lastActivityAt));
+          if (getRole() === "2") {
+            sendPresence(presenceStatusFor("working", lastActivityAt));
+          }
           syncOutboxEmails(emailSocket);
+          // Anything written while the page was disconnected is in the request:
+          // read it now instead of waiting for the next socket message.
+          if (followsRequest) void refreshPendingRequest();
         },
+        // Wrapped so the page's own request handling is resolved when a message
+        // actually arrives, not while the socket is being built.
+        request_updated: (msg) => handleRequestUpdated(msg),
+        request_deleted: (msg) => handleRequestDeleted(msg),
       });
       emailSocket.connect();
       onOutboxState(() => syncOutboxEmails(emailSocket));
@@ -1445,6 +1718,9 @@ function setupEmailSocket() {
       pumpAttachmentQueue();
     },
     email_send_failed: handleEmailSendFailed,
+    // The server keeps retrying a reply email (the policy is saved, its files
+    // have not reached the broker yet) or stopped: keep the banner current.
+    email_reply_state: handleEmailReplyState,
   });
   emailSocket.connect();
   onOutboxState(() => syncOutboxEmails(emailSocket, ownEmailId()));
@@ -2584,6 +2860,9 @@ async function goBack() {
   // socket to authenticate, then flush the release frame before navigating.
   await waitForSocketAuth();
   releaseEmail();
+  // The request is not being worked on any more: its lease goes back, so the
+  // dashboard (and the broker) may offer it again.
+  releaseRequestClaim();
   stopDesktopPdfWatch();
   await new Promise((r) => setTimeout(r, 120));
   clearPendingEmail();
@@ -2597,6 +2876,7 @@ async function goBack() {
 async function closeFormAfterReply() {
   await waitForSocketAuth();
   releaseEmail();
+  releaseRequestClaim();
   stopDesktopPdfWatch();
   await new Promise((r) => setTimeout(r, 120));
   clearPendingEmail();
@@ -2626,11 +2906,28 @@ ClearButton.addEventListener("click", async () => {
 // Set once a successful save starts navigating back to the dashboard.
 let redirecting = false;
 
+// Random id identifying ONE submission from end to end (the server keeps it in
+// insurance.ClientRef). A queued request that is re-sent carries the same value,
+// so the server recognises it and answers "already created" instead of reporting
+// the worker's own policy as a duplicate blank number.
+function newClientRef() {
+  try {
+    if (window.crypto && typeof window.crypto.randomUUID === "function") {
+      return window.crypto.randomUUID();
+    }
+  } catch {
+    // Fall through to the manual form.
+  }
+  const hex = () => Math.floor(Math.random() * 0x100000000).toString(16);
+  return `${hex()}-${hex()}-${hex()}`;
+}
+
 // How long Save waits for the server before the policy is left in the outbox
-// and the worker is sent on to the next one. Short enough not to stall the
-// worker on a dead connection; the outbox returns even earlier as soon as an
-// attempt fails outright (no network, server down).
-const OUTBOX_WAIT_MS = 10000;
+// and the worker is sent on to the next one. The outbox returns earlier as soon
+// as an attempt fails outright (no network, server down), so this only bounds
+// the wait on a working-but-slow line - the server can legitimately take a
+// while (it sends the return email before answering an email policy).
+const OUTBOX_WAIT_MS = 20000;
 
 InsuranceForm.addEventListener("submit", async function (e) {
   e.preventDefault();
@@ -2724,7 +3021,13 @@ InsuranceForm.addEventListener("submit", async function (e) {
     return;
   }
 
+  // One id for this whole submission: the "create anyway" re-send below keeps
+  // the same value, so the server never creates the policy twice.
+  const clientRef = newClientRef();
+
   const payload = {
+    // Idempotency key (see newClientRef above).
+    ClientRef: clientRef,
     PolicyNumber: policyNumber,
     BlancNumber: blancNumber,
     CarNumber: carNumber,
@@ -2806,13 +3109,25 @@ InsuranceForm.addEventListener("submit", async function (e) {
             .join(" · "),
           messageId: returnEmailEnabled() ? PendingEmail.messageId : null,
           // After an attempt that got no answer, the outbox checks whether this
-          // policy already exists before re-sending it (no duplicates).
+          // policy already exists before re-sending it (no duplicates). The
+          // check looks for THIS submission - blank, author, car and policy
+          // number - so an older policy of the same worker with the same blank
+          // is never mistaken for it, and a number that really belongs to
+          // somebody else is still reported as a conflict.
           verify: {
-            path: `/insurances?blancNumber=${encodeURIComponent(
-              outbound.BlancNumber
-            )}&author=${encodeURIComponent(getUsername())}`,
+            path: `/insurances?${new URLSearchParams({
+              blancNumber: String(outbound.BlancNumber),
+              author: getUsername(),
+              carNumber: String(outbound.CarNumber),
+              policyNumber: String(outbound.PolicyNumber),
+            }).toString()}`,
             listKey: "insurances",
-            match: { BlancNumber: outbound.BlancNumber, Author: getUsername() },
+            match: {
+              BlancNumber: String(outbound.BlancNumber),
+              Author: getUsername(),
+              CarNumber: String(outbound.CarNumber),
+              PolicyNumber: String(outbound.PolicyNumber),
+            },
           },
         },
         OUTBOX_WAIT_MS
@@ -2839,7 +3154,13 @@ InsuranceForm.addEventListener("submit", async function (e) {
           "Insurance queued in the outbox (server unreachable):",
           outcome.error || outcome.status
         );
-        flash = { text: t("outbox.queuedToast"), type: "info" };
+        // The request is still being sent right now (a slow server, e.g. while
+        // it sends the return email): the connection is fine, so do not claim
+        // there is none - the worker would re-enter the same policy and get a
+        // duplicate error for the one he just created.
+        flash = outcome.sending
+          ? { text: t("add.stillSaving"), type: "info" }
+          : { text: t("outbox.queuedToast"), type: "info" };
       } else if (replyError) {
         console.error("Return email failed after saving insurance:", replyError);
         flash = { text: t("add.replyFailed").replace("{e}", replyError), type: "error" };
@@ -2868,12 +3189,16 @@ InsuranceForm.addEventListener("submit", async function (e) {
         // the page is unloaded (same approach as goBack()).
         await new Promise((r) => setTimeout(r, 120));
       }
+      // The policy IS the answer to the request: its lease is over (the server
+      // clears it with the approval too, this just saves the round trip).
+      releaseRequestClaim();
       clearPendingEmail();
       try {
         localStorage.setItem("flashToast", JSON.stringify(flash));
       } catch (err) {
         console.error("Failed to store flash toast:", err);
       }
+
       // Keep Save disabled while the page unloads so it can't be submitted twice.
       stopDesktopPdfWatch();
       redirecting = true;
@@ -2943,11 +3268,9 @@ async function sendReply() {
       toast(t("add.replyEmpty"), "error");
       return;
     }
-    const requestConfirmed = await appConfirm(t("add.replyConfirm"), {
-      confirmLabel: t("add.replyButton"),
-    });
-    if (!requestConfirmed) return;
-
+    // No confirmation dialog here: answering a request is the ordinary way to
+    // work a card (the broker sees it on the same request), unlike an email
+    // reply, which leaves the app and is confirmed before it is sent.
     replySending = true;
     syncReplyButton();
     try {
@@ -3299,11 +3622,20 @@ trimOnPaste(document.getElementById("BlancNumberInput"));
 
 configureWalkInMode();
 renderEmailSide();
+// A form opened from a request holds that request's lease for as long as it is
+// open: the broker must not rewrite the details under the employee, and the
+// dashboard shows the card as being worked on (see startRequestClaim).
+startRequestClaim();
 setupCertificateMode();
 setupEmailSocket();
 setupPresenceSocket();
 startDesktopPdfWatch();
 
 // A page unload (back button, save, or any other navigation away from the
-// form) must never leave the Desktop watcher running in the main process.
-window.addEventListener("pagehide", stopDesktopPdfWatch);
+// form) must never leave the Desktop watcher running in the main process, and
+// must give a request's lease back before the page is gone. A browser that drops
+// the request anyway is harmless: the lease simply runs out.
+window.addEventListener("pagehide", () => {
+  stopDesktopPdfWatch();
+  releaseRequestClaim();
+});

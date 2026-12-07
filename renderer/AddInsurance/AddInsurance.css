@@ -198,6 +198,34 @@ button.reply-button.reply-empty:hover {
   font: inherit;
   font-size: 13px;
 }
+/* A message that landed while the form was open: one calm highlight on the
+   newest entry, then it settles (see pulseRequestConversation). */
+.conversation-history.has-new-message li:last-child {
+  animation: conversation-new-message 1.4s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes conversation-new-message {
+  0% {
+    opacity: 0.35;
+    transform: translateY(4px);
+    box-shadow: 0 0 0 0 rgba(163, 113, 247, 0);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(0);
+    box-shadow: 0 0 0 2px rgba(163, 113, 247, 0.55);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+    box-shadow: 0 0 0 0 rgba(163, 113, 247, 0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .conversation-history.has-new-message li:last-child {
+    animation: none;
+    box-shadow: 0 0 0 2px rgba(163, 113, 247, 0.5);
+  }
+}
 
 
 /* File drop area */
@@ -690,29 +718,49 @@ button.reply-button.reply-empty:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.request-side-thread {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+/* An attached picture IS the row: a thumbnail the employee can read (and click
+   to zoom), next to its name and its Print button. */
+.request-side-files li.is-image {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr) auto;
+  align-items: center;
 }
-.request-side-thread li {
-  padding: 8px 10px;
+.request-side-files .request-side-thumb {
+  width: 72px;
+  height: 54px;
+  object-fit: cover;
+  border-radius: 6px;
   border: 1px solid var(--panel-border);
-  border-radius: 8px;
   background: #1b2029;
-  font-size: 12px;
-  white-space: pre-wrap;
+  cursor: zoom-in;
 }
-.request-side-thread li.is-employee {
-  border-color: rgba(56, 139, 253, 0.45);
-  background: rgba(56, 139, 253, 0.08);
+/* While the bytes are on their way, and when they never arrived. */
+.request-side-files .request-side-thumb.attachment-loading {
+  opacity: 0.45;
+  filter: grayscale(0.6);
+  cursor: progress;
+  animation: attachment-pulse 1.5s ease-in-out infinite;
 }
-.request-side-thread .meta {
-  display: block;
-  margin-bottom: 4px;
+.request-side-files .request-side-thumb.attachment-unavailable {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+/* A file that is not a picture: its type, as a small tile. */
+.request-side-files .request-side-kind {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 34px;
+  border-radius: 6px;
+  border: 1px solid var(--panel-border);
+  background: #1b2029;
+  color: var(--muted);
   font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
 }
+/* The side panel has no conversation of its own: the form shows the request's
+   whole thread underneath itself (see .conversation-history), so a second copy
+   here would only repeat the same words on one screen. */
 

@@ -55,6 +55,18 @@ const I18N = {
     "requests.fields.startDate": "Start date",
     "requests.fields.currency": "Currency",
     "requests.notProvided": "not provided",
+    "requests.unreadBrokerMessage": "New message from the broker",
+    "requests.brokerMessage": "From the broker",
+    "requests.brokerEditing": "Broker is editing",
+    "requests.claimed": "Claimed",
+    "requests.lowPrioritySection": "Low priority — being worked on",
+    "requests.brokerEditingHint":
+      "The broker is editing this request. It comes back when they save.",
+    "requests.alreadyClaimed":
+      "Another employee is already working on this request.",
+    "requests.deletedWhileWorking":
+      "The broker deleted this request, so this policy cannot be saved. Nothing you typed was sent.",
+    "requests.withdrawn": "The broker withdrew this request.",
     "requests.documents": "Documents",
     "requests.conversation": "Conversation",
     "requests.print": "Print",
@@ -904,10 +916,13 @@ const I18N = {
     emailConnUnavailable: "Email connection unavailable",
     emailClaimTimeout: "The server did not respond. Please try again.",
     emailSendFailed: "Failed to send email",
-    emailReplyQueued: "Reply email is being re-tried automatically",
-    emailReplyQueuedTo: "Reply email to {email} is being re-tried automatically",
-    emailReplyFailed: "Reply email could not be sent",
-    emailReplyFailedTo: "Reply email to {email} could not be sent",
+    emailReplyQueued:
+      "Insurance saved. The email with its files is being re-tried automatically",
+    emailReplyQueuedTo:
+      "Insurance saved. The email with its files to {email} is being re-tried automatically",
+    emailReplyFailed: "Insurance saved, but the email with its files could not be sent",
+    emailReplyFailedTo:
+      "Insurance saved, but the email with its files to {email} could not be sent",
     name: "Name",
     rangeStart: "Range start",
     rangeEnd: "Range end",
@@ -1090,6 +1105,8 @@ const I18N = {
     "add.clear": "Clear",
     "add.clearConfirm": "Clear the form? All entered data and attached files will be lost.",
     "add.saved": "Insurance saved",
+    "add.stillSaving":
+      "The server is still saving the policy - it will appear in the list in a moment. You can continue with the next one.",
     "add.blancOutsideBatchesConfirm":
       "This blank number is not in any of the broker's blank batches. Create the insurance anyway? The blank will be added to the broker's batches and shown in pink.",
     "add.dropArea": "Drop files here",
@@ -1221,6 +1238,38 @@ const I18N = {
       "Discard this policy? It has NOT reached the server and its data and files will be lost.",
     "outbox.offline": "Offline - no connection to the server",
     "outbox.online": "Connected",
+    // Reply emails the server keeps retrying: the insurance IS saved, only the
+    // return email with its files has not reached the broker.
+    "replyEmails.badge": "{n} unsent files",
+    "replyEmails.banner":
+      "{n} saved insurance(s) whose files were not sent to the broker.",
+    "replyEmails.bannerOpen": "Show",
+    "replyEmails.bannerHint":
+      "The insurance is saved. Only the email with its files has not reached the broker - click for details or to stop the retries.",
+    "replyEmails.bannerStoppedHint":
+      "The retries were stopped: the files have to be sent by hand.",
+    "replyEmails.pendingTitle": "Reply emails waiting to be sent",
+    "replyEmails.sending": "Retrying",
+    "replyEmails.stopped": "Stopped",
+    "replyEmails.soon": "Next attempt shortly",
+    "replyEmails.nextAttempt": "Next attempt in {m} min",
+    "replyEmails.attempts": "{n} attempt(s)",
+    "replyEmails.explain":
+      "The insurance is saved. The email with its files has not reached the broker yet - it is retried automatically until it goes out.",
+    "replyEmails.reason": "Retries stopped: {e}",
+    "replyEmails.stoppedToast":
+      "The reply email for insurance {b} cannot be sent ({e}). The insurance is saved - the files have to be sent by hand.",
+    "replyEmails.retry": "Retry",
+    "replyEmails.cancel": "Stop retrying",
+    "replyEmails.cancelHint": "Stop retrying this email",
+    "replyEmails.cancelConfirm":
+      "Stop retrying this reply email?\n\nInsurance {b} is already saved on the server, but its files were never sent to {email}. You will have to send them by hand - the app will not try again.",
+    "replyEmails.cancelled": "Retries stopped - the files have to be sent by hand",
+    "replyEmails.pill": "Files not sent",
+    "replyEmails.pillHint":
+      "The insurance is saved. The email with its files has not reached the broker; it is retried automatically.",
+    "replyEmails.pillStoppedHint":
+      "The insurance is saved, but the email with its files could not be sent and the retries were stopped. The files have to be sent by hand.",
     "outbox.nextRetry": "Next attempt in {s} s",
     "outbox.sendingNow": "Sending…",
     "outbox.status.pending": "Waiting",
@@ -1413,6 +1462,18 @@ const I18N = {
     "requests.fields.startDate": "Начална дата",
     "requests.fields.currency": "Валута",
     "requests.notProvided": "не е подадено",
+    "requests.unreadBrokerMessage": "Ново съобщение от брокер",
+    "requests.brokerMessage": "От брокера",
+    "requests.brokerEditing": "Брокерът редактира",
+    "requests.claimed": "Взета за работа",
+    "requests.lowPrioritySection": "Нископриоритетни — в процес на работа",
+    "requests.brokerEditingHint":
+      "Брокерът редактира тази заявка. Ще се върне, когато я запази.",
+    "requests.alreadyClaimed":
+      "Друг служител вече работи по тази заявка.",
+    "requests.deletedWhileWorking":
+      "Брокерът изтри тази заявка, така че полицата не може да бъде запазена. Въведеното не е изпратено.",
+    "requests.withdrawn": "Брокерът оттегли тази заявка.",
     "requests.documents": "Документи",
     "requests.conversation": "Разговор",
     "requests.print": "Печат",
@@ -2263,11 +2324,14 @@ const I18N = {
     emailConnUnavailable: "Връзката с имейл е недостъпна",
     emailClaimTimeout: "Сървърът не отговори. Опитайте отново.",
     emailSendFailed: "Неуспешно изпращане на имейл",
-    emailReplyQueued: "Имейлът с отговор се изпраща отново автоматично",
+    emailReplyQueued:
+      "Застраховката е запазена. Имейлът с файловете се изпраща отново автоматично",
     emailReplyQueuedTo:
-      "Имейлът с отговор до {email} се изпраща отново автоматично",
-    emailReplyFailed: "Имейлът с отговор не можа да бъде изпратен",
-    emailReplyFailedTo: "Имейлът с отговор до {email} не можа да бъде изпратен",
+      "Застраховката е запазена. Имейлът с файловете до {email} се изпраща отново автоматично",
+    emailReplyFailed:
+      "Застраховката е запазена, но имейлът с файловете не можа да бъде изпратен",
+    emailReplyFailedTo:
+      "Застраховката е запазена, но имейлът с файловете до {email} не можа да бъде изпратен",
     name: "Име",
     rangeStart: "Начало на диапазон",
     rangeEnd: "Край на диапазон",
@@ -2434,6 +2498,8 @@ const I18N = {
     "add.clear": "Изчисти",
     "add.clearConfirm": "Да се изчисти ли формата? Всички въведени данни и прикачени файлове ще бъдат загубени.",
     "add.saved": "Застраховката е запазена",
+    "add.stillSaving":
+      "Сървърът все още записва полицата - тя ще се появи в списъка след момент. Можете да продължите със следващата.",
     "add.blancOutsideBatchesConfirm":
       "Този номер на бланка не е в никоя от партидите на брокера. Да се създаде ли застраховката въпреки това? Бланката ще бъде добавена към партидите на брокера и ще бъде означена в розово.",
     "add.dropArea": "Пуснете файлове тук",
@@ -2566,6 +2632,38 @@ const I18N = {
       "Да се откаже ли тази полица? Тя НЕ е достигнала сървъра и данните и файловете ѝ ще бъдат загубени.",
     "outbox.offline": "Няма връзка със сървъра",
     "outbox.online": "Свързан",
+    // Обратни имейли, които сървърът продължава да опитва: застраховката Е
+    // запазена, само имейлът с файловете още не е стигнал до брокера.
+    "replyEmails.badge": "{n} неизпратени файла",
+    "replyEmails.banner":
+      "{n} запазена(и) застраховка(и), чиито файлове не са изпратени на брокера.",
+    "replyEmails.bannerOpen": "Покажи",
+    "replyEmails.bannerHint":
+      "Застраховката е запазена. Само имейлът с файловете не е стигнал до брокера - щракнете за подробности или за да спрете опитите.",
+    "replyEmails.bannerStoppedHint":
+      "Опитите са спрени: файловете трябва да бъдат изпратени ръчно.",
+    "replyEmails.pendingTitle": "Обратни имейли, които чакат изпращане",
+    "replyEmails.sending": "Нов опит",
+    "replyEmails.stopped": "Спряно",
+    "replyEmails.soon": "Следващ опит съвсем скоро",
+    "replyEmails.nextAttempt": "Следващ опит след {m} мин",
+    "replyEmails.attempts": "{n} опит(а)",
+    "replyEmails.explain":
+      "Застраховката е запазена. Имейлът с файловете още не е стигнал до брокера - изпращането се повтаря автоматично, докато успее.",
+    "replyEmails.reason": "Опитите са спрени: {e}",
+    "replyEmails.stoppedToast":
+      "Обратният имейл за застраховка {b} не може да бъде изпратен ({e}). Застраховката е запазена - файловете трябва да се изпратят ръчно.",
+    "replyEmails.retry": "Опитай отново",
+    "replyEmails.cancel": "Спри опитите",
+    "replyEmails.cancelHint": "Спри опитите за този имейл",
+    "replyEmails.cancelConfirm":
+      "Да се спрат ли опитите за този обратен имейл?\n\nЗастраховка {b} вече е запазена на сървъра, но файловете ѝ не са изпратени на {email}. Ще трябва да ги изпратите ръчно - приложението няма да опита отново.",
+    "replyEmails.cancelled": "Опитите са спрени - файловете трябва да се изпратят ръчно",
+    "replyEmails.pill": "Файловете не са изпратени",
+    "replyEmails.pillHint":
+      "Застраховката е запазена. Имейлът с файловете не е стигнал до брокера; изпращането се повтаря автоматично.",
+    "replyEmails.pillStoppedHint":
+      "Застраховката е запазена, но имейлът с файловете не можа да бъде изпратен и опитите са спрени. Файловете трябва да се изпратят ръчно.",
     "outbox.nextRetry": "Следващ опит след {s} с",
     "outbox.sendingNow": "Изпращане…",
     "outbox.status.pending": "Чака",
@@ -3567,6 +3665,214 @@ function handleEmailSendFailed(msg) {
   toast(text, queued ? "info" : "error");
 }
 
+// ---------------------------------------------------------------------------
+// Reply emails that never reached the broker
+//
+// When one of these exists, the POLICY IS ALREADY SAVED - only the return email
+// with its files is missing. The server retries that email forever (backoff
+// 1 min .. 1 h, then again) and only stops on a permanent error or when a human
+// cancels it here. The list below is how the office sees it: a banner on every
+// page, an entry in the queue panel with an X, and a "Files not sent" pill next
+// to the policy it belongs to.
+// ---------------------------------------------------------------------------
+let replyEmails = [];
+let replyEmailsLoaded = false;
+const replyEmailsStoppedNotified = new Set();
+const replyEmailsListeners = new Set();
+
+// Every job that belongs to one policy (normally zero or one).
+function replyEmailsForBlanc(blancNumber) {
+  const wanted = String(blancNumber ?? "").trim();
+  if (!wanted) return [];
+  return replyEmails.filter(
+    (job) => String(job.blancNumber || "").trim() === wanted
+  );
+}
+
+// Jobs still waiting for their next attempt (not stopped for good).
+function pendingReplyEmails() {
+  return replyEmails.filter((job) => job.status === "pending");
+}
+
+function replyEmailsUnsentCount() {
+  return replyEmails.length;
+}
+
+function setReplyEmails(list) {
+  replyEmails = (Array.isArray(list) ? list : []).filter(
+    (job) => job && (job.status === "pending" || job.status === "failed")
+  );
+  replyEmailsLoaded = true;
+  renderReplyEmailBanner();
+  refreshReplyEmailPills();
+  renderOutboxBadge();
+  for (const listener of replyEmailsListeners) {
+    try {
+      listener(replyEmails);
+    } catch (err) {
+      console.error("Reply email listener failed:", err);
+    }
+  }
+}
+
+async function loadReplyEmails() {
+  // The login page loads this file too: without a session there is nothing to
+  // ask for (and an API call would bounce the user with "session expired").
+  if (!getToken()) {
+    setReplyEmails([]);
+    return replyEmails;
+  }
+  try {
+    const data = await api("/email-replies");
+    setReplyEmails(data && data.replies);
+    return replyEmails;
+  } catch (err) {
+    // A server that does not know the endpoint (older build) simply has none.
+    if (err && err.status === 404) {
+      setReplyEmails([]);
+      return replyEmails;
+    }
+    console.error("Failed to load the queued reply emails:", err);
+    return replyEmails;
+  }
+}
+
+// The server pushes every change (queued, attempt failed, sent, stopped,
+// cancelled) so the banner, the panel and the pills stay current.
+function handleEmailReplyState(msg) {
+  const data = (msg && msg.data) || {};
+  const id = Number(data.id);
+  if (!Number.isInteger(id) || id <= 0) return;
+  const previous = replyEmails.find((job) => Number(job.id) === id) || null;
+  const next = {
+    id,
+    messageId: data.messageId || "",
+    recipient: data.recipient || "",
+    subject: data.subject || "",
+    blancNumber: data.blancNumber || "",
+    author: data.author || "",
+    status: String(data.status || "pending"),
+    attempts: Number(data.attempts) || 0,
+    nextAttemptAt: data.nextAttemptAt || null,
+    lastError: data.error || ((previous && previous.lastError) || ""),
+    createdAt: (previous && previous.createdAt) || null,
+  };
+  const rest = replyEmails.filter((job) => Number(job.id) !== id);
+  if (next.status === "pending" || next.status === "failed") rest.push(next);
+  // Announce a reply that stopped for good once per job.
+  if (next.status === "failed" && !replyEmailsStoppedNotified.has(id)) {
+    replyEmailsStoppedNotified.add(id);
+    toast(
+      fmt(t("replyEmails.stoppedToast"), {
+        b: next.blancNumber || next.recipient || "",
+        e: next.lastError || "",
+      }),
+      "error"
+    );
+  }
+  setReplyEmails(rest);
+}
+
+async function cancelReplyEmail(job) {
+  if (!job || !job.id) return false;
+  const email = String(job.recipient || "").trim();
+  const insurance = String(job.blancNumber || "").trim();
+  const confirmed = await appConfirm(
+    fmt(t("replyEmails.cancelConfirm"), {
+      b: insurance || "—",
+      email: email || "—",
+    }),
+    { danger: true, confirmLabel: t("replyEmails.cancel") }
+  );
+  if (!confirmed) return false;
+  try {
+    await api(`/email-replies/${job.id}/cancel`, { method: "POST" });
+    toast(t("replyEmails.cancelled"), "info");
+    await loadReplyEmails();
+    return true;
+  } catch (err) {
+    reportError("Failed to cancel the reply email retries", err);
+    return false;
+  }
+}
+
+async function retryReplyEmail(job) {
+  if (!job || !job.id) return;
+  try {
+    await api(`/email-replies/${job.id}/retry`, { method: "POST" });
+    await loadReplyEmails();
+  } catch (err) {
+    reportError("Failed to retry the reply email", err);
+  }
+}
+
+// A "Files not sent" pill for a policy row: the insurance exists, the email
+// with its documents does not. Returns null when the policy is fine.
+function replyEmailPill(blancNumber) {
+  const jobs = replyEmailsForBlanc(blancNumber);
+  if (jobs.length === 0) return null;
+  const stopped = jobs.every((job) => job.status === "failed");
+  const hint = stopped
+    ? t("replyEmails.pillStoppedHint")
+    : t("replyEmails.pillHint");
+  return el("span", t("replyEmails.pill"), {
+    class: `reply-email-pill ${stopped ? "stopped" : "pending"}`,
+    "data-reply-blanc": String(blancNumber ?? "").trim(),
+    title: hint,
+    style:
+      "display:inline-block;margin-left:6px;padding:1px 6px;border-radius:8px;" +
+      "font-size:11px;font-weight:600;white-space:nowrap;" +
+      (stopped
+        ? "background:#fde2e1;color:#8b1a12;border:1px solid #e8a29c;"
+        : "background:#fff3cd;color:#7a5b00;border:1px solid #e4c465;"),
+  });
+}
+
+// Pills already on screen follow a change without rebuilding the whole page:
+// the tables re-render themselves, this only touches the markers.
+function refreshReplyEmailPills() {
+  if (typeof document === "undefined" || !document.querySelectorAll) return;
+  for (const node of document.querySelectorAll("[data-reply-blanc]")) {
+    const blanc = node.getAttribute("data-reply-blanc");
+    if (replyEmailsForBlanc(blanc).length === 0) {
+      node.remove();
+      continue;
+    }
+    const fresh = replyEmailPill(blanc);
+    if (fresh) node.replaceWith(fresh);
+  }
+}
+
+// Add the pill to a policy row/line when its files are missing.
+function appendReplyEmailPill(host, blancNumber) {
+  if (!host) return null;
+  // Never twice on the same host (rows are re-rendered).
+  const existing = host.querySelector
+    ? host.querySelector(".reply-email-pill")
+    : null;
+  if (existing) existing.remove();
+  const pill = replyEmailPill(blancNumber);
+  if (!pill) return null;
+  host.appendChild(pill);
+  return pill;
+}
+
+function replyEmailNextAttemptText(job) {
+  if (job.status === "failed") return t("replyEmails.stopped");
+  const when = job.nextAttemptAt ? new Date(job.nextAttemptAt).getTime() : 0;
+  if (!when) return "";
+  const minutes = Math.max(0, Math.round((when - Date.now()) / 60000));
+  if (minutes <= 0) return t("replyEmails.soon");
+  return fmt(t("replyEmails.nextAttempt"), { m: minutes });
+}
+
+// Follow changes on a page that prints policy rows.
+function onReplyEmails(listener) {
+  replyEmailsListeners.add(listener);
+  if (replyEmailsLoaded) listener(replyEmails);
+  return () => replyEmailsListeners.delete(listener);
+}
+
 // Guard pages that require login.
 function requireLogin() {
   if (!getToken()) {
@@ -4053,7 +4359,10 @@ function renderOutboxBadge() {
   const s = outboxState || { items: [], unsentCount: 0, failedCount: 0 };
   const unsent = s.unsentCount || 0;
   const failed = s.failedCount || 0;
-  const visible = unsent > 0 || failed > 0;
+  // Reply emails the server is still retrying count too: the badge must be
+  // visible for them even when the local queue is empty.
+  const replies = replyEmails.length;
+  const visible = unsent > 0 || failed > 0 || replies > 0;
   outboxBadge.classList.toggle("hidden", !visible);
   if (!visible) {
     toggleOutboxPanel(false);
@@ -4062,6 +4371,7 @@ function renderOutboxBadge() {
   const parts = [];
   if (unsent) parts.push(fmt(t("outbox.badgeQueued"), { n: unsent }));
   if (failed) parts.push(fmt(t("outbox.badgeFailed"), { n: failed }));
+  if (replies) parts.push(fmt(t("replyEmails.badge"), { n: replies }));
   let sub = "";
   if (unsent) {
     if (s.items.some((i) => i.status === "sending")) sub = t("outbox.sendingNow");
@@ -4117,7 +4427,8 @@ function renderOutboxPanel() {
   );
 
   const list = el("ul", null, { class: "outbox-list" });
-  if (!items.length) list.appendChild(el("li", t("outbox.empty"), { class: "muted" }));
+  if (!items.length && !replyEmails.length)
+    list.appendChild(el("li", t("outbox.empty"), { class: "muted" }));
   for (const item of items) {
     const li = el("li", null, { class: `outbox-item status-${item.status}` });
     const top = el("div", null, { class: "row" });
@@ -4163,7 +4474,122 @@ function renderOutboxPanel() {
     if (actions.childNodes.length) li.appendChild(actions);
     list.appendChild(li);
   }
+  // Reply emails the server keeps retrying: the policy is saved, its files are
+  // not with the broker yet.
+  appendReplyEmailPanelItems(list);
   outboxPanel.replaceChildren(header, conn, hint, list);
+}
+
+// One entry per job in the queue panel, with the X that stops the retries.
+function appendReplyEmailPanelItems(list) {
+  for (const job of replyEmails) {
+    const stopped = job.status === "failed";
+    const li = el("li", null, {
+      class: `outbox-item reply-email status-${job.status}`,
+    });
+    const top = el("div", null, { class: "row" });
+    top.appendChild(
+      el("span", job.blancNumber || job.recipient || `#${job.id}`, {
+        class: "outbox-label",
+      })
+    );
+    top.appendChild(el("div", null, { class: "spacer" }));
+    top.appendChild(
+      el("span", stopped ? t("replyEmails.stopped") : t("replyEmails.sending"), {
+        class: "outbox-status",
+      })
+    );
+    // The X stops the retries: the mail never went out and will be sent by
+    // hand. The confirmation explains what that means.
+    const stop = el("button", "✕", {
+      class: "danger small reply-email-cancel",
+      type: "button",
+      title: t("replyEmails.cancelHint"),
+    });
+    stop.addEventListener("click", () => cancelReplyEmail(job));
+    top.appendChild(stop);
+    li.appendChild(top);
+
+    const meta = [];
+    if (job.recipient) meta.push(job.recipient);
+    meta.push(fmt(t("replyEmails.attempts"), { n: job.attempts || 0 }));
+    const next = replyEmailNextAttemptText(job);
+    if (next) meta.push(next);
+    li.appendChild(el("div", meta.join(" · "), { class: "muted small" }));
+
+    const note = stopped
+      ? fmt(t("replyEmails.reason"), { e: job.lastError || "" })
+      : t("replyEmails.explain");
+    li.appendChild(el("div", note, { class: "small outbox-error" }));
+
+    if (stopped) {
+      const actions = el("div", null, { class: "row outbox-actions" });
+      const retry = el("button", t("replyEmails.retry"), {
+        class: "small",
+        type: "button",
+      });
+      retry.addEventListener("click", () => retryReplyEmail(job));
+      actions.appendChild(retry);
+      li.appendChild(actions);
+    }
+    list.appendChild(li);
+  }
+}
+
+// The standing banner: a policy is saved but its files never reached the
+// broker. It lives on every page (like the queue badge) so it cannot be missed
+// on the dashboard, and it opens the panel with the details and the X.
+let replyEmailBanner = null;
+let replyEmailPoll = null;
+
+function ensureReplyEmailBanner() {
+  if (replyEmailBanner || !document.body) return;
+  replyEmailBanner = el("button", "", {
+    id: "ReplyEmailBanner",
+    type: "button",
+    class: "reply-email-banner hidden",
+    style:
+      "position:fixed;left:50%;transform:translateX(-50%);bottom:16px;z-index:9000;" +
+      "display:none;align-items:center;gap:8px;max-width:min(680px,92vw);" +
+      "padding:8px 14px;border-radius:10px;border:1px solid #e8a29c;" +
+      "background:#fde2e1;color:#8b1a12;font-size:13px;font-weight:600;" +
+      "cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,0.18);text-align:left;",
+  });
+  replyEmailBanner.addEventListener("click", () => toggleOutboxPanel(true));
+  document.body.appendChild(replyEmailBanner);
+}
+
+function renderReplyEmailBanner() {
+  ensureReplyEmailBanner();
+  if (!replyEmailBanner) return;
+  const count = replyEmailsUnsentCount();
+  const visible = count > 0 && Boolean(getToken());
+  replyEmailBanner.style.display = visible ? "flex" : "none";
+  replyEmailBanner.classList.toggle("hidden", !visible);
+  if (!visible) return;
+  const stopped = replyEmails.every((job) => job.status === "failed");
+  replyEmailBanner.replaceChildren(
+    el("span", "⚠"),
+    el("span", fmt(t("replyEmails.banner"), { n: count })),
+    el("span", t("replyEmails.bannerOpen"), {
+      style: "margin-left:6px;text-decoration:underline;",
+    })
+  );
+  replyEmailBanner.title = stopped
+    ? t("replyEmails.bannerStoppedHint")
+    : t("replyEmails.bannerHint");
+}
+
+// Load the list once and keep it current: the WS push covers live changes, the
+// slow poll covers a dropped socket.
+async function initReplyEmails() {
+  ensureReplyEmailBanner();
+  await loadReplyEmails();
+  clearInterval(replyEmailPoll);
+  replyEmailPoll = setInterval(() => {
+    if (document.hidden) return;
+    loadReplyEmails();
+  }, 5 * 60 * 1000);
 }
 
 function applyOutboxState(state) {
@@ -4225,6 +4651,11 @@ function initOutboxUi() {
       applyOutboxState(state);
     })
     .catch((err) => console.error("Failed to load the outbox state:", err));
+  // Reply emails the server keeps retrying (a saved policy whose files never
+  // reached the broker). Loaded once, then kept current by the socket push.
+  initReplyEmails().catch((err) =>
+    console.error("Failed to load the queued reply emails:", err)
+  );
   // Count down "Next attempt in N s" between state pushes.
   clearInterval(outboxTick);
   outboxTick = setInterval(() => {

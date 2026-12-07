@@ -50,8 +50,23 @@ async function until(cond, timeoutMs = 4000, msg = "condition") {
 
 // --- fake API server ---------------------------------------------------------
 // mode: "ok" | "slow" | "drop-after-save" | "500" | "cdn-html" | "400" | "401"
+// Extra switches:
+//   missChecks   - the next N delivery checks answer "no such policy" even
+//                  though the row is already there (a check that ran before
+//                  the server committed, or against a stale replica).
+//   mangleAuthor - the lookup returns the row with the author in another
+//                  letter case (MySQL compares text case-insensitively).
 function createServer() {
-  const state = { mode: "ok", validToken: "tok-1", db: [], posts: 0, gets: 0, slowMs: 0 };
+  const state = {
+    mode: "ok",
+    validToken: "tok-1",
+    db: [],
+    posts: 0,
+    gets: 0,
+    slowMs: 0,
+    missChecks: 0,
+    mangleAuthor: false,
+  };
   const server = http.createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
@@ -71,11 +86,25 @@ function createServer() {
         if (auth !== `Bearer ${state.validToken}`) return send(401, { error: "Invalid token" });
         const blanc = url.searchParams.get("blancNumber") || "";
         const author = url.searchParams.get("author") || "";
-        return send(200, {
-          insurances: state.db.filter(
-            (r) => String(r.BlancNumber).includes(blanc) && (!author || r.Author === author)
-          ),
-        });
+        const car = url.searchParams.get("carNumber") || "";
+        const policy = url.searchParams.get("policyNumber") || "";
+        let rows = state.db.filter(
+          (r) =>
+            String(r.BlancNumber).includes(blanc) &&
+            // The real endpoint compares these case-insensitively.
+            (!author ||
+              String(r.Author || "").toLowerCase() === author.toLowerCase()) &&
+            (!car || String(r.CarNumber || "").includes(car)) &&
+            (!policy || String(r.PolicyNumber || "").includes(policy))
+        );
+        if (state.missChecks > 0) {
+          state.missChecks -= 1;
+          rows = [];
+        }
+        if (state.mangleAuthor) {
+          rows = rows.map((r) => ({ ...r, Author: String(r.Author).toUpperCase() }));
+        }
+        return send(200, { insurances: rows });
       }
 
       if (req.method === "POST" && url.pathname === "/worker/insurances") {
@@ -101,6 +130,8 @@ function createServer() {
         state.db.push({
           BlancNumber: b.BlancNumber,
           Author: "worker1",
+          CarNumber: b.CarNumber || "",
+          PolicyNumber: b.PolicyNumber || "",
           files: (b.Attachments || []).length,
         });
         if (state.mode === "drop-after-save") {
@@ -141,11 +172,20 @@ const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), "outbox-test-"));
 const filesIn = (dir) => fs.readdirSync(dir).filter((n) => !n.endsWith(".tmp"));
 
 function policyReq(blanc, extra = {}) {
+  // The delivery check identifies THIS submission: blank, author, car and
+  // policy number (see renderer/AddInsurance/AddInsurance.js).
+  const verifyQuery = new URLSearchParams({
+    blancNumber: blanc,
+    author: "worker1",
+    carNumber: "CA1234",
+    policyNumber: "00000001",
+  }).toString();
   return {
     path: "/worker/insurances",
     body: JSON.stringify({
       BlancNumber: blanc,
       CarNumber: "CA1234",
+      PolicyNumber: "00000001",
       Attachments: [{ filename: "a.pdf", mimeType: "application/pdf", base64: "JVBERi0x" }],
     }),
     token: "tok-1",
@@ -153,9 +193,14 @@ function policyReq(blanc, extra = {}) {
     label: `${blanc} · CA1234`,
     kind: "insurance",
     verify: {
-      path: `/insurances?blancNumber=${blanc}&author=worker1`,
+      path: `/insurances?${verifyQuery}`,
       listKey: "insurances",
-      match: { BlancNumber: blanc, Author: "worker1" },
+      match: {
+        BlancNumber: blanc,
+        Author: "worker1",
+        CarNumber: "CA1234",
+        PolicyNumber: "00000001",
+      },
     },
     ...extra,
   };
@@ -168,7 +213,7 @@ setTimeout(() => {
 }, 60000).unref();
 
 (async () => {
-  const { Outbox, sameValue } = await import(
+  const { Outbox, sameValue, sameMatchValue } = await import(
     pathToFileURL(path.join(ROOT, "src", "outbox.js")).href
   );
 
@@ -192,6 +237,14 @@ setTimeout(() => {
     ok(sameValue(" 55 ", "55"));
     ok(!sameValue("", 0));
     ok(!sameValue("A1", "A2"));
+  });
+
+  await check("sameMatchValue ignores letter case but not empty values", () => {
+    ok(sameMatchValue("Worker1", "worker1"));
+    ok(sameMatchValue("CA1234", " ca1234 "));
+    ok(sameMatchValue("0123", 123));
+    ok(!sameMatchValue("CA1234", "CA9999"));
+    ok(!sameMatchValue("", "")); // never "matches" a missing value
   });
 
   await check("good connection: delivered immediately, nothing left on disk", async () => {
@@ -234,7 +287,9 @@ setTimeout(() => {
     await listen(server, port);
     await until(() => ob.getState().unsentCount === 0, 4000, "delivery after reconnect");
     eq(state.db.map((r) => r.BlancNumber), ["2001", "2002"], "delivered in order");
-    eq(filesIn(dir), []);
+    // The body file is removed right after the status flips to "sent", so the
+    // folder can still hold it for a tick.
+    await until(() => filesIn(dir).length === 0, 2000, "queue folder emptied");
     ob.stop();
     await close(server);
   });
@@ -368,12 +423,82 @@ setTimeout(() => {
     const port = await listen(server);
     const ob = makeOutbox(tmpDir(), port);
     await ob.init();
-    state.db.push({ BlancNumber: "8501", Author: "other-worker" });
+    state.db.push({
+      BlancNumber: "8501",
+      Author: "other-worker",
+      CarNumber: "CA1234",
+      PolicyNumber: "00000001",
+    });
     state.mode = "500"; // first attempt: ambiguous
     await ob.submit(policyReq("8501"), 300);
     state.mode = "ok"; // check finds no record of worker1 -> send -> 409
     await until(() => ob.getState().failedCount === 1, 4000, "conflict");
     ok(/already exists/.test(ob.getState().items[0].lastError));
+    ob.stop();
+    await close(server);
+  });
+
+  await check("check that ran before the row was visible: re-checked, not an error", async () => {
+    // The policy IS saved by the first attempt, but its answer is lost and the
+    // delivery check of the next attempt runs before the row becomes visible.
+    // The re-send is then rejected with 409 - which must be recognised as the
+    // worker's OWN policy instead of being shown as "already exists".
+    const { server, state } = createServer();
+    const port = await listen(server);
+    const dir = tmpDir();
+    const ob = makeOutbox(dir, port);
+    await ob.init();
+    state.mode = "drop-after-save";
+    state.missChecks = 1; // the first check cannot see the row yet
+    const out = await ob.submit(policyReq("3101"), 300);
+    eq(out.queued, true);
+    await until(() => ob.getState().items.length === 0, 4000, "delivery");
+    eq(state.db.length, 1, "exactly one policy on the server");
+    eq(state.posts, 2, "re-sent once, the server answered 409");
+    ok(state.gets >= 2, "the conflict was re-checked");
+    eq(ob.getState().failedCount, 0, "no error left in the queue");
+    eq(filesIn(dir), [], "nothing left on disk");
+    ob.stop();
+    await close(server);
+  });
+
+  await check("the check matches the author even when it comes back in another case", async () => {
+    const { server, state } = createServer();
+    const port = await listen(server);
+    const ob = makeOutbox(tmpDir(), port);
+    await ob.init();
+    state.mangleAuthor = true; // the lookup returns "WORKER1"
+    state.mode = "drop-after-save";
+    const out = await ob.submit(policyReq("3201"), 300);
+    eq(out.queued, true);
+    state.mode = "ok";
+    await until(() => ob.getState().items.length === 0, 4000, "delivery");
+    eq(state.db.length, 1);
+    eq(state.posts, 1, "not re-sent: the row was recognised as ours");
+    eq(ob.getState().failedCount, 0);
+    ob.stop();
+    await close(server);
+  });
+
+  await check("same blank but another car stays a real conflict (not 'ours')", async () => {
+    // A policy of the same worker with the same blank number exists already -
+    // a different car. It must NOT be mistaken for this submission.
+    const { server, state } = createServer();
+    const port = await listen(server);
+    const ob = makeOutbox(tmpDir(), port);
+    await ob.init();
+    state.db.push({
+      BlancNumber: "3301",
+      Author: "worker1",
+      CarNumber: "XX0000",
+      PolicyNumber: "00000001",
+    });
+    state.mode = "500"; // first attempt ambiguous, nothing saved by us
+    await ob.submit(policyReq("3301"), 300);
+    state.mode = "ok";
+    await until(() => ob.getState().failedCount === 1, 4000, "conflict");
+    ok(/already exists/.test(ob.getState().items[0].lastError));
+    eq(state.db.length, 1, "no second policy was created");
     ob.stop();
     await close(server);
   });
@@ -431,7 +556,12 @@ setTimeout(() => {
     const meta = JSON.parse(fs.readFileSync(metaFile, "utf8"));
     meta.status = "sending";
     fs.writeFileSync(metaFile, JSON.stringify(meta));
-    state.db.push({ BlancNumber: "11001", Author: "worker1" });
+    state.db.push({
+      BlancNumber: "11001",
+      Author: "worker1",
+      CarNumber: "CA1234",
+      PolicyNumber: "00000001",
+    });
 
     const ob2 = makeOutbox(dir, port);
     await ob2.init();

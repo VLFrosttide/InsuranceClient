@@ -93,5 +93,95 @@ check("a card of yesterday's decision is refused, not shown", () => {
   );
 });
 
+// ---------------------------------------------------------------------------
+// A card the broker writes on, and a card the office has just answered
+// ---------------------------------------------------------------------------
+
+const CSS = fs
+  .readFileSync(path.join(ROOT, "renderer", "WorkPage", "WorkPage.css"), "utf8")
+  .replace(/\r\n/g, "\n");
+
+check("an unread broker message is on the card", () => {
+  const body = functionBody("createRequestCard");
+  ok(body.includes("card.dataset.requestId = String(request.id)"), "the card carries its id");
+  ok(body.includes("requestUnreadForOffice(request)"), "the unread rule is asked");
+  ok(body.includes("requests.unreadBrokerMessage"), "the badge says a message arrived");
+  // The card is an email card: one amber badge, no second note box and no
+  // separate "awaiting approval" pill.
+  ok(body.includes('class: "email-card-badge"'), "one badge, in the email card's amber");
+  ok(!body.includes("request-card-note"), "no note box of its own");
+  ok(!body.includes("request-status"), "no awaiting-approval pill");
+  ok(
+    body.includes('classList.add("email-card-reply")'),
+    "the card wears the email card's own unread reply colours"
+  );
+  ok(
+    /\.email-card\.email-card-reply,/.test(CSS),
+    "which the stylesheet already knows (amber edge and tint)"
+  );
+  ok(!/request-card-note/.test(CSS), "and no note styles left behind");
+});
+
+check("a new message never animates the card", () => {
+  const body = functionBody("upsertRequestCard");
+  ok(
+    !body.includes("markRequestCardAnswered"),
+    "the card is simply rebuilt - no arrival animation is played"
+  );
+  ok(
+    !SOURCE.includes("markRequestCardAnswered"),
+    "the animation helper is gone from the page"
+  );
+  ok(!/request-card-answer/.test(CSS), "the keyframes are gone from the stylesheet");
+  ok(!/email-card-request-answered/.test(CSS), "and nothing refers to them any more");
+  ok(
+    !/email-card-request-unread/.test(CSS),
+    "the violet unread ring is gone as well: the email colours say it now"
+  );
+});
+
+check("a claimed request is not work", () => {
+  const body = functionBody("createRequestCard");
+  ok(body.includes("requestClaimSide(request)"), "the lease is asked");
+  ok(body.includes("openBtn.disabled = true"), "the card cannot be opened");
+  ok(body.includes("requests.brokerEditing"), "a broker's edit is named");
+  ok(body.includes("requests.claimed"), "so is an employee's claim");
+  ok(
+    body.includes('"email-card-low-priority", "email-card-request-claimed"'),
+    "it is parked like a low-priority card"
+  );
+  ok(
+    /\.email-card\.email-card-request-claimed \{/.test(CSS),
+    "the stylesheet dims it"
+  );
+  const decline = body.slice(body.indexOf("Declining, right on the card"));
+  ok(
+    /if \(request\.status === "pending" && !claimSide\)/.test(decline),
+    "and it cannot be declined while somebody works on it"
+  );
+});
+
+check("opening a pending request takes its lease first", () => {
+  const body = functionBody("openRequestInForm");
+  ok(
+    body.includes("api(`/requests/${full.id}/claim`"),
+    "the office claims it before the form opens"
+  );
+  ok(body.includes('method: "POST"'), "as a POST");
+  ok(body.includes("requestClaimedByBroker(full)"), "a broker's edit stops it at once");
+  ok(body.includes("requests.alreadyClaimed"), "and a second employee is told");
+});
+
+check("opening a request clears its unread look at once", () => {
+  const form = functionBody("openRequestInForm");
+  ok(form.includes("markRequestCardSeen(full.id, full)"), "the form marks the card read");
+  const panel = functionBody("openRequestPanel");
+  ok(panel.includes("markRequestCardSeen(full.id, full)"), "so does the read-only panel");
+  const mark = functionBody("markRequestCardSeen");
+  ok(mark.includes("seenByOfficeAt"), "the unread mark is what is cleared");
+  ok(mark.includes("requestUnreadForOffice(current)"), "a card already read is left alone");
+  ok(mark.includes("upsertRequestCard(entry.request)"), "and the card is rebuilt");
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exitCode = 1;

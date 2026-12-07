@@ -279,13 +279,14 @@ async function create(body) {
 
   await check("the other bound values keep their positions", async () => {
     const r = await create({ TzOffset: 180 });
-    eq(r.insert.params.length, 17, "param count");
+    eq(r.insert.params.length, 18, "param count");
     eq(r.insert.params[0], "worker1", "Author");
     eq(r.insert.params[3], "7654321", "BlancNumber");
     eq(r.insert.params[8], "Офис Харманли", "Broker (the branch, for walk-ins)");
     eq(r.insert.params[11], "border", "Kind (the worker form has no selector)");
     eq(r.insert.params[12], "Cash", "PaymentType");
     eq(r.insert.params[16], 0, "CardFee");
+    eq(r.insert.params[17], null, "ClientRef (no idempotency key was sent)");
   });
 
   // --- creation time computed by the client ---------------------------------

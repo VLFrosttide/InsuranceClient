@@ -396,15 +396,30 @@ function requestStatusLabel(request) {
 
 function createRequestCard(request) {
   const card = el("div", null, { class: "email-card email-card-request" });
+  // The id lets the dashboard find a card it has to update, and lets the lease
+  // state be tested without reading the whole node.
+  card.dataset.requestId = String(request.id);
   const openBtn = el("button", null, { class: "email-card-open", type: "button" });
 
-  // The chip that makes a request unmistakable, plus its state.
-  openBtn.appendChild(
-    el("span", t("requests.cardChip"), { class: "email-card-badge request-chip" })
-  );
-  openBtn.appendChild(
-    el("span", requestStatusLabel(request), { class: "email-card-badge request-status" })
-  );
+  // A request is an email card in EVERY respect, so it carries exactly the same
+  // pieces as one: one badge, the broker code, the title and the time row. The
+  // badge says what the card is - and what just happened on it - in the email
+  // card's own amber, never in a second, violet language of its own.
+  const decided = requestIsDecided(request);
+  const claimSide = requestClaimSide(request);
+  const unread = requestUnreadForOffice(request);
+  let badgeText = t("requests.cardChip");
+  if (decided) badgeText = requestStatusLabel(request);
+  else if (claimSide === "broker") badgeText = t("requests.brokerEditing");
+  else if (claimSide === "office") badgeText = t("requests.claimed");
+  else if (unread) badgeText = t("requests.unreadBrokerMessage");
+  openBtn.appendChild(el("span", badgeText, { class: "email-card-badge" }));
+
+  // A pending request wears exactly what an unread reply wears on an email card:
+  // the amber left edge and the tinted background. A decided one wears the
+  // handled card's green dress instead (below). Either way the colours sit on the
+  // same elements the email cards paint.
+  if (!decided) card.classList.add("email-card-reply");
 
   // The broker code, exactly like an email card. A request carries its own
   // broker (and Code), so no sender-address lookup is involved.
@@ -420,13 +435,28 @@ function createRequestCard(request) {
     el("span", request.subject || t("requests.cardTitle"), { class: "email-card-title" })
   );
 
+  // Arrival time and how long the card has been waiting: the same two pieces an
+  // email card shows, worded the same way. refreshEmailCardAges keeps them
+  // current.
+  const arrivalMs = Date.parse(String(request.createdAt || "")) || 0;
   const timeWrap = el("span", null, { class: "email-card-time" });
-  timeWrap.appendChild(
-    el("span", formatDateTime(request.createdAt), { class: "email-card-arrived" })
+  const timeNode = el(
+    "span",
+    arrivalMs
+      ? t("email.arrived").replace(
+          "{t}",
+          formatEmailArrival(arrivalMs, Date.now())
+        )
+      : formatDateTime(request.createdAt),
+    { class: "email-card-arrived" }
   );
-  timeWrap.appendChild(
-    el("span", requestStatusLabel(request), { class: "email-card-waiting" })
+  timeWrap.appendChild(timeNode);
+  const waitNode = el(
+    "span",
+    arrivalMs ? emailWaitingLabel(arrivalMs, Date.now()) : "",
+    { class: "email-card-waiting" }
   );
+  timeWrap.appendChild(waitNode);
   openBtn.appendChild(timeWrap);
 
   // A click IS the decision: a pending request goes straight to the form that
@@ -435,11 +465,28 @@ function createRequestCard(request) {
   openBtn.addEventListener("click", () => void openRequestCard(request));
 
   card.appendChild(openBtn);
-  card.classList.toggle("email-card-request-pending", request.status === "pending");
+
+  // A claimed request is not work anybody may start: what the holder is editing
+  // may change the details the form would show. It is parked in the dashboard's
+  // low-priority block (see emailCardsContainer), dimmed and dashed like an
+  // answered email card, and cannot be opened or declined here.
+  if (claimSide) {
+    card.classList.add("email-card-low-priority", "email-card-request-claimed");
+    openBtn.disabled = true;
+  }
+
+  // A decided request only ever reaches the search archive, where it is handled:
+  // it wears the handled email card's own dress (green edge, dimmed, dashed), so
+  // "answered" looks the same on both kinds of card.
+  if (decided) {
+    card.classList.add("email-card-answered", "email-card-low-priority");
+  }
 
   // Declining, right on the card: the X asks first and only then rejects, so a
-  // misclick can never throw a broker's request away.
-  if (request.status === "pending") {
+  // misclick can never throw a broker's request away. A claimed request has no
+  // X: its details are about to change, and declining it here would fight the
+  // holder's own work.
+  if (request.status === "pending" && !claimSide) {
     const declineBtn = el("button", "✕", {
       class: "email-card-x request-decline",
       type: "button",
@@ -452,7 +499,16 @@ function createRequestCard(request) {
     });
     card.appendChild(declineBtn);
   }
-  return card;
+  // The waiting node travels with the card, so the age refresh can update the
+  // duration without rebuilding it. `parked` records where the card was put, so
+  // a lease that runs out can move it back to the queue without a server message.
+  return {
+    node: card,
+    timeNode,
+    waitNode,
+    arrivalMs,
+    parked: Boolean(claimSide),
+  };
 }
 
 // Opening a request from the dashboard. A pending one is the form's business:
@@ -505,14 +561,49 @@ function upsertRequestCard(request) {
     return;
   }
   const existing = requestCards.get(id);
-  const node = createRequestCard(request);
+  // The card is rebuilt from the request that just arrived, so a message the
+  // broker has written on it shows up as the ordinary unread look - there is no
+  // separate "it just arrived" animation to play (the rebuild IS the arrival).
+  const built = createRequestCard(request);
   if (existing) {
-    existing.node.replaceWith(node);
+    existing.node.replaceWith(built.node);
     existing.request = request;
-    existing.node = node;
+    existing.node = built.node;
+    existing.timeNode = built.timeNode;
+    existing.waitNode = built.waitNode;
+    existing.arrivalMs = built.arrivalMs;
+    existing.parked = built.parked;
   } else {
-    requestCards.set(id, { request, node });
+    requestCards.set(id, {
+      request,
+      node: built.node,
+      timeNode: built.timeNode,
+      waitNode: built.waitNode,
+      arrivalMs: built.arrivalMs,
+      parked: built.parked,
+    });
   }
+}
+
+/**
+ * Opening a request is reading it. The server is told over the API; the card on
+ * this PC stops looking unread at once, so going back to the dashboard cannot
+ * show a badge for a message that was just read (the next list refresh agrees
+ * with it anyway).
+ *
+ * `request` is the freshly read copy when the caller has one, so the badge is
+ * cleared against the message that was actually seen.
+ */
+function markRequestCardSeen(id, request) {
+  const entry = requestCards.get(Number(id));
+  const current = request || (entry && entry.request);
+  if (!entry || !current) return;
+  const last = current.lastMessage;
+  if (!last || !last.at) return;
+  // Already read here: nothing to rebuild.
+  if (!requestUnreadForOffice(current)) return;
+  entry.request = Object.assign({}, current, { seenByOfficeAt: last.at });
+  upsertRequestCard(entry.request);
 }
 
 // Take one card off the dashboard and forget it. The request stopped existing
@@ -627,6 +718,9 @@ async function openRequestPanel(request) {
     full = data.request || request;
     upsertRequestCard(full);
     api(`/requests/${full.id}/seen`, { method: "POST" }).catch(() => {});
+    // Reading it clears the card's unread look at once (the server was just told;
+    // the next list refresh would say the same).
+    markRequestCardSeen(full.id, full);
   } catch (err) {
     console.warn("Failed to load the whole request:", err);
   }
@@ -738,7 +832,7 @@ async function openRequestPanel(request) {
 async function openRequestInForm(request) {
   try {
     const data = await api(`/requests/${request.id}`);
-    const full = data.request || request;
+    let full = data.request || request;
     // Somebody may have decided it while its card sat on this dashboard: there
     // is no form left to open, so show what was answered instead.
     if (full.status !== "pending") {
@@ -746,9 +840,46 @@ async function openRequestInForm(request) {
       await openRequestPanel(full);
       return;
     }
+    // The broker is correcting it right now, so the details the form would be
+    // pre-filled with are about to change. The card is not clickable while that
+    // is true; this catches a card that was built before the claim arrived.
+    if (requestClaimedByBroker(full)) {
+      upsertRequestCard(full);
+      toast(t("requests.brokerEditingHint"), "error");
+      return;
+    }
+    // Two employees must not fill in the same request. The lease is taken HERE,
+    // before the page changes, so the second click is refused immediately; the
+    // form renews it while it stays open and gives it back when it closes
+    // (AddInsurance.js). An older server has no such endpoint and answers 404 -
+    // the warning is logged and the form opens exactly as it did before.
+    try {
+      const claimed = await api(`/requests/${full.id}/claim`, {
+        method: "POST",
+      });
+      if (claimed && claimed.request) full = claimed.request;
+    } catch (err) {
+      if (err && err.status === 409) {
+        toast(
+          t(
+            err.code === "claimed_by_office"
+              ? "requests.alreadyClaimed"
+              : "requests.brokerEditingHint"
+          ),
+          "error"
+        );
+        // Whatever happened (or whoever has it), the card is out of date.
+        void loadBrokerRequests();
+        return;
+      }
+      console.warn("Could not take the request's lease:", err);
+    }
     // Opening it counts as reading it (the server keeps the office's side of
     // the unread marks).
     api(`/requests/${full.id}/seen`, { method: "POST" }).catch(() => {});
+    // The card behind this page must stop looking unread now, not after the
+    // next list refresh.
+    markRequestCardSeen(full.id, full);
     localStorage.removeItem("pendingEmail");
     localStorage.setItem("pendingRequest", JSON.stringify(full));
     closeModal();
@@ -957,12 +1088,16 @@ function emailCardsContainer() {
   const archived = searching ? emailArchiveMatches(emailSearchQuery) : [];
 
   // Broker requests follow the same rule as the email cards. A pending one is
-  // queue work and stays in the grid. A decided one (accepted or declined) is
-  // hidden like a handled email: only a search can reach it, and only for the
-  // rest of its day - once the date changes the card is dropped entirely
-  // (requestsArchive.js).
+  // queue work and stays in the grid - unless somebody is working on it right
+  // now (an employee in the form, or the broker correcting it): a claimed card
+  // is parked in the low-priority block at the bottom right, exactly like an
+  // answered email, and returns to the queue when the claim is given back. A
+  // decided one (accepted or declined) is hidden like a handled email: only a
+  // search can reach it, and only for the rest of its day - once the date changes
+  // the card is dropped entirely (requestsArchive.js).
   pruneRequestCards(now);
   const liveRequests = [];
+  const parkedRequests = [];
   const archivedRequests = [];
   for (const entry of requestCards.values()) {
     const state = requestCardState(entry.request, { now });
@@ -972,8 +1107,14 @@ function emailCardsContainer() {
       }
       continue;
     }
-    if (!searching || requestCardMatchesQuery(entry)) liveRequests.push(entry);
+    if (searching && !requestCardMatchesQuery(entry)) continue;
+    if (requestClaimedByAnyone(entry.request, now)) parkedRequests.push(entry);
+    else liveRequests.push(entry);
   }
+  // Oldest first: the card that has waited longest is the one to work next.
+  parkedRequests.sort((a, b) =>
+    compareEmailArrival(a.arrivalMs, b.arrivalMs)
+  );
   // Newest decision first, like the email archive: the request handled a moment
   // ago is the one most likely to be looked up.
   archivedRequests.sort(
@@ -983,6 +1124,8 @@ function emailCardsContainer() {
   if (
     searching &&
     entries.length === 0 &&
+    liveRequests.length === 0 &&
+    parkedRequests.length === 0 &&
     archived.length === 0 &&
     archivedRequests.length === 0
   ) {
@@ -1010,6 +1153,7 @@ function emailCardsContainer() {
   if (
     active.length === 0 &&
     liveRequests.length === 0 &&
+    parkedRequests.length === 0 &&
     archived.length === 0 &&
     archivedRequests.length === 0
   ) {
@@ -1025,11 +1169,28 @@ function emailCardsContainer() {
       )
     );
   }
-  // Broker requests (BrokerClient) share this grid: same card, violet outline.
+  // Broker requests (BrokerClient) share this grid: same card, same colours.
   // They are listed first because they are the newest way a broker reaches us.
   for (const entry of liveRequests) activeGrid.appendChild(entry.node);
   for (const entry of active) activeGrid.appendChild(entry.node);
   container.appendChild(activeGrid);
+
+  // Claimed requests are low priority: parked at the bottom right, like answered
+  // emails, until the claim is given back (the details are being changed).
+  if (parkedRequests.length) {
+    const block = el("div", null, { class: "email-answered" });
+    block.appendChild(
+      el("h3", t("requests.lowPrioritySection"), {
+        class: "email-answered-heading",
+      })
+    );
+    const grid = el("div", null, {
+      class: "email-cards email-cards-answered",
+    });
+    for (const entry of parkedRequests) grid.appendChild(entry.node);
+    block.appendChild(grid);
+    container.appendChild(block);
+  }
 
   if (answered.length) {
     const block = el("div", null, { class: "email-answered" });
@@ -1161,7 +1322,32 @@ function refreshEmailCardAges() {
       entry.busyLabelNode.textContent = t("email.opening");
     }
   }
-  if (lowPriorityVisibilityChanged) renderEmailCardsIfVisible();
+  // The request cards carry the same arrival + waiting row, so they age with the
+  // email cards. A claimed request is not waiting for the office, so it never
+  // turns red as overdue.
+  let requestParkingChanged = false;
+  for (const entry of requestCards.values()) {
+    const pending = !requestIsDecided(entry.request);
+    const claimed = requestClaimedByAnyone(entry.request, now);
+    // A lease that ran out (the holder crashed) brings the card back to the
+    // queue even though no server message arrived.
+    if (pending && claimed !== Boolean(entry.parked)) requestParkingChanged = true;
+    if (!entry.waitNode || !entry.arrivalMs) continue;
+    const overdue = pending && !claimed && isEmailOverdue(entry.arrivalMs, now);
+    entry.node.classList.toggle("email-card-overdue", overdue);
+    if (entry.timeNode) {
+      entry.timeNode.textContent = t("email.arrived").replace(
+        "{t}",
+        formatEmailArrival(entry.arrivalMs, now)
+      );
+    }
+    entry.waitNode.textContent = emailWaitingLabel(entry.arrivalMs, now);
+    const timeWrap = entry.waitNode.parentNode;
+    if (timeWrap) timeWrap.title = overdue ? t("email.overdue") : "";
+  }
+  if (lowPriorityVisibilityChanged || requestParkingChanged) {
+    renderEmailCardsIfVisible();
+  }
 }
 
 
@@ -1820,6 +2006,9 @@ function setupEmailSocket() {
     // The reply to the broker's email could not be sent immediately: show
     // whether it is being re-tried automatically or failed for good.
     email_send_failed: handleEmailSendFailed,
+    // The retries of a reply email (the policy is saved, its files are not with
+    // the broker yet) changed: refresh the banner, the panel and the pills.
+    email_reply_state: handleEmailReplyState,
     email_released: (msg) => {
       const email = msg.data;
       if (email && email.messageId) {
@@ -2775,6 +2964,19 @@ function buildForm(spec, onSubmit, submitLabel) {
 // than acted on - Brokers, Users and Branches - use it so their buttons never
 // clutter the table.
 // ---------------------------------------------------------------------------
+// The blanc number a table row is about, when it is about a policy: the row's
+// own BlancNumber column, or the blanc a cash-ledger reason points at
+// ("<blanc>", "Edit <blanc>", "Annul <blanc>"). Used to mark a policy whose
+// files never reached the broker.
+function tableRowBlancNumber(item) {
+  if (!item || typeof item !== "object") return "";
+  const direct = String(item.BlancNumber ?? item.blancNumber ?? "").trim();
+  if (direct) return direct;
+  const reason = String(item.Reason ?? item.reason ?? "").trim();
+  const match = /(\d{6})\s*$/.exec(reason);
+  return match ? match[1] : "";
+}
+
 function renderTable(items, columns, actions, rowClass, onRowClick, options) {
   if (!items || items.length === 0) {
     return el("p", t("noData"), { class: "muted" });
@@ -2844,6 +3046,16 @@ function renderTable(items, columns, actions, rowClass, onRowClick, options) {
         el("td", value ?? "", cellClass ? { class: cellClass } : null)
       );
     });
+
+    // A policy whose files never reached the broker is marked on its own row:
+    // the insurance is saved, the documents are not. Rows carry the blanc either
+    // as a column or inside a ledger reason ("<blanc>", "Edit <blanc>", ...).
+    // The helpers are looked up defensively because the table is also cut out of
+    // this file and run on its own by the UI tests.
+    if (typeof tableRowBlancNumber === "function" && typeof appendReplyEmailPill === "function") {
+      const rowBlanc = tableRowBlancNumber(item);
+      if (rowBlanc) appendReplyEmailPill(row.firstChild, rowBlanc);
+    }
 
     if (actions) {
       const rowActions =

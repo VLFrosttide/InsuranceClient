@@ -59,6 +59,21 @@ export function sameValue(a, b) {
   return Number.isFinite(nx) && Number.isFinite(ny) && nx === ny;
 }
 
+// Identity columns of a delivery check (blank number, author, car and policy
+// number) are compared without regard to letter case. The server compares text
+// case-insensitively when it filters the lookup (`Author = ?`), so a row stored
+// as "Ivan" is returned for a request made as "ivan"; a case-sensitive compare
+// here would call that row "not found", re-send the policy and have the server
+// answer 409 - the worker's own policy reported as somebody else's duplicate.
+export function sameMatchValue(a, b) {
+  const x = String(a ?? "").trim();
+  const y = String(b ?? "").trim();
+  // A missing value never identifies a record.
+  if (x === "" || y === "") return false;
+  if (sameValue(x, y)) return true;
+  return x.toLowerCase() === y.toLowerCase();
+}
+
 async function removeFile(file) {
   try {
     await fs.promises.unlink(file);
@@ -368,6 +383,9 @@ export class Outbox {
                 id,
                 status: current.status,
                 queued: true,
+                // Still being sent right now (the server is just slow): the
+                // caller must not report a connection problem for this.
+                sending: current.status === "sending",
                 error: current.lastError,
               }
             : { id, status: "gone", queued: false }
@@ -662,9 +680,39 @@ export class Outbox {
       (row) =>
         row &&
         Object.entries(v.match).every(([key, value]) =>
-          sameValue(row[key], value)
+          sameMatchValue(row[key], value)
         )
     );
+  }
+
+  /**
+   * The server answered 409 (a record with this key already exists): is that
+   * record the one THIS submission created?
+   *
+   * A 409 is also the one moment the blocking row is guaranteed to be
+   * committed, so the delivery check is repeated here instead of trusting the
+   * answer taken before the re-send - that earlier answer can be stale (the
+   * server had not committed yet when it ran) or wrong (the lookup returned
+   * the row in another letter case). Only a fresh "definitely not there" is
+   * believed, which keeps a blanc number owned by somebody else a real error.
+   *
+   * @param {object} meta
+   * @param {boolean|undefined} previous result of the check made before sending
+   * @returns {Promise<boolean>} true when the request counts as delivered
+   */
+  async verifyConflict(meta, previous) {
+    if (previous === true) return true;
+    let fresh;
+    try {
+      fresh = await this.verifyDelivered(meta);
+    } catch (err) {
+      fresh = null; // cannot be checked right now
+    }
+    if (fresh === true) return true;
+    if (fresh === false) return false;
+    // Undecidable: an earlier attempt of this very item may have landed, so
+    // rely on the server's duplicate guard (previous behaviour).
+    return Boolean(meta.maybeDelivered);
   }
 
   // -------------------------------------------------------------------------
@@ -769,16 +817,22 @@ export class Outbox {
     }
     if (err instanceof PermanentError) {
       this.connected = true;
-      // A 409 after an attempt that may have landed usually means OUR earlier
-      // attempt created the record. Only when the delivery check could not
-      // run, though: if it ran and found no matching record of this author,
-      // the number really belongs to somebody else - a genuine conflict.
-      if (err.status === 409 && meta.maybeDelivered && verified !== false) {
-        this.log.warn(
-          `[Outbox] ${meta.label || meta.id}: duplicate after an unanswered attempt - treating as delivered`
-        );
-        await this.markSent(meta, { alreadyDelivered: true });
-        return "sent";
+      // A 409 means a record with this key already exists. When an earlier
+      // attempt of this item may have landed, that record is almost always OUR
+      // own policy (the answer to that attempt was lost), so it must not be
+      // reported as a conflict: ask again - right now, while the row is
+      // certainly committed - whether the record is this very submission.
+      // A 409 on the first attempt can never be our own work: it stays an
+      // error even if a policy with the same identity is already there.
+      if (err.status === 409 && meta.maybeDelivered) {
+        const ours = meta.verify ? await this.verifyConflict(meta, verified) : true;
+        if (ours) {
+          this.log.warn(
+            `[Outbox] ${meta.label || meta.id}: duplicate after an unanswered attempt - treating as delivered`
+          );
+          await this.markSent(meta, { alreadyDelivered: true });
+          return "sent";
+        }
       }
       this.log.error(`[Outbox] ${meta.label || meta.id} rejected: ${err.message}`);
       // The worker is still on the form, waiting for this answer: the form

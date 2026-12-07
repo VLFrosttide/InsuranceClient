@@ -1,0 +1,98 @@
+# Saving a policy and delivering its files
+
+Two different things can fail when a worker saves an insurance, and they are now
+handled separately:
+
+* **the policy** - the row, the cash/card movement and the broker charge. It is
+  saved once, or not at all.
+* **the return email** - the reply to the broker with the policy files. It is
+  retried until it goes out, and while it is missing the policy is marked as
+  incomplete.
+
+The only thing a worker may never be shown is *"that policy already exists"*
+about a policy he created himself. Everything below exists to make that
+impossible.
+
+## 1. The policy: one submission, one row
+
+The desktop client does not POST directly. `renderer/AddInsurance/AddInsurance.js`
+hands the policy to the **outbox** in the main process (`src/outbox.js`), which
+writes it to disk before the first attempt and retries every 5 s across page
+changes and app restarts.
+
+Each submission carries a **`ClientRef`** - a uuid the form generates once
+(`newClientRef()`) and the server stores in `insurance.ClientRef` under a unique
+key. That is what separates the two situations a unique `BlancNumber` alone
+cannot tell apart:
+
+| What happened | ClientRef of the repeat | Server answers |
+| --- | --- | --- |
+| The same queued request arrived twice (its answer was lost) | the same | `201 { alreadyCreated: true }` - nothing is created, no money moves |
+| Somebody else used that blanc number | different | `409 Insurance with this BlancNumber already exists` - a real error |
+
+The lookup runs **before** any state check (branch disabled, broker cut off), so
+a policy that is already saved is always reported as saved.
+
+Two concurrent retries of the same submission both pass the lookup; the unique
+key lets one insert and the loser is caught in the `ER_DUP_ENTRY` block, which
+looks the row up by `ClientRef` and answers `201 alreadyCreated` as well.
+
+### Without the key (older server)
+
+The client keeps a fallback: after an attempt that got no answer it checks
+`GET /insurances?blancNumber=&author=&carNumber=&policyNumber=` before
+re-sending. A `409` is re-checked **at that moment** (`verifyConflict` in
+`src/outbox.js`) - the blocking row is committed then, so a stale check can no
+longer turn the worker's own policy into a duplicate error. The check compares
+text case-insensitively: MySQL's `Author = ?` is case-insensitive, so a row
+returned as `Ivan` must match a request made as `ivan`.
+
+## 2. The return email: retried forever, stopped by a human
+
+`Mail/SendReply.js` tries the Gmail send three times in-process. If it still
+fails, the reply goes into `email_outbox` (MySQL) and
+`Mail/emailOutbox.js` retries it in the background:
+
+* **the delay never stops growing, it cycles**: 1, 2, 4, 8, 16, 32, 60 minutes,
+  then 1 minute again - forever (`backoffFor`). There is no attempt limit: the
+  policy is saved, so the documents must reach the broker eventually.
+* **a permanent error ends the job** (the original email no longer exists, the
+  account has no Gmail client): retrying can never succeed, so the row is parked
+  as `failed` - and kept, so nothing disappears silently.
+* **a human can stop it**: `POST /email-replies/:id/cancel` sets `cancelled` and
+  keeps the row. The confirmation says what that means - the insurance is saved,
+  the files will have to be sent by hand. A stopped job can be restarted with
+  `POST /email-replies/:id/retry`.
+
+The server answers the save **before** the email is sent (a 3 s budget:
+`REPLY_BUDGET_MS`). A fast failure - a permanent one - is still reported in that
+answer (`replyError`); a slow send continues in the background. Waiting for Gmail
+before answering is what used to make clients give up after 10 s.
+
+## 3. Where the office sees an incomplete policy
+
+All three are fed by `GET /email-replies` and kept live by the
+`email_reply_state` WebSocket push:
+
+| Where | What it shows |
+| --- | --- |
+| Banner (every page, bottom centre) | "N saved insurance(s) whose files were not sent to the broker" - opens the queue panel |
+| Queue panel (the ⇅ badge) | one entry per job: recipient, blend number, attempts, next attempt in N min, and the **✕** that stops the retries (with the confirmation above) |
+| Policy row | a **Files not sent** pill (`appendReplyEmailPill`), yellow while retrying, red once stopped |
+
+Nothing removes those markers except a successful send or a cancel - a restart
+of the app or of the server does not.
+
+## 4. Deploy order
+
+Server first, then the client:
+
+* new server + old client: the client behaves exactly as before (no key, the
+  lookup finds nothing, `409` for a repeat);
+* new client + old server: the unknown `ClientRef` field is ignored and the
+  client's own re-check handles the duplicate.
+
+`db/setup.js` adds `insurance.ClientRef`, `email_outbox.Author`,
+`email_outbox.BlancNumber`, `email_outbox.NotifiedAt` and the `cancelled` status
+on the next server start; every statement is guarded, so a restart is safe and
+old rows simply keep `ClientRef = NULL`.
