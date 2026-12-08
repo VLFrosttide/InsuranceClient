@@ -51,6 +51,8 @@ const {
   reconIsCompareFieldEnabled,
   reconIsCompareFieldChecked,
   reconFileFields,
+  reconRowTermDays,
+  reconDaySpan,
   reconPrice,
   reconShowDuration,
   reconShowPrice,
@@ -783,6 +785,15 @@ const SHIFT_LOG_ROWS = [
     });
     ok(reconIsCompareFieldChecked(RECON_COMPARE_FIELDS, fields, "car"));
     ok(!reconIsCompareFieldChecked(RECON_COMPARE_FIELDS, fields, "price"));
+    // The duration is not "missing" in such a file: its two date columns are
+    // there, so the term is read from them - but only while it is ticked.
+    ok(reconIsCompareFieldChecked(RECON_COMPARE_FIELDS, fields, "duration"));
+    ok(!reconIsCompareFieldChecked(["policy", "blank"], fields, "duration"));
+    // With no date column either there is nothing to read the term from.
+    ok(
+      !reconFileFields({ policy: 0, blank: 1 }).includes("duration"),
+      "no dates, no term"
+    );
     // The toggle and the file must both allow the field.
     ok(!reconIsCompareFieldChecked(["policy"], fields, "car"));
     // Without fileFields (a cached report from before) only the toggles matter.
@@ -804,6 +815,146 @@ const SHIFT_LOG_ROWS = [
       reconFileFields(cols.index).includes("to"),
       "the derived end date counts as present"
     );
+  });
+
+  // --- a file without a term column: the term is read from the two dates -----
+  //
+  // The portal's own "full" export prints no СРОК column at all - it lists
+  // ВАЛИДЕН ОТ and ВАЛИДЕН ДО, where the second date is the LAST day the policy
+  // is valid (a 3-month policy starting 07.12.2026 ends 06.03.2027 = 89 days,
+  // where the database counts 90). While the Duration field is ticked, the term
+  // is therefore taken from the span between the two dates, and one day either
+  // way is the same term.
+  const dateOnlyRows = [
+    ["НОМЕР НА ПОЛИЦА", "НОМЕР НА СТИКЕР", "ВАЛИДЕН ОТ", "ВАЛИДЕН ДО", "ДКН"],
+    ["BG/02/FI26197796", "203602", "07.12.2026", "06.3.2027", "22LC522"],
+    ["BG/02/FI26197795", "203601", "07.12.2026", "22.12.2026", "59AGZ424"],
+  ];
+  const dateOnlyCols = reconFindColumns(dateOnlyRows);
+  const dateOnlyFields = reconFileFields(dateOnlyCols.index);
+  const dateOnlyParsed = reconParseFileRows(
+    dateOnlyRows,
+    dateOnlyCols.headerRow,
+    dateOnlyCols.index
+  );
+
+  check("a report without a term column yields the term of its two dates", () => {
+    eq(dateOnlyCols.missing, [], "the two dates are enough on their own");
+    eq(
+      dateOnlyFields,
+      ["policy", "blank", "from", "to", "car", "duration"],
+      "the term counts as present"
+    );
+    eq(dateOnlyParsed[0].durationDays, null, "there is no term column");
+    eq(dateOnlyParsed[0].spanDays, 89, "the two dates are the term of record");
+    eq(dateOnlyParsed[1].spanDays, 15, "a 15-day policy spans 15 days");
+    eq(reconRowTermDays(dateOnlyParsed[0]), 89, "the row's term, in days");
+    // The term column stays the primary source when the file has one.
+    eq(reconRowTermDays(fileRows[0]), 90, "3M from the term column, not the dates");
+  });
+
+  check("the stored duration is compared with that term", () => {
+    const ins = {
+      PolicyNumber: "26197796",
+      BlancNumber: "203602",
+      CarNumber: "22LC522",
+      StartDate: "2026-12-07",
+      Duration: 90,
+    };
+    // The report's last valid day is one day before StartDate + 90.
+    const good = reconCompareRow(dateOnlyParsed[0], ins, null, dateOnlyFields);
+    eq(good.count, 0, "89 days on the report is the stored 90");
+    eq(good.fields.duration.ignored, false, "the field is really compared");
+    eq(good.fields.duration.mismatch, false);
+    eq(good.fields.duration.file, "89D", "what the report itself says");
+    eq(good.fields.duration.db, "3M");
+
+    // A really wrong duration is caught, by the term and by the end date.
+    const wrong = reconCompareRow(
+      dateOnlyParsed[0],
+      { ...ins, Duration: 15 },
+      null,
+      dateOnlyFields
+    );
+    eq(wrong.fields.duration.mismatch, true);
+    eq(wrong.fields.duration.file, "89D");
+    eq(wrong.fields.duration.db, "15D");
+    eq(wrong.fields.to.mismatch, true);
+    eq(wrong.count, 2, "the term and the end date disagree");
+
+    // A 15-day policy of the same report agrees with a stored 15.
+    const short = reconCompareRow(
+      dateOnlyParsed[1],
+      {
+        PolicyNumber: "26197795",
+        BlancNumber: "203601",
+        CarNumber: "59AGZ424",
+        StartDate: "2026-12-07",
+        Duration: 15,
+      },
+      null,
+      dateOnlyFields
+    );
+    eq(short.count, 0, "15 days on both sides");
+  });
+
+  check("the date-derived term only counts while Duration is ticked", () => {
+    const ins = {
+      PolicyNumber: "26197796",
+      BlancNumber: "203602",
+      CarNumber: "22LC522",
+      StartDate: "2026-12-07",
+      Duration: 15,
+    };
+    const off = reconToggleCompareField(RECON_COMPARE_FIELDS, "duration", false);
+    const cmp = reconCompareRow(dateOnlyParsed[0], ins, off, dateOnlyFields);
+    eq(cmp.fields.duration.ignored, true, "switched off, so not compared");
+    eq(cmp.fields.duration.mismatch, false);
+    eq(cmp.fields.duration.file, "89D", "still shown for reference");
+  });
+
+  check("one day either way is the same end date", () => {
+    const ins = {
+      PolicyNumber: "26197796",
+      BlancNumber: "203602",
+      CarNumber: "22LC522",
+      StartDate: "2026-12-07",
+      Duration: 90,
+    };
+    // 06.03.2027 in the file, 07.03.2027 from StartDate + 90.
+    eq(reconDaySpan("2027-03-06", "2027-03-07"), 1, "one day later");
+    eq(
+      reconCompareRow(dateOnlyParsed[0], ins, null, dateOnlyFields).fields.to
+        .mismatch,
+      false
+    );
+    // Two days off is a real difference again (and so is the term itself).
+    const twoDays = reconCompareRow(
+      dateOnlyParsed[0],
+      { ...ins, Duration: 87 },
+      null,
+      dateOnlyFields
+    );
+    eq(twoDays.fields.to.mismatch, true);
+    eq(twoDays.fields.duration.mismatch, true);
+  });
+
+  check("a row with no readable dates has no term to compare", () => {
+    const noDates = { ...dateOnlyParsed[0], toKey: "", spanDays: null };
+    const cmp = reconCompareRow(
+      noDates,
+      {
+        PolicyNumber: "26197796",
+        BlancNumber: "203602",
+        CarNumber: "22LC522",
+        StartDate: "2026-12-07",
+        Duration: 15,
+      },
+      null,
+      dateOnlyFields
+    );
+    eq(cmp.fields.duration.ignored, true, "nothing to compare, nothing flagged");
+    eq(cmp.fields.duration.mismatch, false);
   });
 
   // --- which columns are required follows the ticked compare buttons --------

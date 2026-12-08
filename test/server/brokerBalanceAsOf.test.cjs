@@ -120,7 +120,7 @@ async function query(sql, params = []) {
 
   if (
     s ===
-    "SELECT id, Name, Code, CashBalance, ParentBrokerId, CutOff FROM brokers WHERE Deleted = 0 ORDER BY id"
+    "SELECT id, Name, Code, CashBalance, ParentBrokerId, CutOff, IsSubBroker, HidePrices FROM brokers WHERE Deleted = 0 ORDER BY id"
   ) {
     // DECIMAL columns come back as strings from mysql2, so the fake does that too
     // (a hidden balance stays null, the way the server answers a worker).
@@ -133,7 +133,7 @@ async function query(sql, params = []) {
   }
   if (
     s ===
-    "SELECT id, Name, Code, CashBalance, ParentBrokerId, CutOff, DeletedAt, DeletedBy FROM brokers WHERE Deleted = 1 ORDER BY id"
+    "SELECT id, Name, Code, CashBalance, ParentBrokerId, CutOff, IsSubBroker, HidePrices, DeletedAt, DeletedBy FROM brokers WHERE Deleted = 1 ORDER BY id"
   ) {
     return [db.deletedBrokers.map((b) => ({ ...b }))];
   }

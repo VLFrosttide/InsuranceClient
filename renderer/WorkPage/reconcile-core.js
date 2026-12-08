@@ -32,6 +32,13 @@
 // still reconciles everything else, and the missing field is reported as not
 // compared instead of flagging every row.
 //
+// A missing term column is only half an exception: while the duration compare is
+// ticked, the term is read from the report's own valid-from and valid-until
+// dates (reconRowTermDays), because the portal's full layout prints no СРОК
+// column at all. One day either way counts as the same term
+// (RECON_TERM_TOLERANCE_DAYS): the reports print the LAST valid day, while the
+// database stores a day count that the end date is StartDate + Duration of.
+//
 // Which columns a file must have follows the compare buttons (the ticked
 // fields): a field that is switched off is no longer required, so a report
 // without that column still reconciles the fields that are ticked
@@ -497,10 +504,43 @@ function reconAddDays(ymd, days) {
   return reconYmd(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
 }
 
+// Days from one "YYYY-MM-DD" day to another (to - from), or null when either
+// side is not a real day. Used for the tolerance of the date compares and to
+// read a term out of a report that prints no term column but does print the two
+// dates (see reconRowTermDays).
+function reconDaySpan(fromYmd, toYmd) {
+  const from = Date.parse(`${fromYmd || ""}T00:00:00Z`);
+  const to = Date.parse(`${toYmd || ""}T00:00:00Z`);
+  if (!Number.isFinite(from) || !Number.isFinite(to)) return null;
+  return Math.round((to - from) / 86400000);
+}
+
 function reconShowDate(ymd) {
   const m = (ymd || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
   // Every date in the app is shown as dd-mm-yyyy.
   return m ? `${m[3]}-${m[2]}-${m[1]}` : "";
+}
+
+// How many days a term (or an end date) may be off before it counts as a
+// difference. The daily reports print the LAST day the policy is valid: the
+// portal writes a 3-month policy starting 07.12.2026 as valid until 06.03.2027,
+// which is 89 days, while the database stores a day count (90) and the end date
+// is StartDate + that count (07.03.2027). The reports are not even consistent
+// with themselves - a 15-day policy is printed as StartDate + 15 days - so one
+// day either way is treated as the same term. A real mistake (15 days recorded
+// for a 3-month policy, 74 days apart) stays caught.
+const RECON_TERM_TOLERANCE_DAYS = 1;
+
+// Whether two day counts (a term, or the distance between two end dates) are the
+// same within that tolerance. A missing side is never "the same".
+function reconSameDayCount(a, b) {
+  if (a === null || a === undefined || b === null || b === undefined) {
+    return false;
+  }
+  const first = Number(a);
+  const second = Number(b);
+  if (!Number.isFinite(first) || !Number.isFinite(second)) return false;
+  return Math.abs(first - second) <= RECON_TERM_TOLERANCE_DAYS;
 }
 
 // A stored duration (in days) written the way the reports do: 30 -> "1M",
@@ -608,13 +648,23 @@ function reconFindColumns(rows, compareFields) {
 // be missing from a given report, and a column the file does not have cannot be
 // compared: reconcileReport passes this set on so such a field is reported as
 // "not compared" instead of flagging every row (see reconCompareRow).
+//
+// Two of them can be present without a column of their own: "valid until" is
+// derived from the term column, and the duration from the two date columns - so
+// the portal's full layout, which prints no СРОК column at all, still compares
+// the term it sells (see reconRowTermDays).
 function reconFileFields(index) {
   const found = index || {};
   return RECON_COLUMNS.filter((col) => {
     if (found[col.key] !== undefined) return true;
     // The term column also derives the end date, so "valid until" is present
     // even when the file has no explicit ВАЛИДЕН ДО column.
-    return col.key === "to" && found.duration !== undefined;
+    if (col.key === "to") return found.duration !== undefined;
+    // ... and the two date columns give the term itself.
+    if (col.key === "duration") {
+      return found.from !== undefined && found.to !== undefined;
+    }
+    return false;
   }).map((col) => col.key);
 }
 
@@ -687,6 +737,10 @@ function reconParseFileRows(rows, headerRow, index) {
       // days, and "45,50 лв." compares as 45.5.
       durationRaw: reconCellText(raw.duration),
       durationDays,
+      // The term the report itself testifies to: the days between its two date
+      // columns. The portal's full layout prints no СРОК column, so this is what
+      // the duration compare falls back on when its column is missing.
+      spanDays: fromKey && toKey ? reconDaySpan(fromKey, toKey) : null,
       priceRaw: reconCellText(raw.price),
       price: reconPrice(raw.price),
     });
@@ -710,6 +764,22 @@ function reconDbValues(ins) {
   };
 }
 
+// The term a file row shows, in days: the term column when the report has one
+// ("3M" -> 90), otherwise the days between its valid-from and valid-until dates.
+// The portal's full layout prints no term column, so this is the fallback the
+// duration compare uses while its field is ticked; and because the reports print
+// the last valid day, a 3-month policy yields 89 days where the database counts
+// 90 (see RECON_TERM_TOLERANCE_DAYS). Returns null when the row yields neither,
+// so the duration of that row is reported as not compared, never as a difference.
+function reconRowTermDays(fileRow) {
+  const row = fileRow || {};
+  if (row.durationDays !== undefined && row.durationDays !== null) {
+    return row.durationDays;
+  }
+  if (row.spanDays === undefined || row.spanDays === null) return null;
+  return row.spanDays;
+}
+
 // Compare one file row with one insurance, returning per-field results.
 //
 // `compareFields` (optional) is the set of fields to check (see
@@ -728,7 +798,15 @@ function reconCompareRow(fileRow, ins, compareFields, fileFields) {
     fileFields === undefined
       ? null
       : new Set(reconParseCompareFields(fileFields));
-  const checked = (key) => enabled.has(key) && (!present || present.has(key));
+  // The term the file shows, in days: its term column, or the span between its
+  // two date columns when it has no term column (see the note above).
+  const fileTermDays = reconRowTermDays(fileRow);
+  const checked = (key) =>
+    enabled.has(key) &&
+    (!present || present.has(key)) &&
+    // A row with no term at all - no term column and no readable dates - cannot
+    // be compared for duration, so it is not flagged as a difference either.
+    (key !== "duration" || fileTermDays !== null);
   const db = reconDbValues(ins);
   const field = (key, fileValue, dbValue, equal) => ({
     file: fileValue,
@@ -755,11 +833,13 @@ function reconCompareRow(fileRow, ins, compareFields, fileFields) {
       reconShowDate(db.fromKey),
       !!fileRow.fromKey && fileRow.fromKey === db.fromKey
     ),
+    // One day either way is the same end date: the reports print the last valid
+    // day, the database counts StartDate + Duration (RECON_TERM_TOLERANCE_DAYS).
     to: field(
       "to",
       fileRow.toKey ? reconShowDate(fileRow.toKey) : fileRow.toRaw,
       reconShowDate(db.toKey),
-      !!fileRow.toKey && fileRow.toKey === db.toKey
+      reconSameDayCount(reconDaySpan(fileRow.toKey, db.toKey), 0)
     ),
     car: field(
       "car",
@@ -768,15 +848,14 @@ function reconCompareRow(fileRow, ins, compareFields, fileFields) {
       reconNormCar(fileRow.car) === reconNormCar(db.car)
     ),
     // Duration compares in days: the file's term shorthand is parsed first, so
-    // "3M" and a stored 90 agree.
+    // "3M" and a stored 90 agree. A report without a term column contributes the
+    // days between its two dates instead (reconRowTermDays), and one day either
+    // way is the same term, since the reports print the last valid day.
     duration: field(
       "duration",
-      fileRow.durationRaw || reconShowDuration(fileRow.durationDays),
+      fileRow.durationRaw || reconShowDuration(fileTermDays),
       reconShowDuration(db.durationDays),
-      fileRow.durationDays !== null &&
-        fileRow.durationDays !== undefined &&
-        db.durationDays !== null &&
-        fileRow.durationDays === db.durationDays
+      reconSameDayCount(fileTermDays, db.durationDays)
     ),
     // Prices are compared as amounts: the currency (the sheet's ЕВРО/ЛЕВА/…
     // columns, a "лв"/"EUR" suffix or the policy's CurrencyType) is never part

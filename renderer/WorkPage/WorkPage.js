@@ -4515,6 +4515,22 @@ async function adminUsers() {
       .map((tag) => tag.trim().toLowerCase())
       .filter(Boolean);
 
+  // The broker a self-registered account asked for, and whether it exists.
+  // Approval can only LINK an existing broker, so "not found" is the admin's
+  // next job: create that broker in the Brokers tab, then approve.
+  const requestedBrokerLabel = (user) => {
+    const typed = String((user && user.RequestedBrokerName) || "").trim();
+    if (!typed) return "—";
+    const match = user.RequestedBrokerMatch;
+    if (match) {
+      return `${match.name || typed}${match.code ? ` (${match.code})` : ""}`;
+    }
+    if (String(user.Status) === "pending") {
+      return `${typed} — ${t("requestedBrokerNoMatch")}`;
+    }
+    return typed;
+  };
+
   const toolbar = el("div", null, { class: "row" });
   const addUserBtn = el("button", t("newUser"));
   addUserBtn.addEventListener("click", () => registerUserForm());
@@ -4563,8 +4579,60 @@ async function adminUsers() {
         sortValue: (u) => tagsOf(u).join(","),
         render: (value) => accountTagChips(value),
       },
+      {
+        // What a self-registered broker account typed as its broker. For a
+        // pending account this is the first thing the admin checks.
+        key: "RequestedBrokerName",
+        label: t("requestedBroker"),
+        sortType: "text",
+        sortValue: (u) => String(u.RequestedBrokerName || ""),
+        format: (_v, u) => requestedBrokerLabel(u),
+      },
+      {
+        // An admin-managed tag: an owner account manages the broker's other
+        // accounts (the broker client's Team tab). Several may carry it.
+        key: "IsBrokerOwner",
+        label: t("brokerOwner"),
+        sortType: "number",
+        format: (v) => (Number(v) === 1 ? "✔" : ""),
+      },
     ],
     (u) => [
+      // A self-registered account is unusable until it is approved, so the
+      // action is offered only while it waits. Approving LINKS the broker the
+      // account named - it never creates one: a name that matches nothing is
+      // reported, and the broker is added in the Brokers tab first.
+      ...(String(u.Status) === "pending"
+        ? [
+            {
+              label: t("approveUser"),
+              class: "",
+              onClick: async (row) => {
+                try {
+                  const result = await api(
+                    `/admin/users/${encodeURIComponent(row.Username)}/approve`,
+                    {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({}),
+                    }
+                  );
+                  toast(
+                    fmt(t("userApproved"), {
+                      broker: (result && result.brokerName) || row.RequestedBrokerName || "",
+                    }),
+                    "success"
+                  );
+                  adminUsers();
+                } catch (err) {
+                  // No broker with that name (or none chosen): the server's
+                  // message says which, and nothing was approved.
+                  toast(err.message, "error");
+                }
+              },
+            },
+          ]
+        : []),
       {
         label: t("edit"),
         class: "",
@@ -4620,6 +4688,16 @@ async function adminUsers() {
               options: promoteRoleOptions,
               value: u.Role,
             });
+            // The owner tag: an admin-managed marker on the account. Only owner
+            // accounts manage the broker's other accounts (the broker client's
+            // Team tab) - any account of the broker may carry it, several may,
+            // and it can be taken away again.
+            spec.push({
+              key: "brokerOwner",
+              label: t("brokerOwner"),
+              type: "checkbox",
+              value: Number(u.IsBrokerOwner) === 1,
+            });
           }
 
           spec.push({
@@ -4652,6 +4730,10 @@ async function adminUsers() {
               const userPatch = { BrokerId: brokerId };
               if (payload.role !== undefined && payload.role !== "") {
                 userPatch.role = Number(payload.role);
+              }
+              // Only sent when the dialog offered the tag (never for an admin).
+              if (payload.brokerOwner !== undefined) {
+                userPatch.isBrokerOwner = Boolean(payload.brokerOwner);
               }
               if (payload.balance !== undefined) {
                 userPatch.balance = Number(payload.balance);
@@ -10143,7 +10225,11 @@ function downloadInsurancesXlsx(rows, date, canSeePrice) {
 //
 // Duration and price are compared when the report has their column; a file
 // without them still reconciles the rest (the missing field is reported as not
-// compared instead of flagging every row).
+// compared instead of flagging every row). A missing term column is the one
+// exception: while the duration field is ticked, its value is read from the days
+// between ВАЛИДЕН ОТ and ВАЛИДЕН ДО (reconRowTermDays), so the portal's full
+// layout - which prints no СРОК column at all - still has its terms checked. One
+// day either way is the same term, because the reports print the last valid day.
 //
 // The columns the file must contain follow the compare buttons: only a field
 // whose button is ticked is required, so unticking a field lets a report that
@@ -10187,7 +10273,9 @@ async function reconcileReport(rows, options) {
   }
   const fileRows = reconParseFileRows(rows, cols.headerRow, cols.index);
   // The columns this file actually has. The optional ones (duration, price)
-  // are not compared when the report does not print them.
+  // are not compared when the report does not print them - except the duration,
+  // which is read from the two date columns when the report has no term column
+  // (reconFileFields / reconRowTermDays).
   const fileFields = reconFileFields(cols.index);
 
   // Which fields the user wants checked. Everything is compared unless some
@@ -10501,7 +10589,10 @@ function reconRenderResults(result, onInsuranceEdited) {
     from: r.fromKey ? reconShowDate(r.fromKey) : r.fromRaw,
     to: r.toKey ? reconShowDate(r.toKey) : r.toRaw,
     car: r.car,
-    duration: r.durationRaw || reconShowDuration(r.durationDays),
+    // The term as the file writes it, or - when the report has no term column -
+    // the days between its two dates (reconRowTermDays), so a row is never left
+    // blank when its term can be read.
+    duration: r.durationRaw || reconShowDuration(reconRowTermDays(r)),
     price: reconShowPrice(r.priceRaw),
   }));
   buildSection(

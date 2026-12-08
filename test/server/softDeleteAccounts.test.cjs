@@ -185,9 +185,13 @@ const fakeRouter = {
 };
 
 const LIVE_COLUMNS = "Username, Role, Balance, Status";
-// The list now carries the account tags as well (the Users panel shows them).
+// The list now carries the account tags as well (the Users panel shows them), the
+// owner tag, and what a self-registered broker account asked for - the office
+// approves it by linking the broker it named (see Requests/RegReq.js).
 const LIST_COLUMNS =
-  "Username, Role, Balance, Status, BrokerId, Email, CreatedAt, Tags";
+  "Username, Role, Balance, Status, BrokerId, Email, CreatedAt, Tags, " +
+  "IsBrokerOwner, RequestedBrokerName, RequestedShowPrices, RequestedSubBroker, " +
+  "RequestedMainAccount";
 const DELETED_COLUMNS =
   "Username, Role, Balance, Status, BrokerId, Email, CreatedAt, DeletedAt, DeletedBy, Tags";
 
@@ -240,6 +244,11 @@ const fakeDb = {
       `SELECT ${DELETED_COLUMNS} FROM users WHERE Deleted = 1 ORDER BY DeletedAt DESC, Username`
     ) {
       return [users.filter((u) => u.Deleted).map((u) => ({ ...u }))];
+    }
+    // The list also resolves the broker a pending account asked for, so the
+    // office sees whether that name exists before approving it.
+    if (s === "SELECT id, Name, Code FROM brokers WHERE Deleted = 0 ORDER BY Name") {
+      return [[]];
     }
     if (s === "DELETE FROM tokens WHERE Username = ?") {
       return [{ affectedRows: 1 }];

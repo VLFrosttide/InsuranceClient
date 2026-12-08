@@ -503,7 +503,7 @@ const I18N = {
     "reconcile.brokerHint":
       "Only the insurances of the broker typed here are checked; leave it empty to check every broker.",
     "reconcile.endNote":
-      "Valid-until is compared with Starting date + Duration (days).",
+      "Valid-until is compared with Starting date + Duration (days); one day either way is the same date, and a report without a term column has its duration read from the two dates.",
     "reconcile.invalidFile": "Please choose an Excel file (.xlsx, .xlsm, etc.)",
     "reconcile.columnsNotFound": "Required columns not found in the file",
     "reconcile.fileRows": "Rows in file",
@@ -525,16 +525,16 @@ const I18N = {
     "reconcile.col.price": "Price",
     "reconcile.hintTitle": "Columns the daily report must have",
     "reconcile.hintIntro":
-      "Only the first worksheet is read. The header row may sit anywhere in the first 50 rows, and header names are matched ignoring case, spaces and punctuation. Duration and Price are optional: a report without those columns is still reconciled, the field is just not compared.",
+      "Only the first worksheet is read. The header row may sit anywhere in the first 50 rows, and header names are matched ignoring case, spaces and punctuation. Duration and Price are optional: a report without those columns is still reconciled. A missing term column is no problem either - while the Duration field is ticked, its value is read from the days between ВАЛИДЕН ОТ and ВАЛИДЕН ДО, and one day either way is the same term.",
     "reconcile.hintRequired":
-      "Only the fields ticked under Compare are required: unticking one lets a report without that column reconcile the rest. Duration and Price stay optional even when ticked.",
+      "Only the fields ticked under Compare are required: unticking one lets a report without that column reconcile the rest. Duration and Price stay optional even when ticked: a missing term column is read from the two dates, and a missing price column is simply not compared.",
     "reconcile.hintField": "Field",
     "reconcile.hintHeaders": "Accepted header names",
     "reconcile.hintComparedWith": "Compared with",
     "reconcile.hintLayouts":
       "Two layouts are accepted - full: НОМЕР НА ПОЛИЦА, НОМЕР НА СТИКЕР, ВАЛИДЕН ОТ, ВАЛИДЕН ДО, ДКН; shift log: № ПОЛИЦА, № БЛАНКА, ДАТА, СРОК, ДКН.",
     "reconcile.hintTerms":
-      "Valid until is either the date in ВАЛИДЕН ДО or is calculated from СРОК: 15D = 15 days, 1M = 30, 3M = 90, 1Y = 365. The same СРОК column is compared with the policy's duration and the ЦЕНА column with its price. Price is compared as a number only - the currency type is never compared.",
+      "Valid until is either the date in ВАЛИДЕН ДО or is calculated from СРОК: 15D = 15 days, 1M = 30, 3M = 90, 1Y = 365. The same СРОК column is compared with the policy's duration - and when the report has no СРОК column, the days from ВАЛИДЕН ОТ to ВАЛИДЕН ДО are compared instead (one day either way is allowed, because the reports print the last valid day). The ЦЕНА column is compared with the policy's price. Price is compared as a number only - the currency type is never compared.",
     "reconcile.hintDates":
       "Dates may be real Excel dates or text as 05.10.2026, 05/10/2026 or 2026-10-05. A \"BG/02/FI\" prefix in front of the policy number is ignored.",
     "reconcile.compareFields": "Compare:",
@@ -759,6 +759,13 @@ const I18N = {
     editInsurance: "Edit insurance",
     insuranceUpdated: "Insurance updated",
     userUpdated: "User updated",
+  // Users panel: a self-registered broker account waits for approval, and the
+  // broker it typed has to exist already (approval links, it never creates).
+  approveUser: "Approve",
+  userApproved: "Approved and linked to {broker}",
+  brokerOwner: "Owner account",
+  requestedBroker: "Requested broker",
+  requestedBrokerNoMatch: "no such broker — create it first",
     userRoleUpdated: "User role updated",
     userSuspended: "User suspended",
     userDeleted: "User deleted",
@@ -1899,7 +1906,8 @@ const I18N = {
     "reconcile.checkedBroker": "Брокер",
     "reconcile.brokerHint":
       "Проверяват се само застраховките на въведения брокер; оставете полето празно, за да се проверяват всички.",
-    "reconcile.endNote": "Валиден до се сравнява с Начална дата + Срок (дни).",
+    "reconcile.endNote":
+      "Валиден до се сравнява с Начална дата + Срок (дни); разлика от един ден не се брои, а при отчет без колона Срок срокът се взема от двете дати.",
     "reconcile.invalidFile": "Моля, изберете Excel файл (.xlsx, .xlsm и др.)",
     "reconcile.columnsNotFound": "Не са намерени необходимите колони във файла",
     "reconcile.fileRows": "Редове във файла",
@@ -1921,16 +1929,16 @@ const I18N = {
     "reconcile.col.price": "Цена",
     "reconcile.hintTitle": "Колони, които дневният отчет трябва да съдържа",
     "reconcile.hintIntro":
-      "Чете се само първият лист. Редът със заглавията може да е навсякъде в първите 50 реда, а заглавията се сравняват без значение от главни и малки букви, интервали и пунктуация. Срок и Цена са незадължителни: отчет без тези колони пак се сверява, полето просто не се сравнява.",
+      "Чете се само първият лист. Редът със заглавията може да е навсякъде в първите 50 реда, а заглавията се сравняват без значение от главни и малки букви, интервали и пунктуация. Срок и Цена са незадължителни: отчет без тези колони пак се сверява. Липсващата колона Срок също не е проблем - докато полето Срок е отметнато, стойността му се взема от дните между ВАЛИДЕН ОТ и ВАЛИДЕН ДО, като разлика от един ден се брои за същия срок.",
     "reconcile.hintRequired":
-      "Задължителни са само отметнатите полета в „Сравнявай“: изключено поле позволява отчет без неговата колона да се сверява с останалите. Срок и Цена остават незадължителни дори когато са отметнати.",
+      "Задължителни са само отметнатите полета в „Сравнявай“: изключено поле позволява отчет без неговата колона да се сверява с останалите. Срок и Цена остават незадължителни дори когато са отметнати: липсващата колона Срок се взема от двете дати, а липсващата Цена просто не се сравнява.",
     "reconcile.hintField": "Поле",
     "reconcile.hintHeaders": "Приети заглавия",
     "reconcile.hintComparedWith": "Сравнява се с",
     "reconcile.hintLayouts":
       "Приемат се два вида - пълен: НОМЕР НА ПОЛИЦА, НОМЕР НА СТИКЕР, ВАЛИДЕН ОТ, ВАЛИДЕН ДО, ДКН; дневник на смяна: № ПОЛИЦА, № БЛАНКА, ДАТА, СРОК, ДКН.",
     "reconcile.hintTerms":
-      "Валиден до се взема от ВАЛИДЕН ДО или се изчислява от СРОК: 15D = 15 дни, 1M = 30, 3M = 90, 1Y = 365. Същата колона СРОК се сравнява със срока на застраховката, а колоната ЦЕНА - с нейната цена. Цената се сравнява само като число - валутата никога не се сравнява.",
+      "Валиден до се взема от ВАЛИДЕН ДО или се изчислява от СРОК: 15D = 15 дни, 1M = 30, 3M = 90, 1Y = 365. Същата колона СРОК се сравнява със срока на застраховката, а когато отчетът няма колона СРОК, се сравняват дните от ВАЛИДЕН ОТ до ВАЛИДЕН ДО (разлика от един ден се допуска, защото отчетите печатат последния валиден ден). Колоната ЦЕНА се сравнява с цената на застраховката. Цената се сравнява само като число - валутата никога не се сравнява.",
     "reconcile.hintDates":
       "Датите може да са истински Excel дати или текст 05.10.2026, 05/10/2026 или 2026-10-05. Префиксът „BG/02/FI“ пред номера на полицата се пренебрегва.",
     "reconcile.compareFields": "Сравнявай:",
@@ -2153,6 +2161,13 @@ const I18N = {
     editInsurance: "Редактирай застраховка",
     insuranceUpdated: "Застраховката е обновена",
     userUpdated: "Потребителят е обновен",
+  // Панел „Потребители“: саморегистрираният брокерски профил чака одобрение, а
+  // брокерът, който е написал, трябва вече да съществува (одобрението само свързва).
+  approveUser: "Одобри",
+  userApproved: "Одобрен и свързан с {broker}",
+  brokerOwner: "Собственик",
+  requestedBroker: "Заявен брокер",
+  requestedBrokerNoMatch: "няма такъв брокер — създайте го първо",
     userRoleUpdated: "Ролята е обновена",
     userSuspended: "Потребителят е спрян",
     userDeleted: "Потребителят е изтрит",

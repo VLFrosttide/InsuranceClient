@@ -95,7 +95,7 @@ async function query(sql, params = []) {
 
   if (
     s ===
-    "SELECT id, Name, Code, CashBalance, ParentBrokerId, CutOff FROM brokers WHERE Deleted = 0 ORDER BY id"
+    "SELECT id, Name, Code, CashBalance, ParentBrokerId, CutOff, IsSubBroker, HidePrices FROM brokers WHERE Deleted = 0 ORDER BY id"
   ) {
     return [db.brokers.filter((b) => !b.Deleted).map((b) => ({ ...b }))];
   }
