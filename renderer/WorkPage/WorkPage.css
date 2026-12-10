@@ -3288,3 +3288,362 @@ input[type="file"].hidden {
 
 
 
+
+/* ---------------------------------------------------------------------------
+   Notifications (admins): an announcement to the broker accounts
+
+   The compose card follows the dashboard's own surfaces (the cards of the
+   Annulled and Brokers tabs) instead of inventing a new look, because it is the
+   same kind of work: a form in front of the eye, the results under it.
+   --------------------------------------------------------------------------- */
+
+.notif-hero {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+.notif-hero-text {
+  min-width: 0;
+}
+.notif-title {
+  margin: 0 0 4px;
+  font-size: 19px;
+}
+.notif-subtitle {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  max-width: 78ch;
+}
+
+/* ---- the compose card ---------------------------------------------------- */
+
+.notif-compose {
+  padding: 18px 20px 16px;
+  border: 1px solid var(--panel-border);
+  border-radius: 14px;
+  background: var(--panel);
+  margin-bottom: 22px;
+}
+.notif-compose-head {
+  margin-bottom: 14px;
+}
+.notif-compose-head h3 {
+  margin: 0 0 3px;
+  font-size: 15px;
+}
+.notif-compose-head p {
+  margin: 0;
+  font-size: 12.5px;
+  max-width: 90ch;
+}
+
+.notif-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 18px;
+}
+.notif-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.notif-field-wide {
+  grid-column: 1 / -1;
+}
+.notif-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.notif-counter {
+  align-self: flex-end;
+  font-size: 11.5px;
+}
+
+.notif-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+/* Radio rows: the caption of the choice plus a quiet explanation under it. */
+.notif-radios,
+.notif-scope {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.notif-radio {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  cursor: pointer;
+}
+.notif-radio input {
+  margin-top: 2px;
+  width: auto;
+}
+.notif-radio-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 13px;
+}
+.notif-radio-hint {
+  font-size: 11.5px;
+}
+
+
+/* ---- the broker picker --------------------------------------------------- */
+
+.notif-picker {
+  margin-top: 10px;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  background: var(--bg-soft);
+}
+.notif-picker-count {
+  margin: 6px 0 8px;
+  font-size: 11.5px;
+}
+.notif-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.notif-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 5px 6px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.notif-picker-row:hover {
+  background: rgba(79, 140, 255, 0.1);
+}
+.notif-picker-row input {
+  width: auto;
+  margin: 0;
+}
+.notif-picker-text {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+.notif-picker-name {
+  font-weight: 600;
+}
+.notif-picker-code {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(79, 140, 255, 0.16);
+  color: #cfe0ff;
+  font-size: 11px;
+  font-weight: 600;
+}
+.notif-picker-meta {
+  font-size: 11.5px;
+}
+.notif-picker-empty {
+  margin: 6px 0 0;
+  font-size: 12px;
+}
+.notif-tag {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--panel-border);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.notif-tag.important {
+  border-color: rgba(210, 153, 34, 0.55);
+  background: rgba(210, 153, 34, 0.14);
+  color: #f0c05a;
+}
+
+/* ---- reach + send -------------------------------------------------------- */
+
+.notif-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--panel-border);
+}
+.notif-reach {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12.5px;
+  color: var(--text);
+}
+.notif-reach-warn {
+  color: var(--warning);
+}
+.notif-reach-hint {
+  font-size: 11.5px;
+  color: var(--warning);
+}
+.notif-send {
+  padding: 9px 22px;
+}
+
+
+/* ---- the history --------------------------------------------------------- */
+
+.notif-history-head {
+  margin-bottom: 10px;
+}
+.notif-history-head h2 {
+  margin: 0 0 3px;
+  font-size: 17px;
+}
+.notif-history-head p {
+  margin: 0;
+  font-size: 12.5px;
+}
+.notif-history-empty {
+  padding: 26px 22px;
+  border: 1px dashed var(--panel-border);
+  border-radius: 14px;
+  text-align: center;
+}
+.notif-history-empty h3 {
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+.notif-history-empty p {
+  margin: 0;
+  font-size: 12.5px;
+}
+
+.notif-title-cell {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.notif-channels {
+  display: inline-flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.notif-channel {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(79, 140, 255, 0.16);
+  color: #cfe0ff;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.notif-read-count {
+  font-variant-numeric: tabular-nums;
+}
+.notif-emails {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+}
+.notif-email-failed {
+  color: var(--danger);
+  font-size: 11px;
+  font-weight: 600;
+}
+.notif-email-pending {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* ---- the detail modal ---------------------------------------------------- */
+
+.notif-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.notif-detail-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  background: var(--bg-soft);
+}
+.notif-detail-row {
+  display: flex;
+  gap: 12px;
+  font-size: 12.5px;
+}
+.notif-detail-label {
+  min-width: 120px;
+  color: var(--muted);
+}
+.notif-detail-value {
+  color: var(--text);
+}
+.notif-detail-message h3 {
+  margin: 0 0 6px;
+  font-size: 15px;
+}
+.notif-detail-body {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.notif-detail-heading {
+  margin: 0;
+  font-size: 14px;
+}
+.notif-unread {
+  color: var(--warning);
+  font-size: 12px;
+}
+.notif-mail-state {
+  font-size: 12px;
+}
+.notif-mail-state.sent {
+  color: var(--success);
+}
+.notif-mail-state.failed {
+  color: var(--danger);
+  font-weight: 600;
+}
+.notif-mail-state.pending {
+  color: var(--muted);
+}
+.notif-mail-error {
+  color: var(--danger);
+  font-size: 11.5px;
+}
+
+/* One column on a narrow window: the form is wider than two panes there. */
+@media (max-width: 900px) {
+  .notif-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .notif-actions {
+    flex-wrap: wrap;
+  }
+}
+

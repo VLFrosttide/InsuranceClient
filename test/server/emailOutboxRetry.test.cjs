@@ -43,6 +43,9 @@ const db = {
 const sendCalls = [];
 const STUBS = {
   "./mailStore.js": { isGmailReady: () => true },
+  // The real guard (Mail/quota.js) has no dependencies; it is not the subject of
+  // this test, so an account that is never cooling down is all that is needed.
+  "./quota.js": { isBlocked: () => false, cooldownRemaining: () => 0 },
   "./SendReply.js": {
     sendReplyOnce: async (messageId) => {
       sendCalls.push(messageId);

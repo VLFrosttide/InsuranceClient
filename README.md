@@ -1,9 +1,9 @@
 # Insurance
 
 Electron desktop client for the insurance agency: worker login, the daily
-dashboard (insurances, cash, brokers, emails, reconciliation), the walk-in policy
-form, the admin tools, and the desktop helpers for scanning, printing and the
-Bulins portal.
+dashboard (insurances, cash, brokers, emails, broker notifications,
+reconciliation), the walk-in policy form, the admin tools, and the desktop
+helpers for scanning, printing and the Bulins portal.
 
 The UI is Bulgarian with an English translation layer, and every page talks to
 the `InsuranceServer` API (`https://bulsig.online`).

@@ -14631,6 +14631,888 @@ function salaryOwnMistakesNode(employee) {
   return block;
 }
 
+// ---------------------------------------------------------------------------
+// Notifications (admins): one message to the broker accounts
+//
+// This tab sends an announcement, it does not write broker data. The admin
+// picks WHERE it goes (the broker client, email, or both), WHO receives it
+// (every account, only the accounts whose broker sees prices, or only the
+// owners) and can narrow that to some brokers - with cut-off brokers and
+// sub-brokers optionally left out.
+//
+// The server owns the recipient resolution: POST /office/notifications/preview
+// answers with the very numbers the send will use, so the reach shown under the
+// form can never disagree with what goes out, and the account list is never
+// taken from this screen (a hand-edited request cannot address anybody the
+// admin did not pick).
+//
+// The delivery itself is a database row per account and per address, written in
+// one transaction before anything is pushed or mailed (see
+// InsuranceServer/db/brokerNotifications.js). This tab is therefore a writer,
+// not a queue: if the window closes halfway, the notification is either fully
+// sent or not sent at all.
+//
+// The history below the form is the office's record: how many accounts it
+// reached, how many have read it, and how the emails are doing (a failed
+// address keeps its error and can be retried).
+// ---------------------------------------------------------------------------
+
+// What the admin has typed so far. Kept outside the view so switching tabs and
+// coming back does not throw away a half-written announcement.
+let notificationDraft = null;
+
+// The last answer from the preview endpoint, so the confirmation can quote the
+// same numbers the form shows.
+let notificationReach = null;
+
+// One timer for the debounced preview request.
+let notificationPreviewTimer = null;
+
+function notificationDraftState() {
+  if (!notificationDraft) {
+    notificationDraft = {
+      title: "",
+      body: "",
+      inapp: true,
+      email: false,
+      category: "all",
+      selection: "all",
+      brokerIds: [],
+      brokerFilter: "",
+      excludeCutOff: false,
+      includeSubBrokers: false,
+      includeSuspended: false,
+      priority: "normal",
+      expiresAt: "",
+    };
+  }
+  return notificationDraft;
+}
+
+/**
+ * The request body for both the preview and the send.
+ *
+ * `brokerIds: null` means "every broker"; an empty list means "the admin chose
+ * selected brokers and ticked none", which the server sends to nobody instead
+ * of everybody.
+ */
+function notificationPayload(draft) {
+  const channels = [];
+  if (draft.inapp) channels.push("inapp");
+  if (draft.email) channels.push("email");
+  return {
+    title: String(draft.title || "").trim(),
+    body: String(draft.body || "").trim(),
+    channels,
+    category: draft.category,
+    priority: draft.priority,
+    brokerIds: draft.selection === "selected" ? draft.brokerIds.slice() : null,
+    excludeCutOff: Boolean(draft.excludeCutOff),
+    includeSubBrokers: Boolean(draft.includeSubBrokers),
+    includeSuspended: Boolean(draft.includeSuspended),
+    expiresAt: draft.expiresAt || null,
+  };
+}
+
+/** The first thing that is missing, as a translation key ("" when complete). */
+function notificationProblem(payload) {
+  if (!payload.title) return "notif.titleRequired";
+  if (!payload.body) return "notif.bodyRequired";
+  if (payload.channels.length === 0) return "notif.channelRequired";
+  if (payload.brokerIds && payload.brokerIds.length === 0) return "notif.brokerRequired";
+  return "";
+}
+
+async function notificationsView() {
+  const draft = notificationDraftState();
+
+  // The broker list feeds the picker (name, code, addresses, cut-off and
+  // sub-broker tags). Admins may read it; workers cannot, which is why this tab
+  // is admin-only.
+  const [brokersData, historyData] = await Promise.all([
+    api("/brokers"),
+    api("/office/notifications"),
+  ]);
+  const brokers = ((brokersData && brokersData.brokers) || []).slice();
+  const sent = (historyData && historyData.notifications) || [];
+
+  const hero = el("header", null, { class: "notif-hero" });
+  const heroText = el("div", null, { class: "notif-hero-text" });
+  heroText.appendChild(el("h2", t("notif.title"), { class: "notif-title" }));
+  heroText.appendChild(el("p", t("notif.subtitle"), { class: "notif-subtitle" }));
+  hero.appendChild(heroText);
+  const refresh = el("button", t("refresh"), {
+    class: "secondary small",
+    type: "button",
+  });
+  refresh.addEventListener("click", () => {
+    notificationPreviewTimer = null;
+    runLoader(() => notificationsView());
+  });
+  hero.appendChild(refresh);
+
+  // The history block is rebuilt on its own after a retry or a delete, so the
+  // form (and the cursor in it) is left alone.
+  const historyHolder = el("div", null, { class: "notif-history" });
+  const renderHistory = (list) => {
+    historyHolder.replaceChildren(notificationHistoryNode(list, refreshHistory));
+  };
+  const refreshHistory = async () => {
+    try {
+      const fresh = await api("/office/notifications");
+      renderHistory((fresh && fresh.notifications) || []);
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  };
+  renderHistory(sent);
+
+  Content.replaceChildren(
+    hero,
+    notificationComposeNode(draft, brokers, {
+      onSent: () => {
+        // A sent announcement starts from a clean sheet; the tab stays open so
+        // the history it just added to is on screen.
+        notificationDraft = null;
+        notificationReach = null;
+        runLoader(() => notificationsView());
+      },
+      onPreview: (reach) => {
+        notificationReach = reach;
+      },
+    }),
+    notificationHistoryHeadingNode(),
+    historyHolder
+  );
+}
+
+/**
+ * Ask the server who the current options reach, after the admin stops fiddling.
+ *
+ * Debounced, because every toggle and every typed digit changes the answer and
+ * a request per keystroke would be noise. The answer is what the form shows and
+ * what the confirmation repeats - never a number computed here.
+ *
+ * @param {object} draft
+ * @param {HTMLElement} line  Where the "N accounts · M brokers · K emails" goes.
+ * @param {(reach: object|null) => void} [onResult]
+ */
+function refreshNotificationReach(draft, line, onResult) {
+  if (notificationPreviewTimer) clearTimeout(notificationPreviewTimer);
+
+  const paint = (reach) => {
+    line.replaceChildren();
+    line.classList.remove("notif-reach-empty", "notif-reach-warn");
+    // Whatever happens, the confirmation must not quote a previous answer: a
+    // reach that could not be worked out (or that is empty) clears it.
+    if (typeof onResult === "function") onResult(reach || null);
+    if (!reach) {
+      line.appendChild(el("span", t("notif.reachUnknown"), { class: "muted" }));
+      return;
+    }
+    const counts = reach.counts || { accounts: 0, brokers: 0, emails: 0 };
+    if (counts.accounts === 0) {
+      line.classList.add("notif-reach-warn");
+      line.appendChild(el("span", t("notif.reachNone")));
+      return;
+    }
+    line.appendChild(
+      el(
+        "span",
+        fmt(t("notif.reach"), {
+          accounts: counts.accounts,
+          brokers: counts.brokers,
+          emails: counts.emails,
+        })
+      )
+    );
+    if (reach.emailReady === false) {
+      line.classList.add("notif-reach-warn");
+      line.appendChild(el("span", t("notif.reachNoEmail"), { class: "notif-reach-hint" }));
+    }
+  };
+
+  notificationPreviewTimer = setTimeout(async () => {
+    notificationPreviewTimer = null;
+    try {
+      const reach = await api("/office/notifications/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(notificationPayload(draft)),
+      });
+      paint(reach);
+    } catch (err) {
+      console.error("Failed to preview the notification recipients:", err);
+      paint(null);
+    }
+  }, 250);
+}
+
+/** One labelled block of the compose grid. */
+function notifField(labelText, node, extraClass) {
+  const wrap = el("div", null, {
+    class: `notif-field ${extraClass || ""}`.trim(),
+  });
+  wrap.appendChild(el("span", labelText, { class: "notif-label" }));
+  wrap.appendChild(node);
+  return wrap;
+}
+
+/**
+ * The compose form.
+ *
+ * Every control writes straight into the draft (which outlives this view) and
+ * then asks for a fresh reach, so the numbers under the form always describe
+ * the options currently on screen.
+ *
+ * @param {object} draft
+ * @param {object[]} brokers  GET /brokers rows (name, code, emails, tags).
+ * @param {{onSent?: Function, onPreview?: Function}} handlers
+ */
+function notificationComposeNode(draft, brokers, handlers) {
+  const options = handlers || {};
+  const card = el("section", null, { class: "notif-compose" });
+
+  const head = el("div", null, { class: "notif-compose-head" });
+  head.appendChild(el("h3", t("notif.compose")));
+  head.appendChild(el("p", t("notif.composeHint"), { class: "muted" }));
+  card.appendChild(head);
+
+  const grid = el("div", null, { class: "notif-grid" });
+
+  // ---- title
+  const titleInput = input("text", draft.title, t("notif.titlePlaceholder"));
+  titleInput.maxLength = 200;
+  titleInput.addEventListener("input", () => {
+    draft.title = titleInput.value;
+    schedulePreview();
+  });
+  grid.appendChild(notifField(t("notif.fieldTitle"), titleInput, "notif-field-wide"));
+
+  // ---- message
+  const bodyInput = textarea(draft.body, t("notif.bodyPlaceholder"));
+  bodyInput.maxLength = 5000;
+  bodyInput.rows = 6;
+  const counter = el("span", "", { class: "muted notif-counter" });
+  const paintCounter = () => {
+    counter.textContent = fmt(t("notif.counter"), {
+      n: bodyInput.value.length,
+      max: 5000,
+    });
+  };
+  paintCounter();
+  bodyInput.addEventListener("input", () => {
+    draft.body = bodyInput.value;
+    paintCounter();
+    schedulePreview();
+  });
+  const bodyField = notifField(t("notif.fieldBody"), bodyInput, "notif-field-wide");
+  bodyField.appendChild(counter);
+  grid.appendChild(bodyField);
+
+  // ---- where it goes
+  const channels = el("div", null, { class: "notif-toggles" });
+  const inappToggle = checkboxToggle(t("notif.channelInapp"), draft.inapp);
+  inappToggle.input.addEventListener("change", () => {
+    draft.inapp = inappToggle.input.checked;
+    schedulePreview();
+  });
+  const emailToggle = checkboxToggle(t("notif.channelEmail"), draft.email);
+  emailToggle.input.addEventListener("change", () => {
+    draft.email = emailToggle.input.checked;
+    schedulePreview();
+  });
+  channels.appendChild(inappToggle);
+  channels.appendChild(emailToggle);
+  grid.appendChild(
+    notifField(t("notif.fieldChannels"), channels, "notif-field-wide")
+  );
+
+  // ---- who receives it
+  const categoryBox = el("div", null, { class: "notif-radios" });
+  for (const entry of [
+    ["all", "notif.categoryAll", "notif.categoryAllHint"],
+    ["priced", "notif.categoryPriced", "notif.categoryPricedHint"],
+    ["owners", "notif.categoryOwners", "notif.categoryOwnersHint"],
+  ]) {
+    const [value, labelKey, hintKey] = entry;
+    const row = el("label", null, { class: "notif-radio" });
+    const radio = input("radio");
+    radio.name = "notifCategory";
+    radio.value = value;
+    radio.checked = draft.category === value;
+    radio.addEventListener("change", () => {
+      if (!radio.checked) return;
+      draft.category = value;
+      schedulePreview();
+    });
+    row.appendChild(radio);
+    const text = el("span", null, { class: "notif-radio-text" });
+    text.appendChild(el("strong", t(labelKey)));
+    text.appendChild(el("span", t(hintKey), { class: "muted notif-radio-hint" }));
+    row.appendChild(text);
+    categoryBox.appendChild(row);
+  }
+  grid.appendChild(
+    notifField(t("notif.fieldRecipients"), categoryBox, "notif-field-wide")
+  );
+
+  // ---- some brokers only
+  const scopeBox = el("div", null, { class: "notif-scope" });
+  const pickerWrap = el("div", null, { class: "notif-picker" });
+  const syncSelectionUi = () => {
+    pickerWrap.style.display = draft.selection === "selected" ? "" : "none";
+  };
+  for (const entry of [
+    ["all", "notif.scopeAll"],
+    ["selected", "notif.scopeSelected"],
+  ]) {
+    const [value, labelKey] = entry;
+    const row = el("label", null, { class: "notif-radio" });
+    const radio = input("radio");
+    radio.name = "notifScope";
+    radio.value = value;
+    radio.checked = draft.selection === value;
+    radio.addEventListener("change", () => {
+      if (!radio.checked) return;
+      draft.selection = value;
+      syncSelectionUi();
+      schedulePreview();
+    });
+    row.appendChild(radio);
+    row.appendChild(el("span", t(labelKey), { class: "notif-radio-text" }));
+    scopeBox.appendChild(row);
+  }
+  pickerWrap.appendChild(notificationBrokerPicker(draft, brokers, schedulePreview));
+  syncSelectionUi();
+  scopeBox.appendChild(pickerWrap);
+  grid.appendChild(notifField(t("notif.fieldBrokers"), scopeBox, "notif-field-wide"));
+
+  // ---- the remaining recipient filters
+  const extras = el("div", null, { class: "notif-toggles" });
+  for (const entry of [
+    ["excludeCutOff", "notif.skipCutOff"],
+    ["includeSubBrokers", "notif.includeSubs"],
+    ["includeSuspended", "notif.includeSuspended"],
+  ]) {
+    const [prop, labelKey] = entry;
+    const toggle = checkboxToggle(t(labelKey), draft[prop]);
+    toggle.input.addEventListener("change", () => {
+      draft[prop] = toggle.input.checked;
+      schedulePreview();
+    });
+    extras.appendChild(toggle);
+  }
+  grid.appendChild(notifField(t("notif.fieldOptions"), extras, "notif-field-wide"));
+
+  // ---- priority and expiry
+  const prioritySelect = select(
+    [
+      { label: t("notif.priorityNormal"), value: "normal" },
+      { label: t("notif.priorityImportant"), value: "important" },
+    ],
+    draft.priority
+  );
+  prioritySelect.addEventListener("change", () => {
+    draft.priority = prioritySelect.value;
+  });
+  grid.appendChild(notifField(t("notif.fieldPriority"), prioritySelect));
+
+  const expiry = input("date", draft.expiresAt);
+  expiry.addEventListener("change", () => {
+    draft.expiresAt = expiry.value;
+  });
+  grid.appendChild(notifField(t("notif.fieldExpires"), expiry));
+
+  card.appendChild(grid);
+
+  // ---- reach + send
+  const foot = el("footer", null, { class: "notif-actions" });
+  const reachLine = el("div", null, { class: "notif-reach notif-reach-empty" });
+  reachLine.appendChild(el("span", t("notif.reachUnknown"), { class: "muted" }));
+  foot.appendChild(reachLine);
+  foot.appendChild(el("div", null, { class: "spacer" }));
+  const sendBtn = el("button", t("notif.send"), {
+    type: "button",
+    class: "notif-send",
+  });
+  sendBtn.addEventListener("click", () => void sendNotification(draft, options));
+  foot.appendChild(sendBtn);
+  card.appendChild(foot);
+
+  // Declared after the controls that call it, which hoisting makes safe.
+  function schedulePreview() {
+    refreshNotificationReach(draft, reachLine, options.onPreview);
+  }
+  // The first answer is asked for at once, so the form opens with real numbers.
+  schedulePreview();
+
+  return card;
+}
+
+/**
+ * The "selected brokers" picker: a searchable list of every broker with its
+ * code, how many addresses it has, and its cut-off / sub-broker tags.
+ *
+ * It only records WHICH brokers the admin ticked. Who inside those brokers
+ * receives the notification is still the category's decision, taken on the
+ * server - this list never names an account.
+ *
+ * @param {object} draft
+ * @param {object[]} brokers
+ * @param {Function} onChange  Called after a tick (asks for a fresh reach).
+ */
+function notificationBrokerPicker(draft, brokers, onChange) {
+  const wrap = el("div", null, { class: "notif-picker-box" });
+
+  const search = input("search", draft.brokerFilter, t("notif.searchBrokers"));
+  search.addEventListener("input", () => {
+    draft.brokerFilter = search.value;
+    renderList();
+  });
+  wrap.appendChild(search);
+
+  const count = el("p", "", { class: "muted notif-picker-count" });
+  wrap.appendChild(count);
+
+  const list = el("div", null, { class: "notif-picker-list" });
+  wrap.appendChild(list);
+
+  const empty = el("p", t("notif.noBrokers"), {
+    class: "muted notif-picker-empty",
+  });
+  empty.style.display = "none";
+  wrap.appendChild(empty);
+
+  function renderList() {
+    const query = String(draft.brokerFilter || "").trim().toLowerCase();
+    list.replaceChildren();
+    let shown = 0;
+    for (const broker of brokers) {
+      const id = Number(broker.id);
+      const name = String(broker.Name || "");
+      const code = String(broker.Code || "");
+      if (
+        query &&
+        !name.toLowerCase().includes(query) &&
+        !code.toLowerCase().includes(query)
+      ) {
+        continue;
+      }
+      shown++;
+      const row = el("label", null, { class: "notif-picker-row" });
+      const box = input("checkbox");
+      box.checked = draft.brokerIds.includes(id);
+      box.addEventListener("change", () => {
+        if (box.checked) {
+          if (!draft.brokerIds.includes(id)) draft.brokerIds.push(id);
+        } else {
+          draft.brokerIds = draft.brokerIds.filter((value) => value !== id);
+        }
+        paintCount();
+        onChange();
+      });
+      row.appendChild(box);
+
+      const text = el("span", null, { class: "notif-picker-text" });
+      text.appendChild(el("span", name, { class: "notif-picker-name" }));
+      if (code) text.appendChild(el("span", code, { class: "notif-picker-code" }));
+      const emails = (broker.emails || []).filter(Boolean).length;
+      text.appendChild(
+        el("span", fmt(t("notif.brokerMeta"), { emails }), {
+          class: "muted notif-picker-meta",
+        })
+      );
+      if (Number(broker.CutOff) === 1) {
+        text.appendChild(el("span", t("notif.brokerCutOff"), { class: "notif-tag" }));
+      }
+      if (Number(broker.IsSubBroker) === 1) {
+        text.appendChild(el("span", t("notif.brokerSub"), { class: "notif-tag" }));
+      }
+      row.appendChild(text);
+      list.appendChild(row);
+    }
+    empty.style.display = shown === 0 ? "" : "none";
+    paintCount();
+  }
+
+  function paintCount() {
+    count.textContent = fmt(t("notif.selectedCount"), {
+      n: draft.brokerIds.length,
+    });
+  }
+
+  renderList();
+  return wrap;
+}
+
+/**
+ * Ask once more, then send.
+ *
+ * The confirmation repeats the numbers the form shows (the last preview), so the
+ * admin confirms exactly who will be reached. Nothing is sent before that
+ * answer: an announcement cannot be taken back.
+ *
+ * @param {object} draft
+ * @param {{onSent?: Function}} handlers
+ */
+async function sendNotification(draft, handlers) {
+  const options = handlers || {};
+  const payload = notificationPayload(draft);
+  const problem = notificationProblem(payload);
+  if (problem) {
+    toast(t(problem), "error");
+    return;
+  }
+
+  const reach = notificationReach && notificationReach.counts
+    ? notificationReach.counts
+    : null;
+  const confirmed = await appConfirm(
+    reach
+      ? fmt(t("notif.confirm"), {
+          accounts: reach.accounts,
+          brokers: reach.brokers,
+          emails: payload.channels.includes("email") ? reach.emails : 0,
+        })
+      : t("notif.confirmNoReach"),
+    {
+      title: t("notif.confirmTitle"),
+      confirmLabel: t("notif.send"),
+      danger: true,
+    }
+  );
+  if (!confirmed) return;
+
+  try {
+    const result = await api("/office/notifications", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const counts = (result && result.counts) || { accounts: 0, emails: 0 };
+    toast(
+      fmt(t("notif.sent"), {
+        accounts: counts.accounts,
+        emails: counts.emails,
+      }),
+      "success"
+    );
+    if (typeof options.onSent === "function") options.onSent(result);
+  } catch (err) {
+    // The two refusals the admin can act on are named, not shown as raw text.
+    if (err && err.code === "no_recipients") {
+      toast(t("notif.reachNone"), "error");
+      return;
+    }
+    if (err && err.code === "no_email_addresses") {
+      toast(t("notif.reachNoEmail"), "error");
+      return;
+    }
+    toast((err && err.message) || t("serverError"), "error");
+  }
+}
+
+/** The heading above the history table. */
+function notificationHistoryHeadingNode() {
+  const box = el("div", null, { class: "notif-history-head" });
+  box.appendChild(el("h2", t("notif.history")));
+  box.appendChild(el("p", t("notif.historyHint"), { class: "muted" }));
+  return box;
+}
+
+/** The channel chips of one history row ("In the app", "Email"). */
+function notificationChannelChips(channels) {
+  const box = el("span", null, { class: "notif-channels" });
+  const list = Array.isArray(channels) ? channels : [];
+  if (list.includes("inapp")) {
+    box.appendChild(el("span", t("notif.channelInappShort"), { class: "notif-channel" }));
+  }
+  if (list.includes("email")) {
+    box.appendChild(el("span", t("notif.channelEmailShort"), { class: "notif-channel" }));
+  }
+  return box;
+}
+
+/**
+ * How far the emails of one notification got: sent out of queued, with the
+ * failed ones marked. A queued-but-not-yet-sent mail is normal (the queue
+ * drains in the background), a failed one needs a human.
+ */
+function notificationEmailCell(notification) {
+  const stats = (notification.stats && notification.stats.emails) || {};
+  const total = Number(stats.total) || 0;
+  if (total === 0) return el("span", "—", { class: "muted" });
+  const box = el("span", null, { class: "notif-emails" });
+  box.appendChild(
+    el("span", `${Number(stats.sent) || 0}/${total}`, {
+      class: "notif-email-count",
+    })
+  );
+  if (Number(stats.failed) > 0) {
+    box.appendChild(
+      el("span", fmt(t("notif.emailFailed"), { n: Number(stats.failed) }), {
+        class: "notif-email-failed",
+      })
+    );
+  } else if (Number(stats.pending) > 0) {
+    box.appendChild(
+      el("span", fmt(t("notif.emailPending"), { n: Number(stats.pending) }), {
+        class: "notif-email-pending",
+      })
+    );
+  }
+  return box;
+}
+
+/**
+ * The history: one row per sent notification, newest first.
+ *
+ * A row opens the detail (every account and every address); the actions are the
+ * two things an admin does afterwards - retry the addresses that were given up
+ * on, or take the notification off the brokers' lists.
+ *
+ * @param {object[]} list
+ * @param {Function} refresh  Re-reads the list after an action.
+ */
+function notificationHistoryNode(list, refresh) {
+  if (!list || list.length === 0) {
+    const empty = el("div", null, { class: "notif-history-empty" });
+    empty.appendChild(el("h3", t("notif.historyEmptyTitle")));
+    empty.appendChild(el("p", t("notif.historyEmptyHint"), { class: "muted" }));
+    return empty;
+  }
+
+  return renderTable(
+    list,
+    [
+      {
+        key: "createdAt",
+        label: t("notif.colWhen"),
+        render: (_value, row) => el("span", formatDateTime(row.createdAt)),
+      },
+      {
+        key: "title",
+        label: t("notif.colTitle"),
+        render: (_value, row) => {
+          const box = el("div", null, { class: "notif-title-cell" });
+          box.appendChild(el("strong", row.title || "—"));
+          if (row.priority === "important") {
+            box.appendChild(el("span", t("notif.important"), { class: "notif-tag important" }));
+          }
+          return box;
+        },
+      },
+      { key: "author", label: t("author") },
+      {
+        key: "channels",
+        label: t("notif.colChannels"),
+        render: (_value, row) => notificationChannelChips(row.channels),
+      },
+      {
+        key: "stats",
+        label: t("notif.colRead"),
+        render: (_value, row) => {
+          const stats = row.stats || {};
+          const recipients = Number(stats.recipients) || 0;
+          const seen = Number(stats.seen) || 0;
+          return el("span", `${seen} / ${recipients}`, {
+            class: "notif-read-count",
+            title: t("notif.colReadHint"),
+          });
+        },
+      },
+      {
+        key: "emails",
+        label: t("notif.colEmails"),
+        render: (_value, row) => notificationEmailCell(row),
+      },
+    ],
+    (row) => {
+      const stats = (row.stats && row.stats.emails) || {};
+      const actions = [];
+      if (Number(stats.failed) > 0) {
+        actions.push({
+          label: t("notif.retryEmails"),
+          class: "secondary",
+          title: t("notif.retryEmailsHint"),
+          onClick: () => void retryNotificationEmailsAction(row, refresh),
+        });
+      }
+      actions.push({
+        label: t("delete"),
+        class: "danger",
+        onClick: () => void deleteNotificationAction(row, refresh),
+      });
+      return actions;
+    },
+    null,
+    (row) => void showNotificationDetail(row)
+  );
+}
+
+/**
+ * Requeue the addresses that were given up on and let the server start sending
+ * them again at once (it drains the queue in the background).
+ */
+async function retryNotificationEmailsAction(notification, refresh) {
+  try {
+    const result = await api(
+      `/office/notifications/${notification.id}/retry-emails`,
+      { method: "POST" }
+    );
+    const requeued = Number(result && result.requeued) || 0;
+    if (requeued === 0) {
+      toast(t("notif.nothingToRetry"), "error");
+      return;
+    }
+    toast(fmt(t("notif.retryStarted"), { n: requeued }), "success");
+    if (typeof refresh === "function") await refresh();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+/** Take a notification off the brokers' lists. The record of it is kept. */
+async function deleteNotificationAction(notification, refresh) {
+  const confirmed = await appConfirm(
+    fmt(t("notif.deleteConfirm"), { title: notification.title || "" }),
+    { title: t("notif.deleteTitle"), confirmLabel: t("delete"), danger: true }
+  );
+  if (!confirmed) return;
+  try {
+    await api(`/office/notifications/${notification.id}`, { method: "DELETE" });
+    toast(t("notif.deleted"), "success");
+    if (typeof refresh === "function") await refresh();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+/**
+ * Everything the office knows about one notification: every account it was
+ * addressed to (and whether that account has read it) and every address in the
+ * mail queue (with its last error, so a broken address can be fixed and
+ * retried).
+ */
+async function showNotificationDetail(notification) {
+  let detail = null;
+  try {
+    detail = await api(`/office/notifications/${notification.id}`);
+  } catch (err) {
+    toast(err.message, "error");
+    return;
+  }
+  if (!detail) return;
+
+  const body = el("div", null, { class: "notif-detail" });
+  const item = detail.notification || {};
+
+  const summary = el("div", null, { class: "notif-detail-summary" });
+  const summaryRow = (label, value) => {
+    const row = el("div", null, { class: "notif-detail-row" });
+    row.appendChild(el("span", label, { class: "notif-detail-label" }));
+    row.appendChild(el("span", value, { class: "notif-detail-value" }));
+    summary.appendChild(row);
+  };
+  summaryRow(t("notif.colWhen"), formatDateTime(item.createdAt));
+  summaryRow(t("author"), item.author || "—");
+  summaryRow(t("notif.colChannels"), (item.channels || [])
+    .map((channel) =>
+      t(channel === "email" ? "notif.channelEmailShort" : "notif.channelInappShort")
+    )
+    .join(" · "));
+  summaryRow(
+    t("notif.colRead"),
+    `${Number(item.stats && item.stats.seen) || 0} / ${
+      Number(item.stats && item.stats.recipients) || 0
+    }`
+  );
+  if (item.expiresAt) {
+    summaryRow(t("notif.fieldExpires"), formatDateTime(item.expiresAt));
+  }
+  body.appendChild(summary);
+
+  const message = el("div", null, { class: "notif-detail-message" });
+  message.appendChild(el("h3", item.title || "—"));
+  message.appendChild(el("p", item.body || "", { class: "notif-detail-body" }));
+  body.appendChild(message);
+
+  const accountsTitle = el("h3", t("notif.detailAccounts"), {
+    class: "notif-detail-heading",
+  });
+  body.appendChild(accountsTitle);
+  body.appendChild(
+    renderTable(
+      detail.accounts || [],
+      [
+        { key: "username", label: t("notif.detailAccount") },
+        {
+          key: "brokerName",
+          label: t("brokers"),
+          render: (_value, row) =>
+            [row.brokerName, row.brokerCode].filter(Boolean).join(" · "),
+        },
+        {
+          key: "seenAt",
+          label: t("notif.detailSeen"),
+          render: (_value, row) =>
+            row.seenAt ? formatDateTime(row.seenAt) : el("span", t("notif.detailUnread"), {
+              class: "notif-unread",
+            }),
+        },
+      ],
+      null,
+      null,
+      null
+    )
+  );
+
+  const emails = detail.emails || [];
+  if (emails.length > 0) {
+    body.appendChild(
+      el("h3", t("notif.detailEmails"), { class: "notif-detail-heading" })
+    );
+    body.appendChild(
+      renderTable(
+        emails,
+        [
+          { key: "email", label: t("notif.detailAddress") },
+          {
+            key: "status",
+            label: t("notif.detailStatus"),
+            render: (_value, row) => {
+              const key =
+                row.status === "sent"
+                  ? "notif.detailSent"
+                  : row.status === "failed"
+                  ? "notif.detailFailed"
+                  : "notif.detailQueued";
+              return el("span", t(key), { class: `notif-mail-state ${row.status}` });
+            },
+          },
+          { key: "attempts", label: t("notif.detailAttempts") },
+          {
+            key: "lastError",
+            label: t("notif.detailError"),
+            render: (_value, row) =>
+              row.lastError
+                ? el("span", row.lastError, { class: "notif-mail-error" })
+                : el("span", "—", { class: "muted" }),
+          },
+        ],
+        null,
+        null,
+        null
+      )
+    );
+  }
+
+  openModal(t("notif.detailTitle"), body);
+}
+
+
+// ---------------------------------------------------------------------------
 // Navigation setup
 // ---------------------------------------------------------------------------
 // The Diagnostics tab is switched off for now: the panel (adminDiagnostics), its
@@ -14663,6 +15545,10 @@ const NAV_DEFS = {
     // No separate Card tab: the branch's card balance, its reset history and
     // the walk-in card insurances behind it are all on the Current cash screen.
     { key: "nav.brokers", load: brokersView },
+    // Notifications: an announcement to the broker accounts (in the broker
+    // client and/or by email). Admin-only: it reads /brokers and writes to
+    // every broker, which is not a worker's call (see notificationsView).
+    { key: "nav.notifications", load: notificationsView },
     { key: "nav.reconcile", load: reconcileView },
     // Hidden for now (SHOW_DIAGNOSTICS_TAB): the tab is defined, but navDefs()
     // leaves it out of the bar.

@@ -189,8 +189,63 @@ check("the startup backfill adds many emails with one call", () => {
     );
 
     const saved = JSON.parse(fs.readFileSync(file, "utf8"));
-    eq(saved.length, 2, "the batch is written to disk");
-    eq(saved.some((entry) => entry.email.messageId === "live"), false, "no live email written");
+    eq(saved.length, 3, "the batch and the live card are written");
+    eq(
+      saved
+        .filter((entry) => entry.status === "waiting")
+        .map((entry) => entry.email.messageId),
+      ["live"],
+      "a card still on the dashboard is persisted too"
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+check("a restart brings the unhandled cards back, with their attachments", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "insurance-email-archive-"));
+  const file = path.join(dir, "mail-archive.json");
+  const card = email("a1", "live", { subject: "Waiting" });
+  const attachment = {
+    id: "att-1",
+    filename: "policy.pdf",
+    mimeType: "application/pdf",
+    size: 10,
+  };
+  // The Gmail fetch info lives on a non-enumerable `_src` (ProcessEmail.js), so
+  // the archive has to keep the attachment id itself.
+  Object.defineProperty(attachment, "_src", {
+    value: { attachmentId: "gmail-att-1", inlineData: null, data: null },
+    enumerable: false,
+  });
+  card.attachments = [attachment];
+
+  try {
+    const store = loadStore();
+    store.configureArchiveStore(file);
+    store.add(card);
+    store.add(email("a1", "done"));
+    store.remove("done", "completed");
+
+    const restarted = loadStore();
+    restarted.configureArchiveStore(file);
+    eq(restarted.listAll().length, 0, "the pool starts empty");
+
+    // A card is marked read in Gmail when it is stored, so the unread poll cannot
+    // bring it back: the archive is what restores it.
+    eq(restarted.restorePool(), 1, "one card restored");
+    const pooled = restarted.listAll();
+    eq(pooled.map((entry) => entry.messageId), ["live"], "the unhandled card");
+    eq(pooled[0].subject, "Waiting", "with its content");
+    eq(pooled[0].attachments.length, 1, "and its attachment");
+    eq(
+      pooled[0].attachments[0]._src.attachmentId,
+      "gmail-att-1",
+      "still downloadable"
+    );
+    eq(restarted.isIgnored("a1", "live"), false, "not ignored");
+
+    eq(restarted.restorePool(), 0, "restoring twice is a no-op");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

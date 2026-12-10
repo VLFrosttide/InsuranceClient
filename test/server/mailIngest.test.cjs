@@ -1,0 +1,198 @@
+"use strict";
+
+// Node test for ingesting one email into a card (InsuranceServer/Mail/ProcessEmail.js).
+//
+// The server keeps track of what it has seen: a message that becomes a card is
+// marked READ in Gmail immediately, so `is:unread` never returns it again and the
+// sweep only pays for mail it has never read. That is what makes the sweep cheap,
+// and it also means an email we do NOT serve (not a broker, a cut-off broker) must
+// not be touched at all - it is remembered instead.
+//
+// Run with:  node test/server/mailIngest.test.cjs   (or: npm test)
+
+const fs = require("fs");
+const vm = require("vm");
+const { serverFile } = require("../serverPath.cjs");
+
+const PROCESS_JS = serverFile("Mail", "ProcessEmail.js");
+const QUOTA_JS = serverFile("Mail", "quota.js");
+const quota = require(QUOTA_JS);
+
+// --- fakes -------------------------------------------------------------------
+const state = { show: true, fetchCalls: 0, modifyCalls: [], headerFrom: "" };
+const added = [];
+const ignored = [];
+const pushed = [];
+const stored = new Set();
+
+const store = {
+  has: (account, id) => stored.has(id),
+  isIgnored: () => false,
+  markIgnored: (account, id) => ignored.push(id),
+  add: (email) => {
+    added.push(email);
+    stored.add(email.messageId);
+  },
+  clearAnsweredForThread: () => {},
+  touchReleased: () => {},
+  markRead: async (account, id) => {
+    state.modifyCalls.push({ account, id });
+  },
+};
+
+const STUBS = {
+  "node:path": require("path"),
+  "./walkParts.js": { selectAttachments: () => [] },
+  "./messageText.js": {
+    headerValue: (headers, name) => {
+      const found = (headers || []).find(
+        (h) => String(h.name).toLowerCase() === String(name).toLowerCase()
+      );
+      return found ? found.value : "";
+    },
+    readMessageBody: () => ({ body: "Please issue the policy.", bag: {} }),
+  },
+  "../Users/websocket.js": { notifyUnreadEmail: (email) => pushed.push(email) },
+  "./mailStore.js": store,
+  "./quota.js": quota,
+  "./brokerSenders.js": { shouldShowBrokerEmail: async () => state.show },
+};
+
+const mod = { exports: {} };
+const CTX = { console, module: mod, exports: mod.exports, Buffer, process, Date };
+CTX.require = (id) => {
+  if (!Object.prototype.hasOwnProperty.call(STUBS, id)) {
+    throw new Error("unexpected require in ProcessEmail.js: " + id);
+  }
+  return STUBS[id];
+};
+vm.createContext(CTX);
+vm.runInContext(fs.readFileSync(PROCESS_JS, "utf8"), CTX, {
+  filename: "Mail/ProcessEmail.js",
+});
+const { ProcessEmail } = mod.exports;
+
+function fakeGmail() {
+  return {
+    users: {
+      messages: {
+        get: async () => {
+          state.fetchCalls += 1;
+          return {
+            data: {
+              threadId: "thread-1",
+              snippet: "",
+              payload: {
+                mimeType: "text/plain",
+                headers: [{ name: "From", value: state.headerFrom }],
+              },
+            },
+          };
+        },
+      },
+    },
+  };
+}
+
+// --- tiny assert helpers -----------------------------------------------------
+let passed = 0;
+let failed = 0;
+async function check(name, fn) {
+  try {
+    await fn();
+    passed++;
+    console.log("  PASS  " + name);
+  } catch (err) {
+    failed++;
+    console.log("  FAIL  " + name + "  -> " + err.message);
+  }
+}
+function eq(actual, expected, label) {
+  const a = JSON.stringify(actual);
+  const e = JSON.stringify(expected);
+  if (a !== e) throw new Error(`${label}: expected ${e}, got ${a}`);
+}
+function ok(cond, label) {
+  if (!cond) throw new Error(label || "expected truthy");
+}
+
+function reset() {
+  state.show = true;
+  state.fetchCalls = 0;
+  state.modifyCalls = [];
+  state.headerFrom = "Broker <broker@example.com>";
+  added.length = 0;
+  ignored.length = 0;
+  pushed.length = 0;
+  stored.clear();
+  quota.reset();
+}
+
+(async () => {
+  console.log("ingesting one email into a card");
+
+  await check("a stored card marks its Gmail message read at once", async () => {
+    reset();
+    const email = await ProcessEmail(fakeGmail(), "m1", "Account3");
+
+    eq(state.fetchCalls, 1, "one full read");
+    eq(added.map((e) => e.messageId), ["m1"], "stored");
+    eq(pushed.map((e) => e.messageId), ["m1"], "broadcast to the clients");
+    eq(
+      state.modifyCalls,
+      [{ account: "Account3", id: "m1" }],
+      "and marked read, so is:unread never returns it"
+    );
+    eq(ignored, [], "not ignored");
+    eq(email.messageId, "m1", "returned the stored card");
+  });
+
+  await check("a message that is already a card costs no Gmail call", async () => {
+    // Same reset, but the first ingest already put m1 in the store.
+    reset();
+    await ProcessEmail(fakeGmail(), "m1", "Account3");
+    const before = state.fetchCalls;
+    const result = await ProcessEmail(fakeGmail(), "m1", "Account3");
+    eq(result, null, "nothing new");
+    eq(state.fetchCalls, before, "no second read");
+    eq(added.length, 1, "stored once");
+    eq(state.modifyCalls.length, 1, "and marked read once");
+  });
+
+  await check("an email we do not serve is left alone and remembered", async () => {
+    reset();
+    state.show = false; // e.g. a newsletter, or a broker that is cut off
+    const result = await ProcessEmail(fakeGmail(), "news-1", "Account3");
+
+    eq(result, null, "no card");
+    eq(added, [], "nothing stored");
+    eq(pushed, [], "nothing broadcast");
+    eq(state.modifyCalls, [], "the office's mail is not marked read");
+    eq(ignored, ["news-1"], "remembered, so the next sweep skips it");
+  });
+
+  await check("a failed read-mark does not lose the card", async () => {
+    reset();
+    const gmail = fakeGmail();
+    store.markRead = async () => {
+      throw Object.assign(new Error("boom"), { code: 500 });
+    };
+    try {
+      const email = await ProcessEmail(gmail, "m2", "Account3");
+      ok(email, "the card is still returned");
+      eq(added.map((e) => e.messageId), ["m2"], "and stored");
+      eq(pushed.map((e) => e.messageId), ["m2"], "and broadcast");
+    } finally {
+      store.markRead = async (account, id) => {
+        state.modifyCalls.push({ account, id });
+      };
+    }
+  });
+
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+

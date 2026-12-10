@@ -58,7 +58,10 @@ fails, the reply goes into `email_outbox` (MySQL) and
   policy is saved, so the documents must reach the broker eventually.
 * **a permanent error ends the job** (the original email no longer exists, the
   account has no Gmail client): retrying can never succeed, so the row is parked
-  as `failed` - and kept, so nothing disappears silently.
+  as `failed` - and kept, so nothing disappears silently. A **Gmail quota error
+  is not one of those**: the mailbox is only over its per-minute budget, so it is
+  retried like a transient failure (see [gmail-quota.md](gmail-quota.md)). It used
+  to fall into this bucket and the reply - with the policy files - was dropped.
 * **a human can stop it**: `POST /email-replies/:id/cancel` sets `cancelled` and
   keeps the row. The confirmation says what that means - the insurance is saved,
   the files will have to be sent by hand. A stopped job can be restarted with
