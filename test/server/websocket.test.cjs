@@ -418,7 +418,7 @@ function createServerWsHarness({ dbQuery } = {}) {
     return clientWs;
   }
 
-  return { wss, connectClient, advance, emails, claims };
+  return { wss, connectClient, advance, emails, claims, api: ctx.module.exports };
 }
 
 (async () => {
@@ -638,6 +638,87 @@ function createServerWsHarness({ dbQuery } = {}) {
 
     await srv.advance(12000);
     eq(srv.claims.get("msg-1") || null, null, "released after c2's full grace period");
+  });
+
+  // -------------------------------------------------------------------------
+  // What a broker account may receive: the office's presence board is none of
+  // its business, and neither is another broker's balance movement.
+  // -------------------------------------------------------------------------
+
+  /** tokens of one office login and two broker logins (brokers 7 and 9). */
+  const AUTH_TOKENS = {
+    worker: "valid-worker-1",
+    broker7: "valid-broker-7",
+    broker9: "valid-broker-9",
+  };
+  const authQuery = async (sql, [token]) => {
+    if (token === AUTH_TOKENS.worker) {
+      return [[{ Username: "worker1", Role: 2, BrokerId: null }]];
+    }
+    if (token === AUTH_TOKENS.broker7) {
+      return [[{ Username: "broker7", Role: 3, BrokerId: 7 }]];
+    }
+    if (token === AUTH_TOKENS.broker9) {
+      return [[{ Username: "broker9", Role: 3, BrokerId: 9 }]];
+    }
+    return [[]];
+  };
+
+  async function signIn(srv, token) {
+    const client = srv.connectClient();
+    client.emit("message", JSON.stringify({ type: "auth", token }));
+    await srv.advance(10);
+    return client;
+  }
+
+  const framesOf = (client, type) => client.sent.filter((m) => m.type === type);
+
+  await check("the presence board is answered for the office but never for a broker", async () => {
+    const srv = createServerWsHarness({ dbQuery: authQuery });
+    const office = await signIn(srv, AUTH_TOKENS.worker);
+    const broker = await signIn(srv, AUTH_TOKENS.broker7);
+
+    eq(framesOf(office, "auth_ok").length, 1, "office socket authenticated");
+    eq(framesOf(broker, "auth_ok").length, 1, "broker socket authenticated");
+
+    // Signing in already puts a worker on the board, and the board is broadcast
+    // to the office: count only what the QUESTION adds.
+    const officeBefore = framesOf(office, "presence_update").length;
+    const brokerBefore = framesOf(broker, "presence_update").length;
+
+    office.emit("message", JSON.stringify({ type: "list_presence" }));
+    broker.emit("message", JSON.stringify({ type: "list_presence" }));
+    await srv.advance(10);
+
+    const officeBoards = framesOf(office, "presence_update").slice(officeBefore);
+    eq(officeBoards.length, 1, "the office still gets the board");
+    ok(
+      (officeBoards[0].data || []).some((entry) => entry.username === "worker1"),
+      "the board lists the online worker"
+    );
+    eq(
+      framesOf(broker, "presence_update").length - brokerBefore,
+      0,
+      "a broker account never learns which employees are online"
+    );
+  });
+
+  await check("a balance change is announced to the office and to its own broker only", async () => {
+    const srv = createServerWsHarness({ dbQuery: authQuery });
+    const office = await signIn(srv, AUTH_TOKENS.worker);
+    const own = await signIn(srv, AUTH_TOKENS.broker7);
+    const other = await signIn(srv, AUTH_TOKENS.broker9);
+
+    const delivered = srv.api.notifyBrokerBalanceChanged([7]);
+
+    eq(delivered, 2, "the office and the broker whose balance moved");
+    eq(framesOf(office, "broker_balance_changed").length, 1, "office hears about every broker");
+    eq(framesOf(own, "broker_balance_changed").length, 1, "the broker hears about its own balance");
+    eq(
+      framesOf(other, "broker_balance_changed").length,
+      0,
+      "another broker's balance is not its business"
+    );
   });
 
   if (failed > 0) {

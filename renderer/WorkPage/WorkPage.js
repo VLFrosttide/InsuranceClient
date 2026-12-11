@@ -1757,6 +1757,15 @@ function openClaimedEmail(email) {
   } catch (err) {
     console.error("Failed to store pending email:", err);
   }
+  // This form is an EMAIL one: a broker request left in the hand-off (a form
+  // that was closed, or an app that was killed while one was open) must not take
+  // it over - AddInsurance prefers a request over an email, so the old request's
+  // details would be filled in instead (see the "+ Add Insurance" button too).
+  try {
+    localStorage.removeItem("pendingRequest");
+  } catch (err) {
+    console.error("Failed to clear the pending request:", err);
+  }
 
   // Disabled for now (USE_BULINS_WEB_FORM): while it is on, the Bulins web form
   // opens in a WebContentsView over the dashboard instead of the in-app form.
@@ -14891,13 +14900,13 @@ function notificationComposeNode(draft, brokers, handlers) {
 
   // ---- message
   const bodyInput = textarea(draft.body, t("notif.bodyPlaceholder"));
-  bodyInput.maxLength = 5000;
+  bodyInput.maxLength = 10000;
   bodyInput.rows = 6;
   const counter = el("span", "", { class: "muted notif-counter" });
   const paintCounter = () => {
     counter.textContent = fmt(t("notif.counter"), {
       n: bodyInput.value.length,
-      max: 5000,
+      max: 10000,
     });
   };
   paintCounter();
@@ -15648,6 +15657,12 @@ function renderHeader() {
       // broker-requested one: make sure no leftover "pendingEmail" makes it
       // look like an email-sourced insurance.
       localStorage.removeItem("pendingEmail");
+      // Same for a broker REQUEST left behind by a form that was closed, or by
+      // the app being killed while one was open. AddInsurance gives a request
+      // precedence over everything else, so a stale one would fill this form
+      // with ANOTHER broker's details, price it at that broker's tariffs and
+      // approve their request with this customer's policy.
+      localStorage.removeItem("pendingRequest");
 
       // Admins keep the in-app back-fill form. Workers fall through to the
       // in-app AddInsurance form; the Bulins web form (a WebContentsView over
