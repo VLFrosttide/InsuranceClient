@@ -12,18 +12,18 @@
 // a mistake - it mirrors the server's rule exactly - plus the two display helpers
 // of a card.
 //
-// A salary month is NOT a calendar month: it runs from the 11th to the 10th of
-// the next month and is named after the month it STARTS in. That is why the
-// mistakes of a salary month "reset" on the 11th - on that day the key moves on
-// and the new month simply starts with an empty list. The key is "YYYY-MM"
-// (e.g. "2026-11" covers 11.11.2026 - 10.12.2026).
+// A salary month is the CALENDAR month: it runs from the 1st to the last day of
+// the month and is named after it. That is why the mistakes of a salary month
+// "reset" on the 1st - on that day the key moves on and the new month simply
+// starts with an empty list. The key is "YYYY-MM" (e.g. "2026-11" covers
+// 01.11.2026 - 30.11.2026).
 //
 // Dates are plain "YYYY-MM-DD" strings, stepped with UTC arithmetic so a
 // daylight-saving change can never move a day or a month.
 
 // The day the salary month starts (and the mistakes of the previous one stop
-// counting).
-const SALARY_PERIOD_START_DAY = 11;
+// counting). 1 = the calendar month.
+const SALARY_PERIOD_START_DAY = 1;
 
 const SALARY_PERIOD_RE = /^(\d{4})-(\d{2})$/;
 const SALARY_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -53,8 +53,9 @@ function salaryParseDate(value) {
   return { y, m: mo, d };
 }
 
-// The salary month a calendar day belongs to: the 11th starts a new one, so the
-// days 1-10 still belong to the month before.
+// The salary month a calendar day belongs to: the 1st starts a new one, so a day
+// always belongs to its own calendar month. The branch stays generic, so moving
+// the start day again is a one-line change (it mirrors the server's rule).
 function salaryPeriodKey(dateString) {
   const parsed = salaryParseDate(dateString);
   if (!parsed) return "";
@@ -77,14 +78,23 @@ function salaryMonthShift(periodKey, direction) {
 }
 
 // The first and the last day a salary month covers:
-// "2026-11" -> { from: "2026-11-11", to: "2026-12-10" }.
+// "2026-11" -> { from: "2026-11-01", to: "2026-11-30" }.
 function salaryPeriodRange(periodKey) {
   const m = SALARY_PERIOD_RE.exec(
     String(periodKey === undefined || periodKey === null ? "" : periodKey).trim()
   );
   if (!m) return { from: "", to: "" };
-  const key = `${m[1]}-${m[2]}`;
-  return { from: `${key}-11`, to: `${salaryMonthShift(key, 1)}-10` };
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  // Day 0 of the next month is the last day of this one, so February (and a
+  // leap year) needs no special case.
+  const start = new Date(Date.UTC(year, month - 1, 1));
+  const end = new Date(Date.UTC(year, month, 0));
+  const iso = (day) =>
+    `${day.getUTCFullYear()}-${salaryPad(day.getUTCMonth() + 1)}-${salaryPad(
+      day.getUTCDate()
+    )}`;
+  return { from: iso(start), to: iso(end) };
 }
 
 // A day kept inside [from, to], so a mistake is always dated inside the salary

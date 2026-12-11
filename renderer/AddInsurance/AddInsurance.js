@@ -1963,11 +1963,11 @@ async function printAttachment(file) {
       } else {
         const reason = (result && result.error) || "unknown error";
         console.error("PrintAttachment failed:", reason);
-        toast(t("add.printFailed"), "error");
+        toast(`${t("add.printFailed")} - ${t("add.printFailedHint")}`, "error");
       }
     } catch (err) {
       console.error("PrintAttachment failed:", err);
-      toast(t("add.printFailed"), "error");
+      toast(`${t("add.printFailed")} - ${t("add.printFailedHint")}`, "error");
     }
   }
 }

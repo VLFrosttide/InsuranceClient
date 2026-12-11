@@ -675,7 +675,7 @@ const PENDING = {
   const OWN = {
     period: "2026-11",
     currentPeriod: "2026-11",
-    range: { from: "2026-11-11", to: "2026-12-10" },
+    range: { from: "2026-11-01", to: "2026-11-30" },
     employee: {
       id: 1,
       kind: "worker",
@@ -738,7 +738,7 @@ const PENDING = {
     ctx.__api = () => ({
       period: "2026-11",
       currentPeriod: "2026-11",
-      range: { from: "2026-11-11", to: "2026-12-10" },
+      range: { from: "2026-11-01", to: "2026-11-30" },
       employee: null,
     });
     run(ctx, 'userRole = "2";');

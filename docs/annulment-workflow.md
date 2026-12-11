@@ -17,7 +17,7 @@ moves **no** money:
 | Column | Meaning |
 | --- | --- |
 | `insurance.AnnulPending` | `1` while the request waits for a decision (default `0`, so every policy annulled before this feature is already decided) |
-| `insurance.AnnulRequestedAt` | when the employee asked - also the day the tax will land on in the payroll |
+| `insurance.AnnulRequestedAt` | when the employee asked - **not** the day the tax lands on in the payroll (that is the day the annulment is decided, see below) |
 | `insurance.AnnulRequestedBy` | which account asked |
 | `insurance.AnnulMistakeId` | the payroll mistake a decision wrote, so a later tax correction updates that one instead of adding a second |
 
@@ -79,15 +79,19 @@ decision writes the tax as a **mistake** on the payroll of the policy's author
 this is the ONLY place the money is collected:
 
 * the amount is the tax, the description (`Reason`) is the **blanc number**;
-* the day is `AnnulRequestedAt`, so approving a few days later never moves the
-  deduction into another salary month (a month runs 11th -> 10th);
+* the day is the day the annulment is **decided** (`AnnulDate`), so a request that
+  waited into another salary month is still paid from the month the annulment
+  happened in, never from the month the policy was sold in or the month the
+  employee asked in (a salary month is the calendar month: 1st -> its last day,
+  `Requests/Payroll.js` owns the rule);
 * the payroll row is created on the spot when the payroll was never opened since
   the account was made (`Requests/Payroll.js` does the same);
 * a test account, a suspended or deleted one, or a non-worker account is skipped
   - there is nobody to dock;
 * correcting the tax or the fault afterwards through the insurance editor keeps
   that one mistake in step (or takes it back when the fault is no longer the
-  employee's).
+  employee's), and - because it already exists - it also keeps its day and its
+  salary month, so a correction never moves a deduction into another month.
 
 The tax then shows up under that person's card in the admin's **Employees** tab,
 and in the worker's own month (below).

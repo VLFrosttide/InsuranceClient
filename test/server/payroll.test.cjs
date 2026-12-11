@@ -7,8 +7,8 @@
 // salary month, the default salary, the mistakes, the history and the account
 // tags are checked as code:
 //
-//   * a salary month runs 11th -> 10th and the mistakes of a month never leak
-//     into the next one;
+//   * a salary month is the calendar month (1st -> its last day) and the mistakes
+//     of a month never leak into the next one;
 //   * a worker's payroll row is created from a live role-2 account, while a
 //     suspended or "test"-tagged account is left out;
 //   * an outside employee (no account) can be added and removed, a worker cannot;
@@ -415,13 +415,16 @@ const PREVIOUS = (() => {
 (async () => {
   console.log("Payroll (server)");
 
-  await check("the salary month runs from the 11th to the 10th of the next month", () => {
-    eq(payrollPeriodKey("2026-11-10"), "2026-10", "the 10th belongs to the month before");
-    eq(payrollPeriodKey("2026-11-11"), "2026-11", "the 11th starts a new one");
-    eq(payrollPeriodKey("2026-01-05"), "2025-12", "January the 5th belongs to December");
+  await check("the salary month is the calendar month", () => {
+    eq(payrollPeriodKey("2026-10-31"), "2026-10", "the last day of a month stays in it");
+    eq(payrollPeriodKey("2026-11-01"), "2026-11", "the 1st starts a new one");
+    eq(payrollPeriodKey("2026-11-30"), "2026-11");
+    eq(payrollPeriodKey("2026-01-05"), "2026-01", "January the 5th is January");
     eq(payrollPeriodKey("2026-02-31"), "", "an impossible day is not a date");
-    eq(payrollPeriodRange("2026-11"), { from: "2026-11-11", to: "2026-12-10" });
-    eq(payrollPeriodRange("2026-12"), { from: "2026-12-11", to: "2027-01-10" });
+    eq(payrollPeriodRange("2026-11"), { from: "2026-11-01", to: "2026-11-30" });
+    eq(payrollPeriodRange("2026-12"), { from: "2026-12-01", to: "2026-12-31" });
+    eq(payrollPeriodRange("2028-02"), { from: "2028-02-01", to: "2028-02-29" }, "a leap February");
+    eq(payrollPeriodRange("2026-02"), { from: "2026-02-01", to: "2026-02-28" });
   });
 
   await check("GET /admin/payroll lists the people who are being paid", async () => {
@@ -593,11 +596,11 @@ const PREVIOUS = (() => {
     eq(r.statusCode, 201, "created");
     const added = mistakes.find((m) => m.EmployeeId === 2);
     ok(added, "the mistake exists");
-    eq(added.Period, "2026-11", "December the 3rd belongs to the November month");
+    eq(added.Period, "2026-12", "December the 3rd is a December deduction");
     eq(added.Amount, 120.5, "a decimal amount is kept");
     eq(added.Reason, "Broke a window");
     const snapshot = periods.find(
-      (row) => Number(row.EmployeeId) === 2 && row.Period === "2026-11"
+      (row) => Number(row.EmployeeId) === 2 && row.Period === "2026-12"
     );
     ok(snapshot, "the month freezes the salary it was worked at");
     eq(snapshot.BaseSalary, 1700);
@@ -623,15 +626,18 @@ const PREVIOUS = (() => {
 
   await check("the history lists every month, newest first", async () => {
     resetFixtures();
-    // A month that is over, with a mistake of its own.
-    periods.push({ EmployeeId: 1, Period: PREVIOUS, BaseSalary: 1900 });
+    // A month that is over, with a mistake of its own. It must not be the month
+    // the fixtures use ("2026-11"): between the 1st and the end of December that
+    // IS the previous month, and the two would merge into one block.
+    const OLDER = PREVIOUS === "2026-11" ? "2026-10" : PREVIOUS;
+    periods.push({ EmployeeId: 1, Period: OLDER, BaseSalary: 1900 });
     mistakes.push({
       id: 90,
       EmployeeId: 1,
-      Period: PREVIOUS,
+      Period: OLDER,
       Amount: 40,
       Reason: "Late filing",
-      Day: `${PREVIOUS}-20`,
+      Day: `${OLDER}-20`,
       CreatedBy: "admin1",
       Deleted: 0,
     });
@@ -648,7 +654,7 @@ const PREVIOUS = (() => {
     eq(november.total, 230);
     eq(november.net, 1770);
     eq(november.mistakes[0].id, 11, "and the mistakes themselves");
-    const older = months.find((month) => month.period === PREVIOUS);
+    const older = months.find((month) => month.period === OLDER);
     eq(older.base, 1900, "a month that is over keeps its salary");
     eq(older.net, 1860);
   });
@@ -719,7 +725,7 @@ const PREVIOUS = (() => {
     });
     eq(own.statusCode, 200, "status");
     eq(own.body.period, "2026-11", "the month");
-    eq(own.body.range, { from: "2026-11-11", to: "2026-12-10" }, "its days");
+    eq(own.body.range, { from: "2026-11-01", to: "2026-11-30" }, "its days");
     const employee = own.body.employee;
     ok(employee, "their payroll row");
     eq(employee.name, "worker1", "the signed-in worker");

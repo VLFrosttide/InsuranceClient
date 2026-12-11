@@ -104,14 +104,15 @@ function dayOffset(days) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
-// The 10th of a salary month that is already behind us (the 11th starts a new
-// one), so a test about "which month does this day belong to" never depends on
-// the day the suite happens to run on.
+// The LAST day of the salary month that is already behind us. A salary month is
+// the calendar month, so that is the last day of the previous month: it always
+// belongs to that month and never to the one today is in, whichever day the
+// suite happens to run on.
 function dayInPreviousSalaryMonth() {
-  const d = new Date();
-  if (d.getDate() <= 10) d.setMonth(d.getMonth() - 1);
+  const today = new Date();
+  const last = new Date(today.getFullYear(), today.getMonth(), 0);
   const p = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-10`;
+  return `${last.getFullYear()}-${p(last.getMonth() + 1)}-${p(last.getDate())}`;
 }
 
 // The policy every check starts from: a walk-in cash policy sold for 100.
@@ -548,10 +549,11 @@ const decide = (body, opts = {}) =>
   });
 
   await check("the tax is dated the day it is annulled, not the day the worker asked", async () => {
-    // A request left waiting across the 11th is still paid from the salary month
-    // the annulment actually happened in: the deduction follows AnnulDate (the
-    // day the decision runs, here today), never the request day. `asked` is a day
-    // of the salary month BEFORE today's, whichever day the suite runs on.
+    // A request left waiting across the start of a salary month is still paid
+    // from the salary month the annulment actually happened in: the deduction
+    // follows AnnulDate (the day the decision runs, here today), never the
+    // request day. `asked` is a day of the salary month BEFORE today's, whichever
+    // day the suite runs on.
     const { payrollPeriodKey } = require(PAYROLL_JS);
     const asked = `${dayInPreviousSalaryMonth()} 10:00:00`;
     resetFixtures({ AnnulRequestedAt: asked });

@@ -308,12 +308,12 @@ const I18N = {
 
     // Admin > Employees: the monthly payroll. The base salary, the mistakes and
     // the history live on the server (Requests/Payroll.js in the server repo), so
-    // every admin PC shows the same money. A salary month runs 11th -> 10th.
+    // every admin PC shows the same money. A salary month is the calendar month.
     "nav.employees": "Employees",
     "salary.hint":
       "What the branch pays its workers and the people employed outside it - drivers, cleaners and so on. The salaries and the mistakes are kept on the server.",
     "salary.cycleHint":
-      "A salary month runs from the 11th to the 10th of the next month, and the mistakes start from zero on the 11th. Click a card to record a mistake, the amount to change the base salary, and the mistakes row for the history.",
+      "A salary month is the calendar month - the 1st to its last day - and the mistakes start from zero on the 1st. Click a card to record a mistake, the amount to change the base salary, and the mistakes row for the history.",
     "salary.cardHint": "Click to record a mistake",
     "salary.editBaseHint": "Click to change the base salary",
     "salary.lastMistake": "Last",
@@ -1235,6 +1235,7 @@ const I18N = {
     "add.printFile": "Print",
     "add.printSuccess": "Sent to printer",
     "add.printFailed": "Printing failed",
+    "add.printFailedHint": "open the file and print it from there",
     "add.reply": "Reply",
     "add.replyPlaceholder": "Type your reply…",
     "add.replyButton": "Send reply",
@@ -1824,12 +1825,12 @@ const I18N = {
 
     // Админ > Служители: месечната ведомост. Основната заплата, грешките и
     // историята са на сървъра (Requests/Payroll.js), така че всеки админски
-    // компютър показва едни и същи суми. Заплатеният месец е от 11-о до 10-о.
+    // компютър показва едни и същи суми. Заплатеният месец е календарният месец.
     "nav.employees": "Служители",
     "salary.hint":
       "Какво плаща клонът на служителите си по застраховки и на наетите извън него - шофьори, чистачки и други. Заплатите и грешките се пазят на сървъра.",
     "salary.cycleHint":
-      "Заплатеният месец е от 11-о до 10-о число на следващия месец, а грешките започват от нула на 11-о. Натиснете карта, за да запишете грешка, сумата - за да смените основната заплата, а реда с грешките - за историята.",
+      "Заплатеният месец е календарният месец - от 1-о до последното му число - а грешките започват от нула на 1-о. Натиснете карта, за да запишете грешка, сумата - за да смените основната заплата, а реда с грешките - за историята.",
     "salary.cardHint": "Натиснете, за да запишете грешка",
     "salary.editBaseHint": "Натиснете, за да смените основната заплата",
     "salary.lastMistake": "Последна",
@@ -2749,6 +2750,7 @@ const I18N = {
     "add.printFile": "Принтирай",
     "add.printSuccess": "Изпратено към принтера",
     "add.printFailed": "Принтирането не успя",
+    "add.printFailedHint": "отворете файла и го принтирайте оттам",
     "add.reply": "Отговор",
     "add.replyPlaceholder": "Въведете отговора си…",
     "add.replyButton": "Изпрати отговор",

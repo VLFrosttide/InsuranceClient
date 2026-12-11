@@ -84,23 +84,28 @@ const json = (ctx, expr, vars) =>
 
 console.log("Employee payroll (core)");
 
-check("the salary month runs from the 11th to the 10th of the next month", () => {
+check("the salary month is the calendar month", () => {
   const ctx = context();
   const key = (day) => run(ctx, `salaryPeriodKey('${day}')`);
-  eq(key("2026-11-10"), "2026-10", "the 10th still belongs to the month before");
-  eq(key("2026-11-11"), "2026-11", "the 11th starts a new one");
+  eq(key("2026-10-31"), "2026-10", "the last day of a month stays in it");
+  eq(key("2026-11-01"), "2026-11", "the 1st starts a new one");
   eq(key("2026-11-30"), "2026-11");
-  eq(key("2026-01-05"), "2025-12", "January the 5th belongs to December");
+  eq(key("2026-01-05"), "2026-01", "January the 5th is January");
   eq(key("2026-02-31"), "", "an impossible day is not a date");
   eq(json(ctx, "salaryPeriodRange('2026-11')"), {
-    from: "2026-11-11",
-    to: "2026-12-10",
+    from: "2026-11-01",
+    to: "2026-11-30",
   });
+  eq(
+    json(ctx, "salaryPeriodRange('2028-02')"),
+    { from: "2028-02-01", to: "2028-02-29" },
+    "a leap February ends on the 29th"
+  );
   eq(run(ctx, "salaryMonthShift('2026-12', 1)"), "2027-01", "the year rolls over");
   eq(run(ctx, "salaryMonthShift('2026-01', -1)"), "2025-12");
   // A mistake is always dated inside the month it belongs to.
-  eq(run(ctx, "salaryClampDate('2026-12-20', '2026-11-11', '2026-12-10')"), "2026-12-10");
-  eq(run(ctx, "salaryClampDate('2026-10-01', '2026-11-11', '2026-12-10')"), "2026-11-11");
+  eq(run(ctx, "salaryClampDate('2026-12-20', '2026-11-01', '2026-11-30')"), "2026-11-30");
+  eq(run(ctx, "salaryClampDate('2026-10-01', '2026-11-01', '2026-11-30')"), "2026-11-01");
   eq(run(ctx, "salaryRound(1699.995)"), 1700);
 });
 
@@ -367,7 +372,7 @@ const click = (node, event) => {
 const EMPTY_PAYROLL = {
   period: "2026-11",
   currentPeriod: "2026-11",
-  range: { from: "2026-11-11", to: "2026-12-10" },
+  range: { from: "2026-11-01", to: "2026-11-30" },
   employees: [],
 };
 
@@ -375,7 +380,7 @@ const EMPTY_PAYROLL = {
 const PAYROLL = {
   period: "2026-11",
   currentPeriod: "2026-11",
-  range: { from: "2026-11-11", to: "2026-12-10" },
+  range: { from: "2026-11-01", to: "2026-11-30" },
   employees: [
     {
       id: 1,
@@ -535,7 +540,7 @@ const renderView = async (ctx, today, payroll) => {
       4,
       "the four totals"
     );
-    ok(text.includes("2026-11-11 – 2026-12-10"), "the month is named by its days");
+    ok(text.includes("2026-11-01 – 2026-11-30"), "the month is named by its days");
   });
 
   await checkAsync("an empty payroll says so instead of drawing a grid", async () => {
@@ -556,15 +561,15 @@ const renderView = async (ctx, today, payroll) => {
     eq(run(ctx, "salaryPeriodState"), "2026-11", "the month is unchanged");
   });
 
-  await checkAsync("an open month follows the server across the 11th", async () => {
+  await checkAsync("an open month follows the server across the 1st", async () => {
     const ctx = renderContext();
     // The window is still on November, the server has already opened December.
     run(ctx, "salaryPeriodState = '2026-11'; salaryPeriodCurrent = true;");
-    const requested = await renderView(ctx, "2026-12-11", {
+    const requested = await renderView(ctx, "2026-12-01", {
       ...PAYROLL,
       period: "2026-12",
       currentPeriod: "2026-12",
-      range: { from: "2026-12-11", to: "2027-01-10" },
+      range: { from: "2026-12-01", to: "2026-12-31" },
       employees: [],
     });
     eq(requested, ["/admin/payroll?period=2026-11", "/admin/payroll?period=2026-12"],

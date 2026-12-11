@@ -670,25 +670,59 @@ function requestCardMatchesQuery(entry) {
 
 // Print one document of a request through the office client's attachment
 // printer (the same silent path the email attachments use).
+//
+// The bytes are kept per document, so pressing Print again prints the copy
+// already in hand instead of downloading the file from the server a second time
+// (a big scan on a slow line made a second copy look like a dead button), and
+// the RESULT is reported: PrintAttachment answers `{ ok: false, error }` instead
+// of throwing, so a refused or failed print used to be completely silent - "the
+// attachment does not print and nothing happens".
+const requestDocumentFiles = new Map(); // `${requestId}:${documentId}` -> { filename, mimeType, base64 }
+// Enough for a whole request (a broker sends a handful of files) without keeping
+// a pile of big scans in memory; the oldest is dropped when a long session prints
+// more, so a document that has gone quiet never pins its bytes twice.
+const REQUEST_DOCUMENT_CACHE_MAX = 8;
+
 async function printRequestDocument(requestId, document) {
-  const data = await api(`/requests/${requestId}/documents/${document.id}`);
-  const file = data && data.document;
-  if (!file || !file.base64) throw new Error(t("serverError"));
-  if (window.bridge && typeof window.bridge.PrintAttachment === "function") {
-    await window.bridge.PrintAttachment({
-      filename: file.filename || document.filename,
-      mimeType: file.mimeType || document.mimeType,
-      base64: file.base64,
-    });
+  const key = `${requestId}:${document.id}`;
+  let file = requestDocumentFiles.get(key) || null;
+  if (!file) {
+    const data = await api(`/requests/${requestId}/documents/${document.id}`);
+    const loaded = data && data.document;
+    if (!loaded || !loaded.base64) throw new Error(t("serverError"));
+    file = {
+      filename: loaded.filename || document.filename,
+      mimeType: loaded.mimeType || document.mimeType,
+      base64: loaded.base64,
+    };
+    if (requestDocumentFiles.size >= REQUEST_DOCUMENT_CACHE_MAX) {
+      const oldest = requestDocumentFiles.keys().next().value;
+      if (oldest !== undefined) requestDocumentFiles.delete(oldest);
+    }
+    requestDocumentFiles.set(key, file);
+  }
+
+  if (!(window.bridge && typeof window.bridge.PrintAttachment === "function")) {
+    if (window.bridge && typeof window.bridge.OpenAttachmentExternal === "function") {
+      window.bridge.OpenAttachmentExternal(file);
+    }
     return;
   }
-  if (window.bridge && typeof window.bridge.OpenAttachmentExternal === "function") {
-    window.bridge.OpenAttachmentExternal({
-      filename: file.filename || document.filename,
-      mimeType: file.mimeType || document.mimeType,
-      base64: file.base64,
-    });
+
+  const result = await window.bridge.PrintAttachment(file);
+  if (result && result.ok) {
+    toast(t("add.printSuccess"), "success");
+    return;
   }
+  if (result && result.cancelled) {
+    toast(t("email.printCancelled"), "info");
+    return;
+  }
+  // Nothing came out: say so, and say what to do about it (the file itself can
+  // still be opened and printed without downloading it again).
+  const reason = (result && result.error) || "unknown error";
+  console.error("PrintAttachment failed:", reason);
+  toast(`${t("add.printFailed")} - ${t("add.printFailedHint")}`, "error");
 }
 
 // The client/vehicle facts the BrokerClient writes into the request's body
@@ -13774,8 +13808,8 @@ function employeeStatisticsTableNodes(report, average) {
 // (1700 until an admin changes it) and the mistakes recorded against them; a
 // mistake is an amount the salary is reduced by.
 //
-// A salary month runs from the 11th to the 10th of the next month (so "2026-11"
-// covers 11.11.2026 - 10.12.2026) and the mistakes start from zero on the 11th.
+// A salary month is the calendar month (so "2026-11" covers 01.11.2026 -
+// 30.11.2026) and the mistakes start from zero on the 1st.
 // The figures live on the server (Requests/Payroll.js): every admin PC shows the
 // same money, and nothing is kept in this window.
 //
@@ -13785,8 +13819,8 @@ function employeeStatisticsTableNodes(report, average) {
 //   * anywhere else       -> record a new mistake
 // ---------------------------------------------------------------------------
 let salaryPeriodState = null; // the salary month on screen ("YYYY-MM")
-// Whether the month on screen was the open one when it was picked: after the
-// 11th a window left open overnight follows the new month instead of leaving the
+// Whether the month on screen was the open one when it was picked: after the 1st
+// a window left open overnight follows the new month instead of leaving the
 // admin on a month that is already over.
 let salaryPeriodCurrent = true;
 // The open salary month as the server names it, refreshed with every load.
@@ -14490,7 +14524,7 @@ function salaryOwnTitleNode() {
   return box;
 }
 
-// The salary month on the right, said in days (11.11 - 10.12) so the worker
+// The salary month on the right, said in days (01.11 - 30.11) so the worker
 // knows which month the balance belongs to.
 function salaryOwnPeriodNode(periodKey, currentPeriod) {
   const box = el("div", null, { class: "salary-period salary-own-period" });

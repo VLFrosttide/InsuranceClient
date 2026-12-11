@@ -591,6 +591,15 @@ ipcMain.on("ClientLog", (event, channel, message) => {
   );
 });
 
+// Printing leaves a trail in the same file. "The PDFs / attachments do not print
+// on my PC" is a report that can only be answered from the machine itself: the
+// main-process console is not something a worker can read or hand over, and it
+// is gone as soon as the app closes. One line per attempt and per outcome -
+// which printer was used, whether the dialog was the fallback, and the reason
+// when nothing came out - is what makes such a report diagnosable.
+const LogPrint = (tag, message) =>
+  AppendNetLog("print", `${tag || "[Print]"} ${message}`);
+
 // ---------------------------------------------------------------------------
 // Client diagnostics queue (renderer/diag.js).
 //
@@ -1187,6 +1196,43 @@ async function DeleteDesktopPdfFile(filePath, logTag = "[DesktopPdfWatch]") {
   return false;
 }
 
+// Where a PDF goes when its paper copy did NOT come out. Deleting the source in
+// every outcome (printed, cancelled or failed) leaves the worker nothing to print
+// a second time from, so the only way back to a copy was to download the policy
+// again - which is exactly what slows the work down. The file is moved, not left
+// on the Desktop, so the Desktop still stays clean.
+const DesktopPdfKeepDirName = "Insurance (not printed)";
+
+async function KeepUnprintedPdf(filePath) {
+  const base = path.basename(filePath);
+  const dir = path.join(
+    DesktopPdfDirectory() || path.dirname(filePath),
+    DesktopPdfKeepDirName
+  );
+  try {
+    await fs.promises.mkdir(dir, { recursive: true });
+    // The same name may already be kept from an earlier attempt: keep both.
+    let file = path.join(dir, base);
+    if (fs.existsSync(file)) {
+      const ext = path.extname(base);
+      file = path.join(dir, `${path.basename(base, ext)}-${Date.now()}${ext}`);
+    }
+    await fs.promises.rename(filePath, file);
+    console.log(`[DesktopPdfWatch] Kept "${base}" (not printed) at ${file}.`);
+    LogPrint("[DesktopPdfWatch]", `Kept "${base}" (not printed) at ${file}.`);
+    return file;
+  } catch (err) {
+    // A locked file (a viewer still holds it) or a refused move: leaving it on
+    // the Desktop is better than losing it, so say where it is instead.
+    console.error(`[DesktopPdfWatch] Could not keep "${filePath}":`, err);
+    LogPrint(
+      "[DesktopPdfWatch]",
+      `Could not keep "${base}": ${(err && err.message) || err}`
+    );
+    return "";
+  }
+}
+
 function StopDesktopPdfWatch() {
   if (!DesktopPdfWatch) return;
   if (DesktopPdfWatch.timer) clearInterval(DesktopPdfWatch.timer);
@@ -1246,6 +1292,7 @@ async function PrintOptionsFor(webContents, logTag) {
     printers = Array.isArray(listed) ? listed : [];
   } catch (err) {
     console.error(`${logTag} Could not list the printers; showing the print dialog.`, err);
+    LogPrint(logTag, `Could not list the printers (${(err && err.message) || err}); showing the dialog.`);
     return {};
   }
 
@@ -1255,6 +1302,12 @@ async function PrintOptionsFor(webContents, logTag) {
   const target = defaultPrinter || (printers.length === 1 ? printers[0] : null);
   if (!target) {
     console.warn(`${logTag} No default printer; showing the print dialog.`);
+    LogPrint(
+      logTag,
+      `No default printer among ${printers.length} printer(s) ` +
+        `(${printers.map((p) => p.displayName || p.name).join(", ") || "none"}); ` +
+        `showing the dialog.`
+    );
     return {};
   }
 
@@ -1266,10 +1319,15 @@ async function PrintOptionsFor(webContents, logTag) {
       `${logTag} The default printer "${target.displayName}" needs the print dialog; ` +
         `showing it.`
     );
+    LogPrint(
+      logTag,
+      `The default printer "${target.displayName}" needs the dialog; showing it.`
+    );
     return {};
   }
 
   console.log(`${logTag} Printing silently to "${target.displayName}".`);
+  LogPrint(logTag, `Printing silently to "${target.displayName}".`);
   // deviceName is the OS name ("Brother_QL_820NWB"), not the printable one
   // ("Brother QL-820NWB"); it is what Chromium matches the driver against.
   const deviceName = target.name || target.displayName;
@@ -1278,6 +1336,38 @@ async function PrintOptionsFor(webContents, logTag) {
     return {};
   }
   return { silent: true, deviceName };
+}
+
+// How one print ended, in words, for the log: "sent to the printer" - or "sent
+// to the printer (no result reported)", because Electron 34 does not always call
+// back for a silently printed PDF - "cancelled", or "failed: <reason>".
+function PrintOutcomeText(result) {
+  if (!result) return "failed: no result";
+  if (result.ok) {
+    return result.unconfirmed
+      ? "sent to the printer (no result reported)"
+      : "sent to the printer";
+  }
+  if (result.cancelled) return "cancelled";
+  return `failed: ${result.error || "unknown error"}`;
+}
+
+// The fallback dialog has to be SEEN. The print window is created unactivated and
+// out of the taskbar (a silent print must never steal the focus or a taskbar
+// slot), so when the native dialog is the only way to print it has to be brought
+// to the front explicitly - otherwise it opens behind the main window, the worker
+// sees nothing happen, and the job is dismissed (or times out) as "not printed".
+function BringPrintWindowToFront(printWin, logTag, filename) {
+  LogPrint(logTag, `Showing the print dialog for "${filename}".`);
+  try {
+    printWin.setAlwaysOnTop(true);
+    printWin.show();
+    printWin.focus();
+    printWin.webContents.focus();
+    printWin.moveTop();
+  } catch (err) {
+    console.error(`${logTag} Could not bring the print window to the front.`, err);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1590,9 +1680,9 @@ async function ScanDesktopPdfsOnce() {
       // downloaded for the visit gets a paper copy - the policy first, the
       // invoice after it, however the two arrived (QueueWalkInPrint) - and the
       // Desktop file is kept until that print has settled (see the print queue
-      // below), so the source is still there if the print fails. The queue
-      // deletes it in every outcome - printed, cancelled or failed - so
-      // nothing is left behind.
+      // below), so the source is still there if the print fails. A copy that did
+      // come out deletes its file; one that did not is moved into the "not
+      // printed" folder, so nothing is left on the Desktop either way.
       QueueWalkInPrint(watch, {
         base64,
         filename: entry.name,
@@ -1611,11 +1701,11 @@ async function ScanDesktopPdfsOnce() {
       continue;
     }
 
-    // Email mode: push the bytes to the form immediately so the upload is
-    // never blocked by printing, mark the file handled, and remove the Desktop
-    // copy. A paper copy is printed afterwards in the background queue (its
-    // bytes are already safe in the queue, so deleting the source file here
-    // cannot lose the policy).
+    // Email mode: push the bytes to the form immediately so the upload is never
+    // blocked by printing, and mark the file handled. The policy PDF has done its
+    // job once it is attached (it is uploaded, never auto-printed), so its
+    // Desktop copy is removed; the invoice's copy stays until its paper copy has
+    // really settled (see the print queue below).
     if (win && !win.isDestroyed()) {
       win.webContents.send("DesktopPdfFound", {
         filename: entry.name,
@@ -1625,14 +1715,17 @@ async function ScanDesktopPdfsOnce() {
       });
     }
 
-    // A PDF that was just downloaded is often still locked for a moment, so the
-    // delete retries instead of leaving the file on the Desktop.
-    await DeleteDesktopPdfFile(filePath);
-
     // An email card only prints invoices: the policy PDF is attached and
     // uploaded, never auto-printed, so only the payment slip gets a paper copy.
-    if (!isPolicyPdf) {
-      enqueueDesktopPrint(base64, entry.name);
+    if (isPolicyPdf) {
+      // A PDF that was just downloaded is often still locked for a moment, so the
+      // delete retries instead of leaving the file on the Desktop.
+      await DeleteDesktopPdfFile(filePath);
+    } else {
+      enqueueDesktopPrint(base64, entry.name, {
+        filePath,
+        deleteAfterPrint: true,
+      });
     }
 
     if (watch.foundPolicy && watch.foundOther) {
@@ -1806,14 +1899,22 @@ async function drainDesktopPrintQueue() {
         }
       }
 
-      // Walk-in downloads stay on the Desktop for the entire print attempt.
-      // Remove the source now that the print has settled (printed, cancelled
-      // or failed) so the file never lingers. A freshly downloaded file is
-      // often still locked, so the delete retries for a few seconds.
+      // The source file is deleted only when the paper copy really came out. A
+      // job that failed, was cancelled, or was never reported back is moved into
+      // the "not printed" folder instead, so a second attempt needs no download:
+      // losing the file in every outcome is what forced the workers to fetch the
+      // policy again just to print it. A freshly downloaded file is often still
+      // locked, so the delete retries for a few seconds.
       if (job.deleteAfterPrint && job.filePath) {
-        const deleted = await DeleteDesktopPdfFile(job.filePath);
-        if (deleted) {
-          console.log(`[DesktopPdfWatch] Deleted "${job.filename}" after printing.`);
+        const printed =
+          !!result && result.ok === true && result.unconfirmed !== true;
+        if (printed) {
+          const deleted = await DeleteDesktopPdfFile(job.filePath);
+          if (deleted) {
+            console.log(`[DesktopPdfWatch] Deleted "${job.filename}" after printing.`);
+          }
+        } else {
+          await KeepUnprintedPdf(job.filePath);
         }
       }
 
@@ -1878,6 +1979,8 @@ function PrintDocument(base64, filename, ext = ".pdf", logTag = "[DesktopPdfWatc
           console.error(`${logTag} Failed to remove temp print file for "${filename}":`, err);
         });
       }
+      // The one line that answers "why did nothing print on that PC?".
+      LogPrint(logTag, `"${filename}" ${PrintOutcomeText(result)}.`);
       resolve(result);
     };
 
@@ -1992,11 +2095,10 @@ function PrintDocument(base64, filename, ext = ".pdf", logTag = "[DesktopPdfWatc
           const printOptions = await PrintOptionsFor(printWin.webContents, logTag);
           if (settled) return;
           // A silent print opens no dialog, so nothing has to be brought to the
-          // foreground. Only the fallback dialog does - it must not end up
-          // behind the main window.
+          // foreground. Only the fallback dialog does - and it must not end up
+          // behind the main window (see BringPrintWindowToFront).
           if (printOptions.silent !== true) {
-            printWin.focus();
-            printWin.webContents.focus();
+            BringPrintWindowToFront(printWin, logTag, filename);
           }
           // Fail-safe: if print() never reports back (Electron 34 skips the
           // callback for a silently printed PDF, electron/electron#47272),
@@ -2295,6 +2397,7 @@ function printImageDataUrl(dataUrl) {
           console.error("[PrintImage] Failed to remove temp file:", tempFile, err);
         });
       }
+      LogPrint("[PrintImage]", `The picture ${PrintOutcomeText(result)}.`);
       resolve(result);
     };
 
@@ -2351,8 +2454,7 @@ function printImageDataUrl(dataUrl) {
           // Only the fallback dialog needs to be brought to the foreground; a
           // silent print opens no dialog at all.
           if (printOptions.silent !== true) {
-            printWin.focus();
-            printWin.webContents.focus();
+            BringPrintWindowToFront(printWin, "[PrintImage]", "the picture");
           }
           // Fail-safe: if print() never reports back, settle and clean up rather
           // than leaving a lingering print window behind.
@@ -2495,11 +2597,20 @@ function AttachmentPrintExt(filename, mimeType) {
 ipcMain.handle("PrintAttachment", async (event, file) => {
   if (!file || typeof file.base64 !== "string" || !file.base64) {
     console.error("[PrintAttachment] Invalid attachment data received.");
+    LogPrint("[PrintAttachment]", "Invalid attachment data received; nothing was printed.");
     return { ok: false, error: "Invalid attachment data." };
   }
 
   const filename = String(file.filename || "attachment");
   const mimeType = String(file.mimeType || "").toLowerCase();
+  // The size proves the bytes actually reached the main process: a renderer that
+  // prints a file it no longer holds is a different bug from a printer that
+  // refuses the job.
+  const approxKb = Math.round(((file.base64.length * 3) / 4) / 1024);
+  LogPrint(
+    "[PrintAttachment]",
+    `Request for "${filename}" (${mimeType || "no type"}, ~${approxKb} KB).`
+  );
 
   if (mimeType.startsWith("image/")) {
     return printImageDataUrl(`data:${file.mimeType};base64,${file.base64}`);
