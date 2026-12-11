@@ -333,6 +333,31 @@ check("a link is inserted through the app's own dialog", () => {
   ok(/notif\.linkInvalid/.test(link), "and a refused address is explained");
 });
 
+check("the words chosen for a link survive the dialog taking the focus", () => {
+  const editor = functionBody(NOTIF, "notificationEditorNode");
+  // The browser empties the selection as the link dialog takes the focus, so a
+  // collapsed caret was being saved over the office's selection - the address
+  // then landed at the start of the message instead of linking the words.
+  ok(
+    /const rememberRange = \(\) => \{\n\s+if \(document\.activeElement !== editor\) return;/.test(
+      editor
+    ),
+    "a selection is only remembered while the box is the one being edited"
+  );
+  ok(
+    /addEventListener\("keyup", \(\) => \{\n\s+rememberRange\(\);/.test(editor),
+    "a keyboard selection (shift+arrows) is remembered too"
+  );
+  ok(
+    /addEventListener\("mouseup", \(\) => \{\n\s+rememberRange\(\);/.test(editor),
+    "and a mouse selection is"
+  );
+  ok(
+    !/addEventListener\("(blur|focus)", rememberRange\)/.test(editor),
+    "neither focus nor blur overwrites it"
+  );
+});
+
 check("the detail window shows the formatted message, sanitized", () => {
   const detail = functionBody(NOTIF, "showNotificationDetail");
   ok(/notificationBodyHtml\(item\)/.test(detail), "the same helper the cards use");

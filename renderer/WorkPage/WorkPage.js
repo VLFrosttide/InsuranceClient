@@ -14985,9 +14985,15 @@ function notificationEditorNode(draft, onChange) {
   if (initial) editor.innerHTML = initial;
 
   // The selection is lost when a dialog takes the focus, so it is remembered
-  // before the link dialog opens and put back before the link is created.
+  // while the office is writing and put back before the link is created.
+  //
+  // It is only remembered while the box is the control being edited. Focus
+  // leaving is exactly the moment the browser empties the selection and leaves
+  // a collapsed caret behind, and saving THAT is what made the link dialog drop
+  // the address at the start of the message instead of linking the chosen words.
   let savedRange = null;
   const rememberRange = () => {
+    if (document.activeElement !== editor) return;
     const selection = window.getSelection();
     if (!selection || selection.rangeCount === 0) return;
     const range = selection.getRangeAt(0);
@@ -15061,13 +15067,20 @@ function notificationEditorNode(draft, onChange) {
     syncDraft();
     paintToolbar();
   });
-  editor.addEventListener("keyup", paintToolbar);
+  // Typing and a keyboard selection (shift+arrows) are remembered here too, so
+  // the words chosen for a link are known even when the toolbar is reached with
+  // Tab instead of the mouse.
+  editor.addEventListener("keyup", () => {
+    rememberRange();
+    paintToolbar();
+  });
   editor.addEventListener("mouseup", () => {
     rememberRange();
     paintToolbar();
   });
-  editor.addEventListener("focus", rememberRange);
-  editor.addEventListener("blur", rememberRange);
+  // Deliberately no "blur"/"focus" listener on the box: by the time it is
+  // blurred the browser has already emptied the selection, so saving it there
+  // would throw away the words the office picked for the link.
 
   // A paste brings whatever the source had - a table, a script, a style. It is
   // put through the same allowlist as everything else, and falls back to plain
@@ -15127,7 +15140,13 @@ function openNotificationLinkDialog(editor, rememberRange, restoreRange, onChang
     class: "secondary",
     type: "button",
   });
-  cancel.addEventListener("click", closeModal);
+  // Cancelling must hand the caret back to the message: the dialog took the
+  // focus, and leaving it on a button that is now hidden would swallow the
+  // office's next keystrokes.
+  cancel.addEventListener("click", () => {
+    closeModal();
+    editor.focus();
+  });
   insert.addEventListener("click", () => {
     // "example.com/prices" is what a person types; the scheme is what makes it
     // a link. Anything that still does not look like a link is refused instead
