@@ -1808,6 +1808,13 @@ function returnEmailEnabled() {
   return OpenedFromEmail && !!PendingEmail && !!PendingEmail.messageId;
 }
 
+// The Gmail message this form answers, or null when there is none: a walk-in
+// has no email, and a broker request carries its documents on the request
+// itself (saving the policy approves it) - neither may reserve an email.
+function pendingEmailMessageId() {
+  return PendingEmail && PendingEmail.messageId ? PendingEmail.messageId : null;
+}
+
 // ---------------------------------------------------------------------------
 // Pre-filling the form from a broker request
 //
@@ -3107,7 +3114,9 @@ InsuranceForm.addEventListener("submit", async function (e) {
           label: [outbound.BlancNumber, outbound.CarNumber]
             .filter(Boolean)
             .join(" · "),
-          messageId: returnEmailEnabled() ? PendingEmail.messageId : null,
+          // Only an email policy reserves its Gmail message while its save waits
+          // in the outbox; a broker request has no email to reserve.
+          messageId: pendingEmailMessageId(),
           // After an attempt that got no answer, the outbox checks whether this
           // policy already exists before re-sending it (no duplicates). The
           // check looks for THIS submission - blank, author, car and policy
