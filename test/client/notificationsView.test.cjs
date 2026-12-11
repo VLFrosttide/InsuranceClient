@@ -187,6 +187,21 @@ check("nothing is sent without confirming, and the numbers are repeated", () => 
   ok(/danger: true/.test(send), "and is marked as an irreversible action");
 });
 
+check("an email-only reach is not reported as nobody", () => {
+  const preview = functionBody(NOTIF, "refreshNotificationReach");
+  ok(
+    /counts\.accounts === 0 && counts\.emails === 0/.test(preview),
+    "only 'no account AND no address' is the empty reach"
+  );
+  ok(
+    preview.includes('t("notif.reachEmailOnly")'),
+    "an address-only reach is explained, not called empty"
+  );
+  const send = functionBody(NOTIF, "sendNotification");
+  ok(send.includes('t("notif.confirmEmailOnly")'), "and confirmed in its own words");
+  ok(send.includes('t("notif.sentEmailOnly")'), "and reported without a fake account count");
+});
+
 check("an incomplete form is refused with a named reason", () => {
   const problem = functionBody(NOTIF, "notificationProblem");
   ok(/notif\.titleRequired/.test(problem), "title");
@@ -251,6 +266,80 @@ check("a half-written announcement survives leaving the tab", () => {
 });
 
 // ---------------------------------------------------------------------------
+// The message is formatted, not a wall of text
+// ---------------------------------------------------------------------------
+
+check("the message is a formatting box, not a plain textarea", () => {
+  const compose = functionBody(NOTIF, "notificationComposeNode");
+  ok(compose.includes("notificationEditorNode(draft"), "the composer uses the rich editor");
+  ok(!/textarea\(/.test(NOTIF), "no plain textarea is left in the tab");
+  const editor = functionBody(NOTIF, "notificationEditorNode");
+  ok(/contenteditable: "true"/.test(editor), "an editable box");
+  ok(/class: "notif-toolbar"/.test(editor), "with a toolbar");
+  ok(/NOTIFICATION_FORMAT_BUTTONS/.test(editor), "whose buttons are the commands");
+  ok(
+    /document\.execCommand/.test(functionBody(NOTIF, "notificationApplyFormat")),
+    "applied with execCommand"
+  );
+  for (const command of [
+    "bold",
+    "italic",
+    "underline",
+    "strikeThrough",
+    "insertUnorderedList",
+    "insertOrderedList",
+    "createLink",
+    "removeFormat",
+  ]) {
+    ok(NOTIF.includes(`command: "${command}"`), `${command} is offered`);
+  }
+});
+
+check("what is sent is the formatted message, and empty markup is not a message", () => {
+  const payload = functionBody(NOTIF, "notificationPayload");
+  ok(
+    /body: String\(draft\.body \|\| ""\)\.trim\(\)/.test(payload),
+    "the editor's HTML travels as body"
+  );
+  const problem = functionBody(NOTIF, "notificationProblem");
+  ok(
+    /notificationPlainText\(payload\.body\)/.test(problem),
+    "the emptiness check reads the words, not the markup"
+  );
+  const compose = functionBody(NOTIF, "notificationComposeNode");
+  ok(
+    /notificationPlainText\(draft\.body\)\.length/.test(compose),
+    "the counter counts the words the broker will read"
+  );
+  ok(compose.includes("NOTIFICATION_BODY_LIMIT"), "and shows the limit");
+});
+
+check("a pasted message is cleaned before it goes into the box", () => {
+  const editor = functionBody(NOTIF, "notificationEditorNode");
+  ok(editor.includes('addEventListener("paste"'), "paste is handled");
+  ok(
+    /notificationSanitizeHtml\(html, \{ keepLinks: true \}\)/.test(editor),
+    "the pasted markup goes through the same allowlist"
+  );
+  ok(/insertText/.test(editor), "and plain text is the fallback");
+});
+
+check("a link is inserted through the app's own dialog", () => {
+  const link = functionBody(NOTIF, "openNotificationLinkDialog");
+  ok(/openModal\(/.test(link), "the app's modal, not a browser prompt");
+  ok(/notificationSafeHref\(candidate\)/.test(link), "the address is checked first");
+  ok(/createLink/.test(link), "the selection becomes the link");
+  ok(/restoreRange\(\)/.test(link), "the selection survives the dialog");
+  ok(/notif\.linkInvalid/.test(link), "and a refused address is explained");
+});
+
+check("the detail window shows the formatted message, sanitized", () => {
+  const detail = functionBody(NOTIF, "showNotificationDetail");
+  ok(/notificationBodyHtml\(item\)/.test(detail), "the same helper the cards use");
+  ok(/messageBody\.innerHTML =/.test(detail), "painted as markup");
+});
+
+// ---------------------------------------------------------------------------
 // Look
 // ---------------------------------------------------------------------------
 
@@ -269,6 +358,20 @@ check("the compose form and the history have their own styles", () => {
   ok(
     /@media \(max-width: 900px\)/.test(CSS),
     "the grid folds to one column on a narrow window"
+  );
+});
+
+check("the formatting box looks like one control", () => {
+  for (const selector of [".notif-editor", ".notif-toolbar", ".notif-tool"]) {
+    ok(ruleBody(CSS, selector), `${selector} is styled`);
+  }
+  ok(
+    /\.notif-tool\[aria-pressed="true"\]/.test(CSS),
+    "a command that is on is marked"
+  );
+  ok(
+    /\.notif-editor\.is-empty::before/.test(CSS),
+    "the placeholder is a pseudo-element, not text in the box"
   );
 });
 
@@ -291,6 +394,11 @@ check("the tab's strings exist in Bulgarian and English", () => {
 
   const keys = new Set();
   for (const match of NOTIF.matchAll(/\bt\(\s*"((?:notif|nav)\.[^"]+)"/g)) {
+    keys.add(match[1]);
+  }
+  // The toolbar keeps its captions as data (`label: "notif.fmtBold"`), so they
+  // are collected here as well - a tooltip nobody translated is a bug too.
+  for (const match of NOTIF.matchAll(/label: "((?:notif|nav)\.[^"]+)"/g)) {
     keys.add(match[1]);
   }
   ok(keys.size > 40, `found only ${keys.size} keys - did the section change?`);

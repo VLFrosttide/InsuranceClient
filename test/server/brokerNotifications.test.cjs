@@ -41,6 +41,9 @@ const BROKERS = {
   2: { Name: "Beta", Code: "B2", IsSubBroker: 0, HidePrices: 1, ParentBrokerId: null, CutOff: 0 },
   3: { Name: "Gamma", Code: "G3", IsSubBroker: 0, HidePrices: 0, ParentBrokerId: null, CutOff: 1 },
   4: { Name: "Delta Sub", Code: "D4", IsSubBroker: 1, HidePrices: 0, ParentBrokerId: 1, CutOff: 0 },
+  // A broker the Brokers tab created before any login existed: its address is
+  // all there is to send to.
+  5: { Name: "Epsilon", Code: "E5", IsSubBroker: 0, HidePrices: 0, ParentBrokerId: null, CutOff: 0 },
 };
 
 // Broker id -> registered addresses. 1 and 4 share one, to prove the dedupe.
@@ -50,6 +53,7 @@ const EMAILS = [
   { BrokerId: 2, Email: "beta@broker.example" },
   { BrokerId: 3, Email: "gamma@broker.example" },
   { BrokerId: 4, Email: "shared@broker.example" },
+  { BrokerId: 5, Email: "epsilon@broker.example" },
 ];
 
 const queries = [];
@@ -68,26 +72,43 @@ function makeDb(options = {}) {
       queries.push({ sql: s, params });
       if (failOn && s.includes(failOn)) throw new Error("insert failed");
 
-      if (s.includes("FROM users u") && s.includes("JOIN brokers b")) {
-        const wanted = Array.isArray(params) && params.length > 0 ? params : null;
+      // The brokers a send reaches: the rows whose addresses are mailed. This
+      // scope does NOT need a login - that is the point of resolving it first.
+      if (s.includes("FROM brokers b")) {
+        const wanted =
+          Array.isArray(params) && params.length > 0 ? params.map(Number) : null;
+        let rows = Object.entries(BROKERS)
+          .filter(([id]) => !wanted || wanted.includes(Number(id)))
+          .map(([id, broker]) => ({
+            id: Number(id),
+            Name: broker.Name,
+            Code: broker.Code,
+            IsSubBroker: broker.IsSubBroker,
+            HidePrices: broker.HidePrices,
+            ParentBrokerId: broker.ParentBrokerId,
+            CutOff: broker.CutOff,
+          }));
+        if (/b\.CutOff = 0/.test(s)) {
+          rows = rows.filter((row) => row.CutOff === 0);
+        }
+        return [rows];
+      }
+      // The accounts inside that scope. The filters the SQL asks for are
+      // honoured here, so the query itself is tested and not only the filtering
+      // that happens in JavaScript.
+      if (s.includes("FROM users u")) {
+        const wanted =
+          Array.isArray(params) && params.length > 0 ? params.map(Number) : null;
         let rows = ACCOUNTS.filter((a) => !wanted || wanted.includes(a.BrokerId)).map(
           (a) => ({
-            ...a,
-            BrokerName: BROKERS[a.BrokerId].Name,
-            BrokerCode: BROKERS[a.BrokerId].Code,
-            IsSubBroker: BROKERS[a.BrokerId].IsSubBroker,
-            HidePrices: BROKERS[a.BrokerId].HidePrices,
-            ParentBrokerId: BROKERS[a.BrokerId].ParentBrokerId,
-            CutOff: BROKERS[a.BrokerId].CutOff,
+            Username: a.Username,
+            BrokerId: a.BrokerId,
+            IsBrokerOwner: a.IsBrokerOwner,
+            Status: a.Status,
           })
         );
-        // The fake honours the filters the SQL asks for, so the query itself is
-        // tested and not only the filtering that happens in JavaScript.
         if (/u\.IsBrokerOwner = 1/.test(s)) {
           rows = rows.filter((a) => a.IsBrokerOwner === 1);
-        }
-        if (/b\.CutOff = 0/.test(s)) {
-          rows = rows.filter((a) => a.CutOff === 0);
         }
         if (/u\.Status = 'active'/.test(s)) {
           rows = rows.filter((a) => a.Status === "active");
@@ -191,6 +212,9 @@ const STUBS = {
       return rows;
     },
   },
+  // The real HTML allowlist: what makes a pasted message safe is exactly what
+  // these tests must exercise, so the deployed file is loaded here.
+  "../Mail/notificationHtml.js": require(serverFile("Mail", "notificationHtml.js")),
 };
 
 const mod = { exports: {} };
@@ -285,6 +309,88 @@ function usernames(result) {
     eq(value.excludeCutOff, false, "cut-off brokers are included by default");
     eq(value.includeSubBrokers, false, "sub-brokers are left out by default");
   });
+  // ---------------------------------------------------------------------------
+  // The message is formatted (rich text), and stored twice
+  // ---------------------------------------------------------------------------
+
+  await check("a formatted message keeps its markup and its words apart", () => {
+    const { value } = N.normalizeNotificationInput({
+      title: "T",
+      body:
+        "<p>Нови <b>цени</b></p><script>alert(1)</script>" +
+        "<ul><li>едно</li><li>две</li></ul>",
+      channels: ["inapp"],
+    });
+    eq(
+      value.bodyHtml,
+      "<p>Нови <b>цени</b></p><ul><li>едно</li><li>две</li></ul>",
+      "the office's formatting is kept, the script is not"
+    );
+    eq(value.body, "Нови цени\n• едно\n• две", "the readable text is derived from it");
+  });
+
+  await check("a message that is only empty markup is refused", () => {
+    for (const empty of ["<p><br></p>", "<div><br></div>", "<p> </p>", "<b></b>"]) {
+      ok(
+        N.normalizeNotificationInput({ title: "T", body: empty, channels: ["inapp"] })
+          .error,
+        `${JSON.stringify(empty)} says nothing`
+      );
+    }
+  });
+
+  await check("the limits are about the words, and about the markup", () => {
+    const words = "а".repeat(N.MAX_BODY_LENGTH);
+    ok(
+      !N.normalizeNotificationInput({
+        title: "T",
+        body: `<p>${words}</p>`,
+        channels: ["inapp"],
+      }).error,
+      "the text limit itself is fine"
+    );
+    ok(
+      N.normalizeNotificationInput({
+        title: "T",
+        body: `<p>${words}а</p>`,
+        channels: ["inapp"],
+      }).error,
+      "one character more is refused"
+    );
+    const deep = "<b>".repeat(20000) + "x" + "</b>".repeat(20000);
+    const failed = N.normalizeNotificationInput({
+      title: "T",
+      body: deep,
+      channels: ["inapp"],
+    });
+    ok(
+      failed.error && failed.error.includes(String(N.MAX_BODY_HTML_LENGTH)),
+      "so is a wall of markup around one letter"
+    );
+  });
+
+  await check("a row hands back the formatted message, an older one does not", () => {
+    const fresh = N.mapNotificationRow({
+      id: 1,
+      Title: "T",
+      Body: "B",
+      BodyHtml: "<p><b>B</b></p>",
+      Priority: "normal",
+      Channels: "inapp",
+    });
+    eq(fresh.bodyHtml, "<p><b>B</b></p>", "the markup");
+    eq(fresh.body, "B", "next to the text");
+    const older = N.mapNotificationRow({
+      id: 2,
+      Title: "T",
+      Body: "B",
+      Priority: "normal",
+      Channels: "inapp",
+    });
+    eq(older.bodyHtml, null, "a row written before the composer has none");
+    eq(older.body, "B", "and still reads");
+  });
+
 
   await check("channels may arrive as a list or a comma-separated string", () => {
     eq(N.normalizeChannels(["inapp", "email"]).channels, ["inapp", "email"], "list");
@@ -366,7 +472,7 @@ function usernames(result) {
       !usernames(result).includes("alpha_worker"),
       "a plain account of the broker is left out"
     );
-    const sql = queries[queries.length - 2].sql;
+    const sql = queries.filter((q) => q.sql.includes("FROM users u")).pop().sql;
     ok(/u\.IsBrokerOwner = 1/.test(sql), "the filter is in the query");
   });
 
@@ -398,7 +504,7 @@ function usernames(result) {
   await check("cut-off brokers can be left out", async () => {
     const result = await N.resolveRecipients(makeDb(), { excludeCutOff: true });
     ok(!usernames(result).includes("gamma_owner"), "the cut-off broker is gone");
-    const sql = queries[queries.length - 2].sql;
+    const sql = queries.filter((q) => q.sql.includes("FROM brokers b")).pop().sql;
     ok(/b\.CutOff = 0/.test(sql), "the filter is in the query");
   });
 
@@ -420,6 +526,25 @@ function usernames(result) {
     eq(result.emails, [], "no addresses are looked up");
   });
 
+  await check("a broker with an address but no login is reachable", async () => {
+    // Broker 5 was created by the Brokers tab and no login exists for it yet:
+    // it has no account to show a card to, but its address is what a mail needs.
+    const result = await N.resolveRecipients(makeDb(), { brokerIds: [5] });
+    eq(result.counts, { accounts: 0, brokers: 1, emails: 1 }, "the row, not a login");
+    eq(result.accounts, [], "nobody to show a card to");
+    eq(
+      result.emails,
+      [{ brokerId: 5, email: "epsilon@broker.example" }],
+      "its registered address"
+    );
+  });
+
+  await check("a ticked sub-broker counts, not only the 'all brokers' default", async () => {
+    const ticked = await N.resolveRecipients(makeDb(), { brokerIds: [4] });
+    eq(usernames(ticked), ["sub_owner"], "the tick is the choice");
+    eq(ticked.counts.emails, 1, "and its address is mailed");
+  });
+
   // -------------------------------------------------------------------------
   // Sending
   // -------------------------------------------------------------------------
@@ -438,15 +563,27 @@ function usernames(result) {
     ok(!result.error, "no error");
     eq(result.notification.id, 42, "the stored id");
     eq(result.counts.accounts, 4, "four accounts");
-    eq(result.counts.emails, 4, "four distinct addresses");
+    eq(result.counts.emails, 5, "four addresses of those accounts, plus the broker with no login");
+    eq(result.counts.brokers, 4, "the brokers in scope");
 
     const inserts = queries.filter((q) => q.sql.startsWith("INSERT"));
     eq(inserts.length, 3, "header + deliveries + emails");
     ok(inserts[0].sql.includes("INSERT INTO broker_notifications"), "header first");
     eq(
       inserts[0].params,
-      ["Ново работно време", "От понеделник работим до 18:00.", "normal", "inapp,email", "admin", null],
-      "the header carries the channels and the author"
+      [
+        "Ново работно време",
+        "От понеделник работим до 18:00.",
+        // The formatted message is stored next to the readable text. Plain text
+        // arrives without a tag, so it is wrapped in a paragraph (a broker's
+        // client renders blocks, not raw line breaks).
+        "<p>От понеделник работим до 18:00.</p>",
+        "normal",
+        "inapp,email",
+        "admin",
+        null,
+      ],
+      "the header carries the text, the formatted message, the channels and the author"
     );
     ok(
       inserts[1].sql.includes("INSERT INTO broker_notification_deliveries"),
@@ -458,7 +595,7 @@ function usernames(result) {
       inserts[2].sql.includes("INSERT INTO broker_notification_emails"),
       "emails last"
     );
-    eq(inserts[2].params.length, 12, "4 addresses x (id, broker id, address)");
+    eq(inserts[2].params.length, 15, "5 addresses x (id, broker id, address)");
   });
 
   await check("an in-app-only send queues no mail", async () => {
@@ -499,6 +636,36 @@ function usernames(result) {
       brokerIds: [],
     });
     eq(result.code, "no_recipients", "a clear code for the client");
+  });
+
+  await check("an email-only send reaches a broker that has no login", async () => {
+    queries.length = 0;
+    const result = await N.createNotification(makeDb(), {
+      title: "T",
+      body: "B",
+      channels: ["email"],
+      brokerIds: [5],
+    });
+    ok(!result.error, "the address is what a mail needs");
+    eq(result.counts, { accounts: 0, brokers: 1, emails: 1 }, "one address, no card");
+    ok(
+      !queries.some((q) => q.sql.includes("broker_notification_deliveries")),
+      "no delivery row is written for an account that does not exist"
+    );
+    const mail = queries.find((q) =>
+      q.sql.includes("INSERT INTO broker_notification_emails")
+    );
+    eq(mail.params, [42, 5, "epsilon@broker.example"], "the address is queued");
+  });
+
+  await check("an in-app-only send to a broker with no login is still refused", async () => {
+    const result = await N.createNotification(makeDb(), {
+      title: "T",
+      body: "B",
+      channels: ["inapp"],
+      brokerIds: [5],
+    });
+    eq(result.code, "no_recipients", "there is no card to show");
   });
 
   await check("email with no registered address is refused, not silently skipped", async () => {

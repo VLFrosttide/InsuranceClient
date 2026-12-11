@@ -14701,6 +14701,11 @@ function notificationDraftState() {
 /**
  * The request body for both the preview and the send.
  *
+ * `body` is HTML: the office writes the message in a rich-text box, the same
+ * way a Gmail compose window works (see notificationEditorNode). The server
+ * sanitizes it before storing, mailing or handing it back, so what this sends
+ * is a draft, never a trusted document.
+ *
  * `brokerIds: null` means "every broker"; an empty list means "the admin chose
  * selected brokers and ticked none", which the server sends to nobody instead
  * of everybody.
@@ -14726,7 +14731,9 @@ function notificationPayload(draft) {
 /** The first thing that is missing, as a translation key ("" when complete). */
 function notificationProblem(payload) {
   if (!payload.title) return "notif.titleRequired";
-  if (!payload.body) return "notif.bodyRequired";
+  // Empty markup is not a message: "<p><br></p>" is what an untouched editor
+  // leaves behind, and a notification that says nothing is refused.
+  if (!notificationPlainText(payload.body)) return "notif.bodyRequired";
   if (payload.channels.length === 0) return "notif.channelRequired";
   if (payload.brokerIds && payload.brokerIds.length === 0) return "notif.brokerRequired";
   return "";
@@ -14820,7 +14827,9 @@ function refreshNotificationReach(draft, line, onResult) {
       return;
     }
     const counts = reach.counts || { accounts: 0, brokers: 0, emails: 0 };
-    if (counts.accounts === 0) {
+    // A broker can be reached by email without having a login at all, so the
+    // only empty reach is "no account AND no address".
+    if (counts.accounts === 0 && counts.emails === 0) {
       line.classList.add("notif-reach-warn");
       line.appendChild(el("span", t("notif.reachNone")));
       return;
@@ -14835,7 +14844,14 @@ function refreshNotificationReach(draft, line, onResult) {
         })
       )
     );
-    if (reach.emailReady === false) {
+    if (counts.accounts === 0) {
+      // Email only: nobody has a login to show the card to, and the admin
+      // should know that before sending.
+      line.classList.add("notif-reach-warn");
+      line.appendChild(
+        el("span", t("notif.reachEmailOnly"), { class: "notif-reach-hint" })
+      );
+    } else if (reach.emailReady === false) {
       line.classList.add("notif-reach-warn");
       line.appendChild(el("span", t("notif.reachNoEmail"), { class: "notif-reach-hint" }));
     }
@@ -14866,6 +14882,297 @@ function notifField(labelText, node, extraClass) {
   wrap.appendChild(node);
   return wrap;
 }
+
+// The most a message may say, in READABLE characters (the markup around them
+// is the server's business). The same number as MAX_BODY_LENGTH on the server.
+const NOTIFICATION_BODY_LIMIT = 10000;
+
+// The formatting a Gmail-style composer offers. Each button runs one editing
+// command on the current selection; `label` is both the tooltip and the
+// screen-reader name, `glyph` is what the office clicks.
+const NOTIFICATION_FORMAT_BUTTONS = [
+  { command: "bold", label: "notif.fmtBold", glyph: "B", className: "notif-tool-bold" },
+  { command: "italic", label: "notif.fmtItalic", glyph: "I", className: "notif-tool-italic" },
+  {
+    command: "underline",
+    label: "notif.fmtUnderline",
+    glyph: "U",
+    className: "notif-tool-underline",
+  },
+  {
+    command: "strikeThrough",
+    label: "notif.fmtStrike",
+    glyph: "S",
+    className: "notif-tool-strike",
+  },
+  {
+    command: "insertUnorderedList",
+    label: "notif.fmtBullets",
+    glyph: "•",
+    className: "notif-tool-list",
+  },
+  {
+    command: "insertOrderedList",
+    label: "notif.fmtNumbers",
+    glyph: "1.",
+    className: "notif-tool-list",
+  },
+  { command: "createLink", label: "notif.fmtLink", glyph: "🔗", className: "" },
+  { command: "removeFormat", label: "notif.fmtClear", glyph: "T✕", className: "" },
+];
+
+// The commands whose state the toolbar shows as pressed while the caret is
+// inside one (the same six Gmail highlights).
+const NOTIFICATION_TOGGLE_COMMANDS = [
+  "bold",
+  "italic",
+  "underline",
+  "strikeThrough",
+  "insertUnorderedList",
+  "insertOrderedList",
+];
+
+/**
+ * Run one formatting command on the editor's selection.
+ *
+ * The command is only asked for; what it produced is read back from the editor
+ * itself. `document.execCommand` is deprecated but it is still the only thing a
+ * page without an editor library has, and Chromium - the one engine this app
+ * runs on - implements all of these.
+ *
+ * @param {HTMLElement} editor
+ * @param {string} command
+ * @param {string} [value]
+ * @returns {boolean}
+ */
+function notificationApplyFormat(editor, command, value) {
+  try {
+    return document.execCommand(command, false, value === undefined ? null : value);
+  } catch (err) {
+    console.error(`Formatting command "${command}" failed:`, err);
+    return false;
+  }
+}
+
+/**
+ * The message box: a rich-text editor with a formatting toolbar, because a
+ * wall of text is a bad way to tell somebody about new prices or a holiday.
+ *
+ * What is edited is HTML; what the draft keeps is that HTML. Everything else -
+ * the character counter, "is the message empty", the preview - asks
+ * notificationPlainText() for the readable words, so an empty paragraph can
+ * never pass for a message.
+ *
+ * @param {object} draft  The message outlives this view (draft.body).
+ * @param {Function} onChange  Called after every edit and every command.
+ * @returns {HTMLElement}
+ */
+function notificationEditorNode(draft, onChange) {
+  const box = el("div", null, { class: "notif-editor-box" });
+  const editor = el("div", null, {
+    class: "notif-editor",
+    contenteditable: "true",
+    role: "textbox",
+    "aria-multiline": "true",
+    "aria-label": t("notif.fieldBody"),
+    "data-placeholder": t("notif.bodyPlaceholder"),
+    spellcheck: "true",
+  });
+
+  // What the draft already holds: leaving the tab and coming back must not
+  // throw away a half-written announcement.
+  const initial = notificationSanitizeHtml(draft.body || "", { keepLinks: true });
+  if (initial) editor.innerHTML = initial;
+
+  // The selection is lost when a dialog takes the focus, so it is remembered
+  // before the link dialog opens and put back before the link is created.
+  let savedRange = null;
+  const rememberRange = () => {
+    const selection = window.getSelection();
+    if (!selection || selection.rangeCount === 0) return;
+    const range = selection.getRangeAt(0);
+    if (editor.contains(range.commonAncestorContainer)) {
+      savedRange = range.cloneRange();
+    }
+  };
+  const restoreRange = () => {
+    if (!savedRange) return;
+    const selection = window.getSelection();
+    if (!selection) return;
+    selection.removeAllRanges();
+    selection.addRange(savedRange);
+  };
+
+  const syncDraft = () => {
+    draft.body = editor.innerHTML;
+    editor.classList.toggle("is-empty", !notificationPlainText(draft.body));
+    if (typeof onChange === "function") onChange();
+  };
+
+  const toolbar = el("div", null, {
+    class: "notif-toolbar",
+    role: "toolbar",
+    "aria-label": t("notif.formatHint"),
+  });
+
+  for (const entry of NOTIFICATION_FORMAT_BUTTONS) {
+    const button = el("button", entry.glyph, {
+      class: `notif-tool ${entry.className || ""}`.trim(),
+      type: "button",
+      title: t(entry.label),
+      "aria-label": t(entry.label),
+      "aria-pressed": "false",
+      "data-command": entry.command,
+    });
+    // mousedown, not click: the editor must keep the selection the button is
+    // about to format.
+    button.addEventListener("mousedown", (event) => event.preventDefault());
+    button.addEventListener("click", () => {
+      if (entry.command === "createLink") {
+        openNotificationLinkDialog(editor, rememberRange, restoreRange, syncDraft);
+        return;
+      }
+      editor.focus();
+      restoreRange();
+      notificationApplyFormat(editor, entry.command);
+      rememberRange();
+      syncDraft();
+    });
+    toolbar.appendChild(button);
+  }
+
+  // The pressed state of the toolbar follows the caret: it is read after every
+  // edit and every command, and only while this editor is the one being used.
+  const paintToolbar = () => {
+    for (const button of toolbar.querySelectorAll(".notif-tool")) {
+      const command = button.getAttribute("data-command");
+      if (!NOTIFICATION_TOGGLE_COMMANDS.includes(command)) continue;
+      let pressed = false;
+      try {
+        pressed = document.queryCommandState(command);
+      } catch (err) {
+        pressed = false;
+      }
+      button.setAttribute("aria-pressed", pressed ? "true" : "false");
+    }
+  };
+
+  editor.addEventListener("input", () => {
+    syncDraft();
+    paintToolbar();
+  });
+  editor.addEventListener("keyup", paintToolbar);
+  editor.addEventListener("mouseup", () => {
+    rememberRange();
+    paintToolbar();
+  });
+  editor.addEventListener("focus", rememberRange);
+  editor.addEventListener("blur", rememberRange);
+
+  // A paste brings whatever the source had - a table, a script, a style. It is
+  // put through the same allowlist as everything else, and falls back to plain
+  // text when that leaves nothing worth keeping.
+  editor.addEventListener("paste", (event) => {
+    const data = event.clipboardData;
+    if (!data) return;
+    event.preventDefault();
+    const html = data.getData("text/html");
+    const text = data.getData("text/plain");
+    const clean = html ? notificationSanitizeHtml(html, { keepLinks: true }) : "";
+    if (clean && notificationPlainText(clean)) {
+      notificationApplyFormat(editor, "insertHTML", clean);
+    } else if (text) {
+      notificationApplyFormat(editor, "insertText", text);
+    }
+    syncDraft();
+    paintToolbar();
+  });
+
+  box.appendChild(toolbar);
+  box.appendChild(editor);
+  box.appendChild(el("p", t("notif.formatHint"), { class: "muted notif-format-hint" }));
+
+  // The first state is written into the draft silently: the compose card is
+  // still being built around this box, so nothing may ask for a preview yet.
+  // The card asks for the first reach once everything is on the page.
+  draft.body = editor.innerHTML;
+  editor.classList.toggle("is-empty", !notificationPlainText(draft.body));
+
+  box.focusTarget = editor;
+  return box;
+}
+
+/**
+ * Ask for the address of a link, then make it one.
+ *
+ * The dialog is the app's own modal (there is no window.prompt in Electron),
+ * and the editor's selection is put back before the link is created, so the
+ * words the office selected are what becomes clickable.
+ *
+ * @param {HTMLElement} editor
+ * @param {Function} rememberRange
+ * @param {Function} restoreRange
+ * @param {Function} onChange
+ */
+function openNotificationLinkDialog(editor, rememberRange, restoreRange, onChange) {
+  rememberRange();
+  const form = el("div", null, { class: "notif-link-dialog" });
+  form.appendChild(el("p", t("notif.linkHint"), { class: "muted" }));
+  const url = input("url", "", "https://...");
+  form.appendChild(url);
+
+  const actions = el("div", null, { class: "notif-link-actions" });
+  const insert = el("button", t("notif.linkInsert"), { type: "button" });
+  const cancel = el("button", t("confirmCancel"), {
+    class: "secondary",
+    type: "button",
+  });
+  cancel.addEventListener("click", closeModal);
+  insert.addEventListener("click", () => {
+    // "example.com/prices" is what a person types; the scheme is what makes it
+    // a link. Anything that still does not look like a link is refused instead
+    // of stored.
+    const typed = String(url.value || "").trim();
+    const candidate =
+      typed && !/^[a-z][a-z0-9+.-]*:/i.test(typed) ? `https://${typed}` : typed;
+    const href = notificationSafeHref(candidate);
+    if (!href) {
+      toast(t("notif.linkInvalid"), "error");
+      url.focus();
+      return;
+    }
+    closeModal();
+    editor.focus();
+    restoreRange();
+    const selection = window.getSelection();
+    const selected = selection ? String(selection) : "";
+    if (selected) {
+      notificationApplyFormat(editor, "createLink", href);
+    } else {
+      // Nothing selected: the address becomes the text of the link, which is
+      // what a person expects when they only typed an address.
+      notificationApplyFormat(
+        editor,
+        "insertHTML",
+        `<a href="${notificationEscapeAttribute(href)}" rel="noopener noreferrer">` +
+          `${notificationEscapeHtml(href)}</a>`
+      );
+    }
+    rememberRange();
+    if (typeof onChange === "function") onChange();
+  });
+  actions.appendChild(cancel);
+  actions.appendChild(insert);
+  form.appendChild(actions);
+
+  openModal(t("notif.linkTitle"), form);
+  url.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    insert.click();
+  });
+}
+
 
 /**
  * The compose form.
@@ -14899,23 +15206,22 @@ function notificationComposeNode(draft, brokers, handlers) {
   grid.appendChild(notifField(t("notif.fieldTitle"), titleInput, "notif-field-wide"));
 
   // ---- message
-  const bodyInput = textarea(draft.body, t("notif.bodyPlaceholder"));
-  bodyInput.maxLength = 10000;
-  bodyInput.rows = 6;
+  // A rich-text box, not a textarea: the office writes the announcement the way
+  // it would in Gmail, and the email goes out looking like that (the server
+  // stores the formatted message and mails it as text/html too).
   const counter = el("span", "", { class: "muted notif-counter" });
   const paintCounter = () => {
     counter.textContent = fmt(t("notif.counter"), {
-      n: bodyInput.value.length,
-      max: 10000,
+      n: notificationPlainText(draft.body).length,
+      max: NOTIFICATION_BODY_LIMIT,
     });
   };
   paintCounter();
-  bodyInput.addEventListener("input", () => {
-    draft.body = bodyInput.value;
+  const bodyEditor = notificationEditorNode(draft, () => {
     paintCounter();
     schedulePreview();
   });
-  const bodyField = notifField(t("notif.fieldBody"), bodyInput, "notif-field-wide");
+  const bodyField = notifField(t("notif.fieldBody"), bodyEditor, "notif-field-wide");
   bodyField.appendChild(counter);
   grid.appendChild(bodyField);
 
@@ -15177,13 +15483,21 @@ async function sendNotification(draft, handlers) {
   const reach = notificationReach && notificationReach.counts
     ? notificationReach.counts
     : null;
+  // An email-only reach (a broker with an address but no login yet) has no
+  // account to name, so the question says what will actually happen.
+  const emails = payload.channels.includes("email") && reach ? reach.emails : 0;
   const confirmed = await appConfirm(
     reach
-      ? fmt(t("notif.confirm"), {
-          accounts: reach.accounts,
-          brokers: reach.brokers,
-          emails: payload.channels.includes("email") ? reach.emails : 0,
-        })
+      ? reach.accounts > 0
+        ? fmt(t("notif.confirm"), {
+            accounts: reach.accounts,
+            brokers: reach.brokers,
+            emails,
+          })
+        : fmt(t("notif.confirmEmailOnly"), {
+            brokers: reach.brokers,
+            emails,
+          })
       : t("notif.confirmNoReach"),
     {
       title: t("notif.confirmTitle"),
@@ -15201,10 +15515,12 @@ async function sendNotification(draft, handlers) {
     });
     const counts = (result && result.counts) || { accounts: 0, emails: 0 };
     toast(
-      fmt(t("notif.sent"), {
-        accounts: counts.accounts,
-        emails: counts.emails,
-      }),
+      counts.accounts > 0
+        ? fmt(t("notif.sent"), {
+            accounts: counts.accounts,
+            emails: counts.emails,
+          })
+        : fmt(t("notif.sentEmailOnly"), { emails: counts.emails }),
       "success"
     );
     if (typeof options.onSent === "function") options.onSent(result);
@@ -15444,7 +15760,12 @@ async function showNotificationDetail(notification) {
 
   const message = el("div", null, { class: "notif-detail-message" });
   message.appendChild(el("h3", item.title || "—"));
-  message.appendChild(el("p", item.body || "", { class: "notif-detail-body" }));
+  // The office sees exactly what the broker sees: the formatted message (an
+  // older, text-only row is turned into paragraphs first). The markup is
+  // sanitized here as well as on the server - a client never trusts one.
+  const messageBody = el("div", null, { class: "notif-detail-body" });
+  messageBody.innerHTML = notificationBodyHtml(item);
+  message.appendChild(messageBody);
   body.appendChild(message);
 
   const accountsTitle = el("h3", t("notif.detailAccounts"), {

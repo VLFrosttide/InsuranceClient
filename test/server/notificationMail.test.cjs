@@ -61,6 +61,9 @@ const STUBS = {
     listGmail: () => inboxes,
   },
   "../db/brokerNotifications.js": queueStub,
+  // The real HTML allowlist and email wrapper: the tests assert on the message
+  // that really goes out, so nothing here is a copy.
+  "./notificationHtml.js": require(serverFile("Mail", "notificationHtml.js")),
 };
 
 const mod = { exports: {} };
@@ -161,6 +164,54 @@ function decodeRaw(raw) {
     ok(text.includes("Subject: Price list\r\n"), "left alone");
   });
 
+  await check("a formatted message goes out as plain text AND html", () => {
+    const raw = M.buildNotificationMime(
+      "broker@example.com",
+      "Нови цени",
+      "Здравейте,\n\n--\nБулсиг / Bulsig\n",
+      "<!DOCTYPE html><html><body><p><b>Здравейте</b></p></body></html>"
+    );
+    const text = decodeRaw(raw);
+    ok(/Content-Type: multipart\/alternative; boundary="/.test(text), "both parts");
+    ok(text.includes('Content-Type: text/plain; charset="UTF-8"'), "the text part");
+    ok(text.includes('Content-Type: text/html; charset="UTF-8"'), "and the html one");
+    ok(text.includes("<b>Здравейте</b>"), "the office's formatting is there");
+    const boundary = text.match(/boundary="([^"]+)"/)[1];
+    ok(text.includes(`--${boundary}--`), "and the message is closed properly");
+  });
+
+  await check("a message written before the composer is still a plain mail", () => {
+    const text = decodeRaw(M.buildNotificationMime("a@b.c", "S", "Body"));
+    ok(!/multipart/.test(text), "one part");
+    ok(text.includes('Content-Type: text/plain; charset="UTF-8"'), "text/plain");
+  });
+
+  await check("the html part is the office's message in the agency's wrapper", () => {
+    const message = M.buildNotificationMessage({
+      title: "T",
+      body: "Здравейте",
+      bodyHtml: "<p><b>Здравейте</b></p>",
+      priority: "important",
+    });
+    ok(message.html.includes("<b>Здравейте</b>"), "the office's markup");
+    ok(/ВАЖНО/.test(message.html), "marked when it is important");
+    ok(/Булсиг/.test(message.html), "and signed");
+  });
+
+  await check("a dangerous message is cleaned on its way into the email", () => {
+    const message = M.buildNotificationMessage({
+      title: "T",
+      body: "ok",
+      bodyHtml:
+        '<p>ok</p><script>alert(1)</script><img src=x onerror=alert(1)>' +
+        '<a href="javascript:alert(1)">x</a>',
+    });
+    ok(!/<script/i.test(message.html), "no script");
+    ok(!/onerror/i.test(message.html), "no event handler");
+    ok(!/javascript:/i.test(message.html), "no javascript: link");
+    ok(message.html.includes("ok"), "the words stay");
+  });
+
   // -------------------------------------------------------------------------
   // One address at a time
   // -------------------------------------------------------------------------
@@ -255,6 +306,25 @@ function decodeRaw(raw) {
     eq(result.failed, 1, "the bad one was recorded");
     eq(writes[0].permanent, true, "parked for a human");
     eq(writes[1].type, "sent", "and the queue moved on");
+  });
+
+  await check("a queued row is mailed with its formatting", async () => {
+    reset();
+    dueRows = [
+      {
+        id: 1,
+        email: "a@broker.example",
+        attempts: 0,
+        title: "T",
+        body: "B",
+        bodyHtml: "<p><b>B</b></p>",
+      },
+    ];
+    const result = await M.drainQueue(fakeDb, { pauseMs: 0 });
+    eq(result.sent, 1, "sent");
+    const raw = decodeRaw(sent[0].requestBody.raw);
+    ok(/multipart\/alternative/.test(raw), "the formatted message, not only text");
+    ok(raw.includes("<b>B</b>"), "with the office's bold");
   });
 
   await check("with no inbox nothing is marked, so nothing is lost", async () => {
