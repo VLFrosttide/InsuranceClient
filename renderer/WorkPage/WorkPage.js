@@ -1583,11 +1583,13 @@ async function markEmailIrrelevant(entry) {
   const confirmed = await appConfirm(t("email.irrelevantConfirm"));
   if (!confirmed) return;
 
-  // Dismiss on the server. The server removes the email from the shared pool
-  // and marks the Gmail message read, so it disappears for every worker and
-  // never re-surfaces on a later poll or server restart. Every email of the
-  // conversation is dismissed - otherwise the older ones would come back as a
-  // new card after the newest was removed.
+  // Dismiss on the server. The X HIDES the card, it does not delete it: the
+  // server takes the email off the shared pool (so it disappears for every
+  // worker), keeps it in the day's store so an active search can still find it,
+  // and leaves the Gmail message read - nothing about the mail is destroyed, and
+  // it never re-surfaces as a new card on a later poll or after a restart.
+  // Every email of the conversation is dismissed - otherwise the older ones
+  // would come back as a new card after the newest was removed.
   try {
     if (!emailSocket) throw new Error(t("emailConnUnavailable"));
     const ready = emailSocket.isReady();

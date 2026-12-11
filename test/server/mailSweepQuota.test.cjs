@@ -39,6 +39,12 @@ const store = {
   has: (account, id) => stored.has(id),
   isIgnored: (account, id) => ignored.has(id),
   markIgnored: (account, id) => ignored.add(id),
+  // The sweep keeps its window at least as wide as this (Mail/mailStore.js), so
+  // a message it decided against is still in scope when the decision expires.
+  ignoredTtlMs: () => {
+    const value = Number(process.env.GMAIL_IGNORED_TTL_MS);
+    return Number.isFinite(value) && value > 0 ? value : 24 * 60 * 60 * 1000;
+  },
   listByAccount: () => [],
   evict: () => {},
   remove: () => {},
@@ -230,16 +236,71 @@ const withBudget = async (units, fn) => {
     eq(quota.isBlocked("Account3"), false, "a broken message is not a quota error");
   });
 
-  await check("the sweep lists only the last hour of unread mail", async () => {
+  await check("the poll looks back as far as a skip is remembered, not an hour", async () => {
     reset(["m1"]);
     await mail.processUnreadMessages(fakeGmail(), "Account3");
     eq(state.listCalls, 1, "one list call");
     const query = state.queries[0];
     ok(/^is:unread after:\d+$/.test(query), "query is bounded: " + query);
     const since = afterOf(query);
-    const hourAgo = Date.now() - 60 * 60 * 1000;
-    ok(Math.abs(since - hourAgo) < 5000, "an hour back, not the whole inbox");
+    const dayAgo = Date.now() - 24 * 60 * 60 * 1000;
+    ok(
+      Math.abs(since - dayAgo) < 5000,
+      `a day back, so a message that could not become a card stays in scope (got ${new Date(
+        since
+      ).toISOString()})`
+    );
     eq(state.reads, ["m1"], "the mail inside the window is still read");
+  });
+
+  await check("mail older than an hour is still looked at (no restart needed)", async () => {
+    reset(["old-1"]);
+    await mail.processUnreadMessages(fakeGmail(), "Account3");
+    const since = afterOf(state.queries[0]);
+    const ninetyMinutesAgo = Date.now() - 90 * 60 * 1000;
+    ok(
+      since <= ninetyMinutesAgo,
+      `the window covers 90 minutes ago (got ${new Date(since).toISOString()})`
+    );
+    eq(state.reads, ["old-1"], "so a stranded email becomes a card on its own");
+  });
+
+  await check("the window is never shorter than the skip memory", async () => {
+    const before = process.env.GMAIL_IGNORED_TTL_MS;
+    process.env.GMAIL_IGNORED_TTL_MS = String(48 * 60 * 60 * 1000);
+    try {
+      reset(["m1"]);
+      await mail.processUnreadMessages(fakeGmail(), "Account3");
+      const since = afterOf(state.queries[0]);
+      const twoDaysAgo = Date.now() - 48 * 60 * 60 * 1000;
+      ok(
+        Math.abs(since - twoDaysAgo) < 5000,
+        `a two-day skip memory widens the window (got ${new Date(
+          since
+        ).toISOString()})`
+      );
+    } finally {
+      if (before === undefined) delete process.env.GMAIL_IGNORED_TTL_MS;
+      else process.env.GMAIL_IGNORED_TTL_MS = before;
+    }
+  });
+
+  await check("a short skip memory does not shrink the window below a day", async () => {
+    const before = process.env.GMAIL_IGNORED_TTL_MS;
+    process.env.GMAIL_IGNORED_TTL_MS = String(5 * 60 * 1000);
+    try {
+      reset(["m1"]);
+      await mail.processUnreadMessages(fakeGmail(), "Account3");
+      const since = afterOf(state.queries[0]);
+      const dayAgo = Date.now() - 24 * 60 * 60 * 1000;
+      ok(
+        Math.abs(since - dayAgo) < 5000,
+        `still a day back (got ${new Date(since).toISOString()})`
+      );
+    } finally {
+      if (before === undefined) delete process.env.GMAIL_IGNORED_TTL_MS;
+      else process.env.GMAIL_IGNORED_TTL_MS = before;
+    }
   });
 
   await check("the first sweep after a start looks a day back", async () => {

@@ -325,6 +325,9 @@ function createServerWsHarness({ dbQuery } = {}) {
 
   const emails = new Map();
   const claims = new Map();
+  // Every card the office hid, with the status it was hidden under (see
+  // mailStore.remove): the X must hide, never delete.
+  const removed = [];
 
   const fakeMailStore = {
     wasHandled: () => false,
@@ -340,7 +343,8 @@ function createServerWsHarness({ dbQuery } = {}) {
     },
     unclaim: (id) => claims.delete(id),
     getClaimer: (id) => claims.get(id) || null,
-    remove: (id) => {
+    remove: (id, status) => {
+      removed.push({ messageId: id, status: status || "completed" });
       emails.delete(id);
       claims.delete(id);
     },
@@ -418,7 +422,7 @@ function createServerWsHarness({ dbQuery } = {}) {
     return clientWs;
   }
 
-  return { wss, connectClient, advance, emails, claims, api: ctx.module.exports };
+  return { wss, connectClient, advance, emails, claims, removed, api: ctx.module.exports };
 }
 
 (async () => {
@@ -719,6 +723,89 @@ function createServerWsHarness({ dbQuery } = {}) {
       0,
       "another broker's balance is not its business"
     );
+  });
+
+  // -------------------------------------------------------------------------
+  // The X on an email card: a worker may discard it, and discarding HIDES the
+  // card (the store keeps it under "dismissed") - it never deletes the email.
+  // -------------------------------------------------------------------------
+
+  await check("a worker's X hides the card for every dashboard", async () => {
+    const srv = createServerWsHarness({ dbQuery: authQuery });
+    srv.emails.set("msg-1", {
+      account: "Account1",
+      messageId: "msg-1",
+      subject: "Policy",
+      from: "Broker <broker@example.com>",
+    });
+
+    const dismisser = await signIn(srv, AUTH_TOKENS.worker);
+    const colleague = await signIn(srv, AUTH_TOKENS.worker);
+
+    dismisser.emit(
+      "message",
+      JSON.stringify({ type: "mark_irrelevant", messageId: "msg-1" })
+    );
+    await srv.advance(10);
+
+    eq(
+      srv.removed,
+      [{ messageId: "msg-1", status: "dismissed" }],
+      "hidden as dismissed (the store keeps the email; nothing is deleted)"
+    );
+    eq(srv.emails.has("msg-1"), false, "off the shared pool");
+    eq(
+      framesOf(colleague, "email_irrelevant").length,
+      1,
+      "the colleague's card is taken off their dashboard"
+    );
+    eq(
+      framesOf(dismisser, "email_irrelevant").length,
+      1,
+      "and so is the dismisser's"
+    );
+  });
+
+  await check("a broker account cannot discard an office card", async () => {
+    const srv = createServerWsHarness({ dbQuery: authQuery });
+    srv.emails.set("msg-1", {
+      account: "Account1",
+      messageId: "msg-1",
+      subject: "Policy",
+    });
+
+    const broker = await signIn(srv, AUTH_TOKENS.broker7);
+    broker.emit(
+      "message",
+      JSON.stringify({ type: "mark_irrelevant", messageId: "msg-1" })
+    );
+    await srv.advance(10);
+
+    eq(srv.removed.length, 0, "nothing was hidden");
+    eq(srv.emails.has("msg-1"), true, "the card is still on the dashboard");
+    eq(framesOf(broker, "email_irrelevant").length, 0, "and no frame was sent");
+  });
+
+  await check("a card someone has open is not hidden under their hands", async () => {
+    const srv = createServerWsHarness({ dbQuery: authQuery });
+    srv.emails.set("msg-1", {
+      account: "Account1",
+      messageId: "msg-1",
+      subject: "Policy",
+    });
+    // A colleague is writing the policy on it.
+    srv.claims.set("msg-1", "someone-else");
+
+    const worker = await signIn(srv, AUTH_TOKENS.worker);
+    worker.emit(
+      "message",
+      JSON.stringify({ type: "mark_irrelevant", messageId: "msg-1" })
+    );
+    await srv.advance(10);
+
+    eq(srv.removed.length, 0, "the card was not hidden");
+    eq(srv.emails.has("msg-1"), true, "it is still there for the colleague");
+    eq(srv.claims.get("msg-1"), "someone-else", "and still claimed by them");
   });
 
   if (failed > 0) {

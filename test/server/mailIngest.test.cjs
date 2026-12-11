@@ -16,10 +16,21 @@ const { serverFile } = require("../serverPath.cjs");
 
 const PROCESS_JS = serverFile("Mail", "ProcessEmail.js");
 const QUOTA_JS = serverFile("Mail", "quota.js");
+const BOUNCES_JS = serverFile("Mail", "bounces.js");
 const quota = require(QUOTA_JS);
+const bounces = require(BOUNCES_JS);
+
 
 // --- fakes -------------------------------------------------------------------
-const state = { show: true, fetchCalls: 0, modifyCalls: [], headerFrom: "" };
+const state = {
+  show: true,
+  fetchCalls: 0,
+  modifyCalls: [],
+  headerFrom: "",
+  payload: null,
+  bounces: [],
+};
+
 const added = [];
 const ignored = [];
 const pushed = [];
@@ -56,6 +67,16 @@ const STUBS = {
   "./mailStore.js": store,
   "./quota.js": quota,
   "./brokerSenders.js": { shouldShowBrokerEmail: async () => state.show },
+  // A delivery failure report is handled before the broker gate (a reply that
+  // bounced is not a card); the parser is the real one, the outbox is a fake.
+  "./bounces.js": bounces,
+  "./emailOutbox.js": {
+    recordBounce: async () => {
+      state.bounces.push("recorded");
+      return { stopped: [], failed: null };
+    },
+    recordSent: async () => null,
+  },
 };
 
 const mod = { exports: {} };
@@ -82,7 +103,7 @@ function fakeGmail() {
             data: {
               threadId: "thread-1",
               snippet: "",
-              payload: {
+              payload: state.payload || {
                 mimeType: "text/plain",
                 headers: [{ name: "From", value: state.headerFrom }],
               },
@@ -121,12 +142,52 @@ function reset() {
   state.fetchCalls = 0;
   state.modifyCalls = [];
   state.headerFrom = "Broker <broker@example.com>";
+  state.payload = null;
+  state.bounces.length = 0;
   added.length = 0;
   ignored.length = 0;
   pushed.length = 0;
   stored.clear();
   quota.reset();
 }
+
+// Gmail's own delivery report, as the API returns it.
+function bouncePayload() {
+  const deliveryStatus = [
+    "Reporting-MTA: dns; googlemail.com",
+    "",
+    "Final-Recipient: rfc822; yesilsigorta@borderinsurance.net",
+    "Action: failed",
+    "Status: 5.1.1",
+    "Diagnostic-Code: smtp; 550 5.1.1 The email account that you tried to",
+    " reach does not exist",
+  ].join("\r\n");
+  return {
+    mimeType: "multipart/report",
+    headers: [
+      {
+        name: "From",
+        value: "Mail Delivery Subsystem <mailer-daemon@googlemail.com>",
+      },
+      { name: "Subject", value: "Delivery Status Notification (Failure)" },
+      {
+        name: "Content-Type",
+        value: 'multipart/report; report-type=delivery-status',
+      },
+    ],
+    parts: [
+      {
+        mimeType: "text/plain",
+        body: { data: Buffer.from("Адресът не е намерен", "utf8").toString("base64url") },
+      },
+      {
+        mimeType: "message/delivery-status",
+        body: { data: Buffer.from(deliveryStatus, "utf8").toString("base64url") },
+      },
+    ],
+  };
+}
+
 
 (async () => {
   console.log("ingesting one email into a card");
@@ -187,6 +248,23 @@ function reset() {
         state.modifyCalls.push({ account, id });
       };
     }
+  });
+
+  await check("a bounced reply is recorded, never a card", async () => {
+    reset();
+    state.payload = bouncePayload();
+    const email = await ProcessEmail(fakeGmail(), "bounce-1", "Account3");
+
+    eq(email, null, "no card");
+    eq(added, [], "nothing stored");
+    eq(pushed, [], "nothing broadcast to the dashboards");
+    eq(state.bounces, ["recorded"], "the reply queue was told");
+    eq(ignored, ["bounce-1"], "remembered, so the sweep stops re-reading it");
+    eq(
+      state.modifyCalls,
+      [{ account: "Account3", id: "bounce-1" }],
+      "and marked read, so the conversation stops looking unread"
+    );
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);
