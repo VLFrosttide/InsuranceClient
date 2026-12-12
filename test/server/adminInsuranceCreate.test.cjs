@@ -347,6 +347,21 @@ async function create(body, opts) {
     ok(/^CIV-\d{14}-[A-Z0-9]{4}$/.test(civil.insert.params[3]), "civil reference");
   });
 
+  await check("stored numbers lose trailing / invisible characters", async () => {
+    // `insurance.BlancNumber` is the primary key under a NO PAD collation, and
+    // a zero-width space is a real character - so an untrimmed body used to
+    // create a second row that looked identical. The route normalizes both
+    // numbers before it validates / stores them.
+    const r = await create({
+      BlancNumber: " 123456\u200B ",
+      PolicyNumber: "12345678\u00A0",
+    });
+    eq(r.status, 201, "status");
+    eq(r.insert.params[2], "12345678", "policy number");
+    eq(r.insert.params[3], "123456", "blanc number");
+    eq(r.body.blancNumber, "123456", "the answer names the stored key");
+  });
+
   await check("border insurance still requires its three numbers", async () => {
     for (const field of ["BlancNumber", "PolicyNumber", "CarNumber"]) {
       const r = await create({ [field]: "  " });

@@ -2967,8 +2967,11 @@ InsuranceForm.addEventListener("submit", async function (e) {
     }
   }
   const carNumber = trimmed.CarNumberInput;
-  const policyNumber = trimmed.PolicyNumberInput;
-  const blancNumber = trimmed.BlancNumberInput;
+  // Both numbers are normalized exactly as the server will store them: a
+  // trailing space or a zero-width space pasted from an email/PDF would
+  // otherwise be sent as a different number (and become a second row).
+  const policyNumber = normalizePolicyNumber(trimmed.PolicyNumberInput);
+  const blancNumber = normalizePolicyNumber(trimmed.BlancNumberInput);
 
   // The policy number must be exactly 8 characters and the blank number
   // exactly 6, counted after trimming leading/trailing whitespace. Anything
@@ -3025,6 +3028,32 @@ InsuranceForm.addEventListener("submit", async function (e) {
       DropArea.scrollIntoView({ behavior: "smooth", block: "center" });
       DropArea.focus();
     }
+    return;
+  }
+
+  // Nothing is sent until the numbers are known to be free: the blank number is
+  // the policy's key on the server, and a policy number already in the list
+  // means this sale was recorded once already (or a number was mistyped). The
+  // check is best-effort - a server that cannot be asked does not stop the save,
+  // because the durable outbox below exists for exactly that case.
+  SubmitFormButton.disabled = true;
+  let usedNumbers;
+  try {
+    usedNumbers = await findUsedInsuranceNumbers({ blancNumber, policyNumber });
+  } finally {
+    SubmitFormButton.disabled = false;
+  }
+  if (usedNumbers.blanc || usedNumbers.policy) {
+    const blancTaken = Boolean(usedNumbers.blanc);
+    const message = fmt(
+      t(blancTaken ? "add.blancNumberInUse" : "add.policyNumberInUse"),
+      { n: blancTaken ? blancNumber : policyNumber }
+    );
+    setMessage(message, true);
+    const inputEl = document.getElementById(
+      blancTaken ? "BlancNumberInput" : "PolicyNumberInput"
+    );
+    if (inputEl) inputEl.focus();
     return;
   }
 

@@ -1398,7 +1398,8 @@ async function patch(body, opts = {}) {
 
   await check("the blank number can be changed to an unused one", async () => {
     takenBlancs = [];
-    const r = await patch({ BlancNumber: " 7654321 " });
+    // Spaces AND an invisible character: the stored key is the visible number.
+    const r = await patch({ BlancNumber: " 765432\u200B1 " });
     eq(r.status, 200, "status");
     eq(r.row.BlancNumber, "7654321", "stored blank number");
     eq(r.updated.length, 1, "one update");

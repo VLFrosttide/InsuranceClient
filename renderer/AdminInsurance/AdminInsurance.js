@@ -615,8 +615,10 @@ InsuranceForm.addEventListener("submit", async function (e) {
     }
   }
   const carNumber = trimmed.CarNumberInput;
-  const policyNumber = trimmed.PolicyNumberInput;
-  const blancNumber = trimmed.BlancNumberInput;
+  // Stored without trailing / invisible characters, exactly like the server
+  // keeps them (see normalizePolicyNumber in common.js).
+  const policyNumber = normalizePolicyNumber(trimmed.PolicyNumberInput);
+  const blancNumber = normalizePolicyNumber(trimmed.BlancNumberInput);
 
   if (needsPolicyDetails) {
     const exactLengths = [
@@ -712,6 +714,36 @@ InsuranceForm.addEventListener("submit", async function (e) {
         CreationDate: creationDatePayload(),
         TzOffset: -new Date().getTimezoneOffset(),
       };
+
+  // Nothing is posted until the numbers are known to be free: the blank number
+  // is the policy's key on the server, and a policy number already in the list
+  // means this sale was recorded once already (or a number was mistyped). A
+  // server that cannot be asked does not block the save - the server itself
+  // then decides. A hollow insurance sends only its blank, so a leftover value
+  // in the hidden policy-number field must not block it.
+  SubmitFormButton.disabled = true;
+  let usedNumbers;
+  try {
+    usedNumbers = await findUsedInsuranceNumbers({
+      blancNumber,
+      policyNumber: hollow ? "" : policyNumber,
+    });
+  } finally {
+    SubmitFormButton.disabled = false;
+  }
+  if (usedNumbers.blanc || usedNumbers.policy) {
+    const blancTaken = Boolean(usedNumbers.blanc);
+    const message = fmt(
+      t(blancTaken ? "add.blancNumberInUse" : "add.policyNumberInUse"),
+      { n: blancTaken ? blancNumber : policyNumber }
+    );
+    setMessage(message, true);
+    const inputEl = document.getElementById(
+      blancTaken ? "BlancNumberInput" : "PolicyNumberInput"
+    );
+    if (inputEl) inputEl.focus();
+    return;
+  }
 
   // A broker-linked insurance whose blanc number is outside the broker's blanc
   // batches is rejected once; the admin is asked whether to create it anyway.

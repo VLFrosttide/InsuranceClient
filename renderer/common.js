@@ -1192,6 +1192,12 @@ const I18N = {
     "add.blancNumberRequired": "Blank number is required",
     "add.policyNumberLength": "Policy number must be exactly 8 characters",
     "add.blancNumberLength": "Blank number must be exactly 6 characters",
+    // Shown before the save when a number is already stored on another policy
+    // (see findUsedInsuranceNumbers in this file).
+    "add.blancNumberInUse":
+      "Blank number {n} is already used by a saved insurance",
+    "add.policyNumberInUse":
+      "Policy number {n} is already used by a saved insurance",
     "add.duration": "Duration",
     "add.branch": "Branch",
     "add.vehicleType": "Vehicle type",
@@ -2709,6 +2715,10 @@ const I18N = {
     "add.blancNumberRequired": "Номерът на бланката е задължителен",
     "add.policyNumberLength": "Номерът на полицата трябва да е точно 8 символа",
     "add.blancNumberLength": "Номерът на бланката трябва да е точно 6 символа",
+    "add.blancNumberInUse":
+      "Бланка номер {n} вече е използвана от запазена застраховка",
+    "add.policyNumberInUse":
+      "Полица номер {n} вече е използвана от запазена застраховка",
     "add.duration": "Срок",
     "add.branch": "Клон",
     "add.vehicleType": "Вид превозно средство",
@@ -3648,6 +3658,117 @@ async function api(path, options = {}) {
   // All retries were exhausted on a retryable request: surface the last error.
   if (lastError) throw lastError;
   throw new Error("Request failed");
+}
+
+// ---------------------------------------------------------------------------
+// Used insurance numbers (asked before a policy is saved)
+//
+// A blank number is the policy's key on the server, so a second save with the
+// same one is refused when it arrives. A policy number is not unique in the
+// database, so a mistyped one can store the same sale twice without anything
+// complaining. Both are checked BEFORE anything is queued or sent, and the save
+// stops with a message on the field that is taken.
+//
+// The check is deliberately forgiving:
+//   * `GET /insurances` matches a number PARTIALLY (a fragment finds the row),
+//     so only an exact match on the column asked about counts as "in use";
+//   * a failed or slow answer counts as "free". The policy then goes through
+//     the durable outbox, which is exactly what must keep working while the
+//     server is unreachable - the server's own unique key stays the judge.
+// ---------------------------------------------------------------------------
+
+// How long a form waits for an answer before it saves anyway. The check is a
+// guard, not a gate: a hanging server must not hold Save for the minutes the
+// retrying GET helper can spend.
+const INSURANCE_NUMBER_CHECK_MS = 4000;
+
+// Characters that look like nothing but are a real part of the string - and on
+// the server a real part of the PRIMARY KEY: `'149990'` and `'149990 '` are two
+// different keys under its NO PAD collation, and a zero-width space is one
+// under ANY collation. The same list lives in the server's
+// Requests/InsuranceKinds.js (normalizePolicyNumber), which applies it to every
+// number before storing it.
+const INVISIBLE_POLICY_NUMBER_CHARS =
+  /[\u00A0\u00AD\u180E\u2000-\u200F\u2028-\u202F\u205F-\u206F\uFEFF]/g;
+
+// The stored form of a policy / blanc number: leading and trailing whitespace
+// and invisible characters removed, nothing else. A value pasted out of an
+// email or a PDF is therefore compared - and submitted - exactly as the server
+// will keep it.
+function normalizePolicyNumber(value) {
+  return String(value ?? "")
+    .replace(INVISIBLE_POLICY_NUMBER_CHARS, "")
+    .trim();
+}
+
+// Do two values name the same number? Trimmed text, letter case ignored, with a
+// numeric fallback because MySQL may hand back 14999 for a column submitted as
+// "14999". A missing value never matches.
+function sameInsuranceNumber(a, b) {
+  const x = normalizePolicyNumber(a);
+  const y = normalizePolicyNumber(b);
+  if (x === "" || y === "") return false;
+  if (x === y) return true;
+  if (x.toLowerCase() === y.toLowerCase()) return true;
+  const nx = Number(x);
+  const ny = Number(y);
+  return Number.isFinite(nx) && Number.isFinite(ny) && nx === ny;
+}
+
+// The stored row an answer names, or null when the number is free. The partial
+// search may return a longer / shorter number, which is why the column is
+// compared again here.
+function usedInsuranceRow(rows, column, wanted) {
+  const wantedText = normalizePolicyNumber(wanted);
+  if (!wantedText) return null;
+  const list = Array.isArray(rows) ? rows : [];
+  return (
+    list.find((row) => row && sameInsuranceNumber(row[column], wantedText)) ||
+    null
+  );
+}
+
+// Asks whether the blank or the policy number already belongs to a stored
+// insurance. Returns { blanc, policy }: the blocking row for each number, or
+// null when that number is free. The lookups run in parallel; one that fails
+// (or takes longer than `timeoutMs`) leaves its number "free".
+async function findUsedInsuranceNumbers({
+  blancNumber,
+  policyNumber,
+  timeoutMs = INSURANCE_NUMBER_CHECK_MS,
+} = {}) {
+  const answer = { blanc: null, policy: null };
+  const lookups = [];
+
+  const check = (number, param, column, key) => {
+    const wanted = normalizePolicyNumber(number);
+    if (!wanted) return;
+    lookups.push(
+      api(`/insurances?${param}=${encodeURIComponent(wanted)}`)
+        .then((data) => {
+          answer[key] = usedInsuranceRow(
+            data && data.insurances,
+            column,
+            wanted
+          );
+        })
+        .catch((err) => {
+          console.warn("Insurance number check failed:", err);
+        })
+    );
+  };
+
+  check(blancNumber, "blancNumber", "BlancNumber", "blanc");
+  check(policyNumber, "policyNumber", "PolicyNumber", "policy");
+  if (!lookups.length) return answer;
+
+  let timer = null;
+  const budget = new Promise((resolve) => {
+    timer = setTimeout(resolve, timeoutMs);
+  });
+  await Promise.race([Promise.all(lookups), budget]);
+  clearTimeout(timer);
+  return answer;
 }
 
 // DOM factory.

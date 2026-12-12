@@ -20,6 +20,33 @@ hands the policy to the **outbox** in the main process (`src/outbox.js`), which
 writes it to disk before the first attempt and retries every 5 s across page
 changes and app restarts.
 
+### The numbers are checked before anything is sent
+
+Both add-insurance forms ask `GET /insurances?blancNumber=` and
+`GET /insurances?policyNumber=` before the policy leaves the PC
+(`findUsedInsuranceNumbers` in `renderer/common.js`). The blank number is the
+policy's key on the server, and a policy number is not unique in the database,
+so an exact match on either stops the save with a message on that field ("Blank
+number 149990 is already used by a saved insurance") instead of a 409 after the
+fact. A hollow insurance checks only its blank, since that is all it sends.
+
+The search matches those numbers partially, so only an exact match on the column
+asked about counts as "in use" (a numeric value coming back from MySQL is
+compared as a number). The check is best-effort on purpose: a failed or slow
+lookup (4 s) counts as "free" - the policy then goes through the outbox as usual
+and the server's unique `BlancNumber` stays the final judge. Being offline must
+never stop a sale.
+
+Both forms send the numbers through `normalizePolicyNumber`
+(`renderer/common.js`, the same rule as `Requests/InsuranceKinds.js` on the
+server): leading/trailing whitespace and invisible characters are stripped. A
+zero-width space pasted out of a PDF survives `String.trim()`, and the server's
+`utf8mb4_0900_ai_ci` collation is NO PAD - `'149990'` and `'149990 '` are two
+different primary keys. That is how two rows with the "same" blanc could exist.
+The server now normalizes every number before storing it, and
+`db/check-duplicate-blancs.js` (server repo) reports the rows that already exist
+without changing anything - the duplicates are cleaned up by hand.
+
 Each submission carries a **`ClientRef`** - a uuid the form generates once
 (`newClientRef()`) and the server stores in `insurance.ClientRef` under a unique
 key. That is what separates the two situations a unique `BlancNumber` alone
