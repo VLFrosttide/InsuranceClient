@@ -137,7 +137,14 @@ const SCRAPE_SCRIPT = String.raw`
 // the vehicle class in "Otomobil"). The same module is tested with plain Node.
 
 export class BulinsController {
-  constructor({ getWindow, onScraped, onClosed, onSavedPage, log }) {
+  constructor({
+    getWindow,
+    onScraped,
+    onClosed,
+    onSavedPage,
+    log,
+    onOverlayState,
+  }) {
     this.getWindow = getWindow || (() => null);
     this.onScraped = typeof onScraped === "function" ? onScraped : () => {};
     this.onClosed = typeof onClosed === "function" ? onClosed : () => {};
@@ -146,6 +153,11 @@ export class BulinsController {
     // there, so the paper comes out while the worker is still on the site.
     this.onSavedPage =
       typeof onSavedPage === "function" ? onSavedPage : () => {};
+    // The rows/ticks the flow-info window mirrors after every fill pass and
+    // non-Turk change (email and broker-request visits only; a walk-in has
+    // its panel in the page).
+    this.onOverlayState =
+      typeof onOverlayState === "function" ? onOverlayState : () => {};
     this.log =
       typeof log === "function"
         ? log
@@ -331,6 +343,8 @@ export class BulinsController {
     this.nonTurk = value === true;
     if (this.context) this.context.nonTurk = this.nonTurk;
     this.log("[Bulins]", `non-Turk: ${this.nonTurk ? "yes" : "no"}`);
+    // The flow-info window mirrors the tick; the page may be on any step.
+    void this.publishPanelState();
     return { ok: true, nonTurk: this.nonTurk };
   }
 
@@ -1349,7 +1363,75 @@ export class BulinsController {
         OVERLAY_SCRIPT.replace("__PAYLOAD__", () => JSON.stringify(payload)),
         true
       )
+      // The popup (email/request) mirrors the ✓/• marks the fill just set.
+      .then(() => this.publishPanelState())
       .catch(() => {});
+  }
+
+  // True for the flows that show the rows in their own window instead of the
+  // page's panel (see the flow-info window in src/main.js).
+  usesInfoWindow() {
+    const mode = this.context && this.context.mode;
+    return mode === "email" || mode === "request";
+  }
+
+  // The rows and the non-Turk tick as the page sees them right now. Null when
+  // the overlay is not there (a page that never loaded, or a dead view).
+  async panelState() {
+    const wc = this.view && this.view.webContents;
+    if (!wc || wc.isDestroyed()) return null;
+    try {
+      return await wc.executeJavaScript(
+        "(function () {" +
+          'var h = document.getElementById("__insurance_overlay__");' +
+          "if (!h || !h.shadowRoot || typeof h.shadowRoot.__insurancePanelState !== \"function\") return null;" +
+          "return h.shadowRoot.__insurancePanelState();" +
+          "})()",
+        true
+      );
+    } catch (err) {
+      return null;
+    }
+  }
+
+  // Tell the flow-info window what the page now shows. A walk-in has no such
+  // window, so nothing is read there.
+  async publishPanelState() {
+    if (!this.isOpen || !this.usesInfoWindow()) return null;
+    const state = await this.panelState();
+    if (state && this.isOpen && this.usesInfoWindow()) {
+      this.onOverlayState(state);
+    }
+    return state;
+  }
+
+  // "Fill again" / "Clear filled" from the flow-info window: the same two
+  // helpers the in-page panel calls (exposed by the injected script).
+  async overlayAction(kind) {
+    const wc = this.view && this.view.webContents;
+    if (!wc || wc.isDestroyed()) return { ok: false };
+    const name =
+      kind === "clear" ? "__insuranceClearFilled" : "__insuranceRunFill";
+    try {
+      const ran = await wc.executeJavaScript(
+        "(function () {" +
+          'var h = document.getElementById("__insurance_overlay__");' +
+          "if (!h || !h.shadowRoot || typeof h.shadowRoot[\"" +
+          name +
+          "\"] !== \"function\") return false;" +
+          'h.shadowRoot["' +
+          name +
+          '"]();' +
+          "return true;" +
+          "})()",
+        true
+      );
+      // The ✓ marks change the moment the fill runs.
+      await this.publishPanelState();
+      return { ok: ran === true };
+    } catch (err) {
+      return { ok: false };
+    }
   }
 
   // A completed field edit schedules one extra read of the page. It is debounced

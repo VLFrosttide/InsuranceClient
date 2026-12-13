@@ -144,9 +144,18 @@ export function overlayPayload(
         }
       : null;
   return {
-    // "email" | "walkin" | "request": a broker request opens with its info
-    // panel collapsed, the other flows with it on show (see the script).
+    // "email" | "walkin" | "request": only a walk-in draws the info panel on
+    // the page (an email or broker request shows its rows in its own window,
+    // see the flow-info window). A walk-in started with the button opens it
+    // folded; one started from a scan opens it shown (see `scan` below).
     mode: typeof source.mode === "string" ? source.mode : "",
+    // True when this insurance started from a scan in Desktop\Scans (the
+    // dashboard sends `source: "scan"` and the scan file, and the form sends
+    // the scan file back when it reopens the portal). A scanned walk-in opens
+    // its info panel, the button one keeps it folded.
+    scan:
+      Boolean(source.scanFile) ||
+      source.source === "scan",
     fields: source.fields && typeof source.fields === "object" ? source.fields : {},
     // Keys whose value does not look like what the field expects: outlined in
     // orange, still typed in (the worker checks it).
@@ -200,11 +209,14 @@ export function overlayPayload(
 
 // ---------------------------------------------------------------------------
 // Injected into the Bulins page on every load. Runs in the page's main world:
-// draws the top-left "← Insurance" button, the top-right info toggle/panel and
-// the fixed page arrows, types the values into the page's own empty inputs, and
-// applies the declaration / country defaults. Deliberately defensive - a page
-// we do not control must never break the flow - and free of template literals,
-// because this string is a template literal itself.
+// draws the top-left "← Insurance" button, the fixed page arrows and - for a
+// walk-in only - the top-right info toggle/panel (folded unless the insurance
+// came from a scan). An email or a broker request draws no panel: its rows,
+// non-Turk tick and "Fill again" / "Clear filled" live in the flow-info window
+// beside the app. The script also types the values into the page's own empty
+// inputs and applies the declaration / country defaults. Deliberately
+// defensive - a page we do not control must never break the flow - and free of
+// template literals, because this string is a template literal itself.
 // ---------------------------------------------------------------------------
 export const OVERLAY_SCRIPT = String.raw`
 (() => {
@@ -758,8 +770,9 @@ export const OVERLAY_SCRIPT = String.raw`
     // The app's own lookup filters use a visible autocomplete instead of a
     // native <datalist> (which is easy to miss). The portal gets the same small
     // dropdown, drawn in the overlay's shadow root so its CSS cannot leak into
-    // the portal. It opens on focus/click, filters while typing, and never
-    // replaces free text unless the worker clicks an option.
+    // the portal. It never opens by itself: the seats list waits for a click on
+    // its field, the name/address history for the first typed character. It
+    // never replaces free text unless the worker clicks an option.
     // ------------------------------------------------------------------
     var suggestionKindOf = function (el) {
       if (!el || isLoginField(el)) return "";
@@ -828,15 +841,26 @@ export const OVERLAY_SCRIPT = String.raw`
     shadow.__insurancePickers = pickerClosers;
 
     // One small dropdown per field. getItems(query) returns [{ value }].
-    var attachPicker = function (input, getItems, onPick) {
+    // "options.openOnFocus" (default true) lets a click/focus offer the whole
+    // list (the seats field). The name/address suggestions pass false, so their
+    // history only appears once the worker starts typing.
+    var attachPicker = function (input, getItems, onPick, options) {
       if (!input || String(input.tagName || "").toUpperCase() !== "INPUT") {
         return null;
       }
       if (typeof getItems !== "function") return null;
+      var settings = options && typeof options === "object" ? options : {};
       if (input.__insurancePicker) {
-        input.__insurancePicker.refresh();
+        // A later sync supplies a fresh list but must never open the menu: only
+        // the worker's own focus/click/typing may do that.
+        input.__insurancePicker.update(getItems, onPick, settings);
         return input.__insurancePicker;
       }
+
+      var itemsSource = getItems;
+      var pickHandler = typeof onPick === "function" ? onPick : null;
+      var openOnFocus = settings.openOnFocus !== false;
+      var lastFiltered = true;
 
       var menu = document.createElement("div");
       menu.id = "__insurance_picker_" + (++pickerSeq) + "__";
@@ -869,7 +893,7 @@ export const OVERLAY_SCRIPT = String.raw`
         if (!item) return;
         input.value = String(item.value);
         notify(input);
-        if (typeof onPick === "function") onPick(item, index);
+        if (pickHandler) pickHandler(item, index);
         close();
       };
       var position = function () {
@@ -899,9 +923,9 @@ export const OVERLAY_SCRIPT = String.raw`
       var render = function (filterByValue) {
         // On focus/click the full list is offered (so a field already holding
         // "5" still shows 4-10); typing filters it.
-        var query =
-          filterByValue === false ? "" : String(input.value || "").trim();
-        items = (getItems(query) || [])
+        lastFiltered = filterByValue !== false;
+        var query = lastFiltered ? String(input.value || "").trim() : "";
+        items = (itemsSource(query) || [])
           .filter(function (item) {
             return item && String(item.value || "") !== "";
           })
@@ -937,13 +961,25 @@ export const OVERLAY_SCRIPT = String.raw`
         position();
       };
 
-      input.addEventListener("focus", function () {
+      // Our own fill (and the portal's own scripts) dispatch input events as
+      // well: only the worker's real focus/click/typing may open a dropdown.
+      var isWorkerEvent = function (event) {
+        return !event || event.isTrusted === true;
+      };
+      var openFromPointer = function (event) {
+        if (!isWorkerEvent(event) || !openOnFocus) return;
         render(false);
-      });
-      input.addEventListener("click", function () {
-        render(false);
-      });
-      input.addEventListener("input", function () {
+      };
+      input.addEventListener("focus", openFromPointer);
+      input.addEventListener("click", openFromPointer);
+      input.addEventListener("input", function (event) {
+        if (!isWorkerEvent(event)) return;
+        // A suggestion list finishes what the worker is typing: an empty field
+        // (or one the worker cleared again) shows nothing.
+        if (!openOnFocus && !String(input.value || "").trim()) {
+          close();
+          return;
+        }
         render(true);
       });
       input.addEventListener("blur", function () {
@@ -968,8 +1004,30 @@ export const OVERLAY_SCRIPT = String.raw`
       });
 
       input.__insurancePicker = {
+        // A re-attach (every sync) hands over the newest list and pick handler.
+        // The menu is only redrawn while it is already open, so a background
+        // sync can never pop it open by itself.
+        update: function (nextItems, nextPick, nextSettings) {
+          if (typeof nextItems === "function") itemsSource = nextItems;
+          if (typeof nextPick === "function") pickHandler = nextPick;
+          if (nextSettings && typeof nextSettings === "object") {
+            openOnFocus = nextSettings.openOnFocus !== false;
+          }
+          if (!menu.__insuranceOpen) return input.__insurancePicker;
+          if (!openOnFocus && !String(input.value || "").trim()) {
+            close();
+            return input.__insurancePicker;
+          }
+          render(lastFiltered);
+          return input.__insurancePicker;
+        },
         refresh: function () {
-          render(false);
+          if (!menu.__insuranceOpen) return;
+          if (!openOnFocus && !String(input.value || "").trim()) {
+            close();
+            return;
+          }
+          render(lastFiltered);
         },
         close: close,
       };
@@ -1477,7 +1535,7 @@ export const OVERLAY_SCRIPT = String.raw`
         var seatPick = function () {
           reportWorkerPick(seats);
         };
-        attachPicker(seats, seatPickerItems(), seatPick);
+        attachPicker(seats, seatPickerItems(), seatPick, { openOnFocus: true });
         var rememberedSeats = latestRememberedForTarget("Seats");
         if (rememberedSeats && rememberedSeats.cleared === true) return;
         if (!fieldIsEmpty(seats)) return;
@@ -1493,7 +1551,7 @@ export const OVERLAY_SCRIPT = String.raw`
           );
         }
         if (wantedSeat) setValue(seats, wantedSeat, "Seats");
-        attachPicker(seats, seatPickerItems(), seatPick);
+        attachPicker(seats, seatPickerItems(), seatPick, { openOnFocus: true });
       }
     };
 
@@ -1524,7 +1582,10 @@ export const OVERLAY_SCRIPT = String.raw`
             },
             function () {
               reportWorkerPick(input);
-            }
+            },
+            // Client name/address: the history is offered only once the worker
+            // has typed something, never on focus/click alone.
+            { openOnFocus: false }
           );
         })(el, values);
       }
@@ -1857,6 +1918,41 @@ export const OVERLAY_SCRIPT = String.raw`
       refreshRows();
     };
 
+    // The panel's own actions, exposed for the flow-info window an email or a
+    // broker request uses instead of the in-page panel: "Fill again" and
+    // "Clear filled" keep working there (see src/main.js and src/bulins.js).
+    shadow.__insuranceRunFill = function () {
+      runFill(false);
+    };
+    shadow.__insuranceClearFilled = function () {
+      clearFilled();
+    };
+    // What that window mirrors: each row as the panel draws it (label, value,
+    // ✓ typed / • not typed, orange when suspect) and the office's non-Turk
+    // tick. Built from the payload's rows, so it works even when no panel is
+    // attached to the page (an email or a broker request). Read over
+    // executeJavaScript after every fill pass and tick change.
+    shadow.__insurancePanelState = function () {
+      var box = document.getElementById("__insurance_nonturk__");
+      var ticked =
+        box && box.isConnected !== false
+          ? box.checked === true
+          : Boolean(PAYLOAD.nonTurk);
+      var rows = [];
+      (PAYLOAD.hint || []).forEach(function (entry) {
+        if (!entry || entry.value == null || entry.value === "") return;
+        var key = entry.key || "";
+        rows.push({
+          key: key,
+          label: entry.label || "",
+          value: String(entry.value),
+          filled: Boolean(key && state.filled[key]),
+          suspect: (PAYLOAD.suspicious || []).indexOf(key) !== -1,
+        });
+      });
+      return { rows: rows, nonTurk: ticked };
+    };
+
     var copy = function (text) {
       try {
         if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -1875,7 +1971,7 @@ export const OVERLAY_SCRIPT = String.raw`
         area.remove();
       } catch (e) {}
     };
-    if (!shadow.getElementById("bar")) {
+    if (!shadow.getElementById("back")) {
       // Back to the app, top-left like the in-app form's own header.
       var back = document.createElement("button");
       back.id = "back";
@@ -1894,7 +1990,15 @@ export const OVERLAY_SCRIPT = String.raw`
         } catch (e) {}
       });
       shadow.appendChild(back);
+    }
 
+    // The info panel belongs to a walk-in only. An email or a broker request
+    // shows the same rows, the non-Turk tick and the two buttons in its own
+    // window beside the app, so nothing is attached to the portal page for it.
+    if (
+      (PAYLOAD.mode === "walkin" || PAYLOAD.mode === "") &&
+      !shadow.getElementById("bar")
+    ) {
       // The info toggle and its panel stay top-right, out of the form's way.
       var card = document.createElement("div");
       card.style.cssText =
@@ -1930,12 +2034,9 @@ export const OVERLAY_SCRIPT = String.raw`
 
       var title = document.createElement("div");
       title.id = "panelTitle";
-      title.textContent =
-        PAYLOAD.mode === "request"
-          ? PAYLOAD.labels.requestTitle
-          : rowCount
-            ? PAYLOAD.labels.title
-            : PAYLOAD.labels.infoTitle;
+      title.textContent = rowCount
+        ? PAYLOAD.labels.title
+        : PAYLOAD.labels.infoTitle;
       title.style.cssText =
         "padding:8px 10px;background:#272d38;border-bottom:1px solid #3a4250;" +
         "font-weight:600;";
@@ -1969,7 +2070,12 @@ export const OVERLAY_SCRIPT = String.raw`
           setTimeout(refreshRows, 700);
         });
         list.appendChild(row);
-        rowNodes.push({ key: entry.key || "", mark: mark, value: value });
+        rowNodes.push({
+          key: entry.key || "",
+          label: entry.label || "",
+          mark: mark,
+          value: value,
+        });
       });
       shadow.__insuranceRows = rowNodes;
 
@@ -2023,10 +2129,10 @@ export const OVERLAY_SCRIPT = String.raw`
       foot.appendChild(clear);
       if (rowNodes.length) panel.appendChild(foot);
 
-      // A scan walk-in and the email flow open with the panel on show; a broker
-      // request keeps it collapsed, so its values take no space on the right
-      // until the worker asks for them.
-      var panelShown = PAYLOAD.mode !== "request";
+      // A scan walk-in opens with the panel on show (the worker has just
+      // scanned the document and checks the values); a walk-in started with
+      // the button keeps it folded until the worker asks for it.
+      var panelShown = PAYLOAD.scan === true;
       var setPanel = function () {
         panel.style.display = panelShown ? "block" : "none";
         toggle.textContent = panelShown ? PAYLOAD.labels.hide : PAYLOAD.labels.show;
@@ -2043,7 +2149,9 @@ export const OVERLAY_SCRIPT = String.raw`
       card.appendChild(bar);
       card.appendChild(panel);
       shadow.appendChild(card);
+    }
 
+    if (!shadow.getElementById("nav")) {
       // Fixed page arrows: the portal's own ones live under its form, so the
       // worker would have to scroll to the bottom to move on. These copies sit
       // at the bottom-right and click the portal's controls themselves.

@@ -2187,6 +2187,7 @@ function bulinsLabels() {
     title: t("bulinsScan.title"),
     requestTitle: t("bulinsScan.requestTitle"),
     infoTitle: t("bulinsScan.infoTitle"),
+    valuesTitle: t("bulinsScan.valuesTitle"),
     fillAgain: t("bulinsScan.fillAgain"),
     clear: t("bulinsScan.clear"),
     hide: t("bulinsScan.hide"),
@@ -2199,6 +2200,9 @@ function bulinsLabels() {
     completeReady: t("bulinsScan.completeReady"),
     completeWaiting: t("bulinsScan.completeWaiting"),
     nonTurk: t("add.nonTurk"),
+    empty: t("email.emptyBody"),
+    from: t("email.from"),
+    date: t("email.date"),
   };
 }
 

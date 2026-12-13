@@ -119,8 +119,9 @@ function fakePage() {
         if (String(this.type || "").toLowerCase() === "checkbox") {
           this.checked = !this.checked;
         }
+        // A click in this fake page stands for the worker's own click.
         (this.handlers.click || []).forEach((fn) =>
-          fn({ type: "click", target: this })
+          fn({ type: "click", target: this, isTrusted: true })
         );
       },
       select() {},
@@ -536,7 +537,7 @@ function fakePage() {
 
 
 
-  await check("a broker request opens with its info collapsed, the other flows shown", async () => {
+  await check("only a walk-in draws the info panel, folded unless it came from a scan", async () => {
     const labels = {
       hide: "Hide info",
       show: "Show info",
@@ -544,70 +545,102 @@ function fakePage() {
       requestTitle: "From the request",
       infoTitle: "Info",
     };
+    const hint = [{ label: "PLAKA", value: "34TEST123", key: "CarNumber" }];
 
-    const request = fakePage();
-    runOverlay(
-      request,
-      overlayPayload(
-        {
-          mode: "request",
-          hint: [{ label: "PLAKA", value: "34TEST123", key: "CarNumber" }],
-          labels,
-        },
-        { fill: false }
-      )
-    );
-    eq(
-      request.document.getElementById("panel").style.display,
-      "none",
-      "the request panel starts hidden"
-    );
-    eq(
-      request.document.getElementById("toggle").textContent,
-      "Show info",
-      "the toggle offers the info"
-    );
-    eq(
-      request.document.getElementById("panelTitle").textContent,
-      "From the request",
-      "the title names the source"
-    );
+    // An email or a broker request has no panel attached to the portal page:
+    // its rows, tick and buttons live in the flow-info window instead.
+    for (const mode of ["request", "email"]) {
+      const page = fakePage();
+      runOverlay(page, overlayPayload({ mode, hint, labels }, { fill: false }));
+      eq(page.document.getElementById("panel"), null, `${mode}: no panel on the page`);
+      eq(page.document.getElementById("toggle"), null, `${mode}: no toggle on the page`);
+      ok(page.document.getElementById("back"), `${mode}: the back button stays`);
+    }
 
-    const walkin = fakePage();
+    // A walk-in started with the button opens folded: the rows take no space
+    // until the worker asks for them.
+    const button = fakePage();
     runOverlay(
-      walkin,
-      overlayPayload(
-        {
-          mode: "walkin",
-          hint: [{ label: "PLAKA", value: "34TEST123", key: "CarNumber" }],
-          labels,
-        },
-        { fill: false }
-      )
+      button,
+      overlayPayload({ mode: "walkin", hint, labels }, { fill: false })
     );
-    const walkinPanel = walkin.document.getElementById("panel");
-    const walkinToggle = walkin.document.getElementById("toggle");
-    eq(walkinPanel.style.display, "block", "the walk-in panel is shown");
-    eq(walkinToggle.textContent, "Hide info", "the toggle collapses it");
+    const buttonPanel = button.document.getElementById("panel");
+    const buttonToggle = button.document.getElementById("toggle");
+    eq(buttonPanel.style.display, "none", "the button walk-in panel starts folded");
+    eq(buttonToggle.textContent, "Show info", "the toggle offers the info");
     eq(
-      walkin.document.getElementById("panelTitle").textContent,
+      button.document.getElementById("panelTitle").textContent,
       "From the scan",
       "the scan title"
     );
-    walkinToggle.click();
-    eq(walkinPanel.style.display, "none", "the toggle collapses the shown panel");
+    buttonToggle.click();
+    eq(buttonPanel.style.display, "block", "the toggle opens the panel");
+    buttonToggle.click();
+    eq(buttonPanel.style.display, "none", "and folds it again");
 
-    const email = fakePage();
-    runOverlay(email, overlayPayload({ mode: "email", labels }, { fill: false }));
-    eq(
-      email.document.getElementById("panel").style.display,
-      "block",
-      "an email flow opens the panel too"
+    // A walk-in started from a scan opens shown: the values just read from the
+    // paper are there to check.
+    const scan = fakePage();
+    runOverlay(
+      scan,
+      overlayPayload(
+        { mode: "walkin", scanFile: "C:\\Scans\\a.pdf", hint, labels },
+        { fill: false }
+      )
     );
     eq(
-      email.document.getElementById("panelTitle").textContent,
+      scan.document.getElementById("panel").style.display,
+      "block",
+      "the scan walk-in panel is shown"
+    );
+    eq(
+      scan.document.getElementById("toggle").textContent,
+      "Hide info",
+      "the toggle folds it"
+    );
+
+    // Nothing to list: the neutral title.
+    const empty = fakePage();
+    runOverlay(empty, overlayPayload({ mode: "walkin", labels }, { fill: false }));
+    eq(
+      empty.document.getElementById("panelTitle").textContent,
       "Info",
       "nothing to list: the generic title"
+    );
+  });
+
+  await check("the flow-info window can read the rows and run the two actions", async () => {
+    const page = fakePage();
+    const plate = page.makeInput("(A) PLAKA");
+    runOverlay(
+      page,
+      overlayPayload(
+        {
+          mode: "email",
+          fields: { CarNumber: "34TEST123" },
+          suspicious: ["CarNumber"],
+          hint: [{ label: "PLAKA", value: "34TEST123", key: "CarNumber" }],
+        },
+        { fill: true }
+      )
+    );
+    const shadow = page.registry.get("__insurance_overlay__").shadowRoot;
+    ok(typeof shadow.__insuranceRunFill === "function", "Fill again is reachable");
+    ok(
+      typeof shadow.__insuranceClearFilled === "function",
+      "Clear filled is reachable"
+    );
+    const state = shadow.__insurancePanelState();
+    eq(state.rows.length, 1, "the row is reported");
+    eq(state.rows[0].filled, true, "a typed value is marked filled");
+    eq(state.rows[0].suspect, true, "a suspicious value is marked");
+    eq(state.nonTurk, false, "the tick starts off");
+    shadow.__insuranceClearFilled();
+    eq(plate.value, "", "Clear filled empties the field");
+    eq(
+      shadow.__insurancePanelState().rows[0].filled,
+      false,
+      "the row is no longer filled"
     );
   });
 
@@ -752,8 +785,12 @@ function fakePage() {
     eq(requestedCountry.value, "8", "the broker's country is typed in");
 
     // "Clear filled" puts the typed select back on the option it opened with
-    // (the portal's "--- изберете ---"), not on a blank selection.
-    requested.document.getElementById("clear").click();
+    // (the portal's "--- изберете ---"), not on a blank selection. The panel
+    // draws it for a walk-in; an email/request runs the same helper from the
+    // flow-info window (exposed on the shadow root).
+    requested.registry
+      .get("__insurance_overlay__")
+      .shadowRoot.__insuranceClearFilled();
     eq(
       requestedCountry.selectedIndex,
       0,
@@ -1162,9 +1199,12 @@ function fakePage() {
     eq(seats.value, "5", "the default number of seats");
     eq(seats.maxLength, 2, "two digits are allowed so 10 can be typed");
 
-    seats.click();
+    // A background sync re-attaches the picker; it must leave the list closed.
     const menu = page.document.getElementById("__insurance_picker_1__");
     ok(menu, "the seat dropdown exists");
+    ok(!menu.__insuranceOpen, "the list stays closed until the worker clicks it");
+
+    seats.click();
     eq(
       menu.children.map((child) => child.textContent),
       ["4", "5", "6", "7", "8", "9", "10"],
@@ -1179,7 +1219,7 @@ function fakePage() {
 
     // The input stays free: a number that is not in the list is kept.
     seats.value = "12";
-    seats.dispatchEvent({ type: "input", target: seats });
+    seats.dispatchEvent({ type: "input", target: seats, isTrusted: true });
     eq(seats.value, "12", "a typed number is never rewritten");
   });
 
@@ -1242,7 +1282,7 @@ function fakePage() {
     eq(plate.value, "", "a broken page is not filled");
   });
 
-  await check("saved names and addresses are offered on click and filter while typing", async () => {
+  await check("saved names and addresses appear only once the worker types", async () => {
     const page = fakePage();
     const name = page.makeInput("İSİM", { name: "border.ClientFullName" });
     const address = page.makeInput("ADRES", { name: "border.ClientAddress" });
@@ -1261,16 +1301,22 @@ function fakePage() {
       )
     );
 
+    // Focusing or clicking the field alone shows nothing.
     name.click();
     const nameMenu = page.document.getElementById("__insurance_picker_1__");
     ok(nameMenu, "the name dropdown exists");
+    ok(!nameMenu.__insuranceOpen, "a click does not open the names");
+
+    name.value = "M";
+    name.dispatchEvent({ type: "input", target: name, isTrusted: true });
+    ok(nameMenu.__insuranceOpen, "typing opens the names");
     eq(
       nameMenu.children.map((child) => child.textContent),
       ["AHMET YILMAZ", "MEHMET"],
       "the saved names"
     );
     name.value = "MEH";
-    name.dispatchEvent({ type: "input", target: name });
+    name.dispatchEvent({ type: "input", target: name, isTrusted: true });
     eq(
       nameMenu.children.map((child) => child.textContent),
       ["MEHMET"],
@@ -1278,15 +1324,59 @@ function fakePage() {
     );
     nameMenu.children[0].dispatchEvent({ type: "mousedown", target: nameMenu.children[0] });
     eq(name.value, "MEHMET", "clicking a suggestion fills the field");
+    ok(!nameMenu.__insuranceOpen, "picking closes the list");
 
+    // Clearing the field takes the history away again.
+    name.value = "";
+    name.dispatchEvent({ type: "input", target: name, isTrusted: true });
+    ok(!nameMenu.__insuranceOpen, "an emptied field shows nothing");
+
+    // The address works the same way: a click alone shows nothing.
     address.click();
     const addressMenu = page.document.getElementById("__insurance_picker_2__");
     ok(addressMenu, "the address dropdown exists");
+    ok(!addressMenu.__insuranceOpen, "a click does not open the addresses");
+    address.value = "SO";
+    address.dispatchEvent({ type: "input", target: address, isTrusted: true });
     eq(
       addressMenu.children.map((child) => child.textContent),
-      ["İZMİT", "SOFIA 1"],
-      "the saved addresses"
+      ["SOFIA 1"],
+      "typing offers the matching saved addresses"
     );
+  });
+
+  await check("a background sync never opens a closed dropdown", async () => {
+    const page = fakePage();
+    page.makeInput("İSİM", { name: "border.ClientFullName" });
+    page.makeInput("ADRES", { name: "border.ClientAddress" });
+    page.makeInput("БРОЙ МЕСТА:", { name: "vehicle.seats" });
+    runOverlay(
+      page,
+      overlayPayload(
+        {},
+        {
+          fill: false,
+          ready: true,
+          suggestions: { names: ["AHMET YILMAZ"], addresses: ["İZMİT"] },
+        }
+      )
+    );
+    const host = page.document.getElementById("__insurance_overlay__");
+    const shadow = host && host.shadowRoot;
+    ok(shadow && typeof shadow.__insuranceSync === "function", "the sync pass exists");
+    // The page load, the delayed passes and every portal repaint run this.
+    shadow.__insuranceSync();
+    shadow.__insuranceSync();
+    // Seats is attached first, then the name and the address.
+    for (const id of [
+      "__insurance_picker_1__",
+      "__insurance_picker_2__",
+      "__insurance_picker_3__",
+    ]) {
+      const menu = page.document.getElementById(id);
+      ok(menu, "the dropdown exists: " + id);
+      ok(!menu.__insuranceOpen, "a sync leaves it closed: " + id);
+    }
   });
 
   await check("the login page ticks Запомни ме", async () => {

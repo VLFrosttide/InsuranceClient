@@ -2601,21 +2601,73 @@ ipcMain.on("LoadPage", (event, page) => {
 // renderer/WorkPage/WorkPage.js.
 let bulins = null;
 
+// The flow-info window of an email or a broker request: the portal covers the
+// form, so the flow's own text, the rows being typed into the portal, the
+// non-Turk tick and the panel's two buttons are shown beside the app. A
+// walk-in has no such window: its panel stays on the page (folded unless it
+// came from a scan), and an earlier flow's window is closed.
+function OpenFlowInfoWindow(context, result) {
+  if (!result || result.ok !== true) return;
+  const source = context && typeof context === "object" ? context : {};
+  const mode = source.mode;
+  if (mode !== "email" && mode !== "request") {
+    CloseEmailInfoWindow();
+    return;
+  }
+  const labels =
+    source.labels && typeof source.labels === "object" ? source.labels : {};
+  const email =
+    source.email && typeof source.email === "object" ? source.email : {};
+  const request =
+    source.request && typeof source.request === "object" ? source.request : {};
+  const isEmail = mode === "email";
+  const broker = [request.brokerName, request.brokerCode]
+    .filter(Boolean)
+    .join(" · ");
+  const title = isEmail
+    ? String(email.subject || labels.infoTitle || "Email")
+    : String(request.subject || labels.requestTitle || "Request");
+  void ShowEmailInfoWindow({
+    title,
+    from: isEmail ? String(email.from || "") : broker,
+    date: isEmail ? String(email.date || "") : String(request.createdAt || ""),
+    body: isEmail ? String(email.body || "") : String(request.body || ""),
+    rows: Array.isArray(source.hint) ? source.hint : [],
+    nonTurk: source.nonTurk === true,
+    lang: source.lang === "en" ? "en" : "bg",
+    labels,
+  });
+}
+
 const SetupBulins = () => {
   bulins = new BulinsController({
     getWindow: () => win,
     onScraped: (entry) => BroadcastToWindows("BulinsScraped", entry),
-    onClosed: (context) => BroadcastToWindows("BulinsClosed", context),
+    onClosed: (context) => {
+      BroadcastToWindows("BulinsClosed", context);
+      // The window belongs to the visit: the form under it is back in view.
+      CloseEmailInfoWindow();
+    },
     // The portal's "policy saved" page: a walk-in's two PDFs are printed from
     // there, while the worker is still on the site.
     onSavedPage: (info) => StartWalkInFlowPrintWatch(info),
+    // The ✓/• marks and the tick the flow-info window mirrors.
+    onOverlayState: (state) => SendBulinsInfoState(state),
     log: (tag, message) => LogPrint(tag, message),
   });
 
-  ipcMain.handle("BulinsOpen", (event, context) => bulins.open(context));
+  ipcMain.handle("BulinsOpen", (event, context) => {
+    const result = bulins.open(context);
+    OpenFlowInfoWindow(context, result);
+    return result;
+  });
   // The email certificate step: the file is printed by the renderer first, so
   // this only opens the form with the email it belongs to.
-  ipcMain.handle("BulinsStart", (event, context) => bulins.start(context));
+  ipcMain.handle("BulinsStart", (event, context) => {
+    const result = bulins.start(context);
+    OpenFlowInfoWindow(context, result);
+    return result;
+  });
   // Closing reads the page one last time first: a value typed on the page the
   // worker is leaving must still reach the form (see closeWithScrape).
   ipcMain.handle("BulinsClose", () => bulins.closeWithScrape());
@@ -2624,6 +2676,18 @@ const SetupBulins = () => {
   // The explicit end of the visit: only the worker's click on "Mark as
   // completed" finishes it, and only with both PDFs downloaded.
   ipcMain.handle("BulinsComplete", () => bulins.complete());
+  // "Fill again" / "Clear filled" in the flow-info window. Only that window
+  // may ask, and it acts on the portal page the visit is on.
+  ipcMain.handle("BulinsInfoAction", (event, kind) => {
+    if (
+      !emailInfoWindow ||
+      emailInfoWindow.isDestroyed() ||
+      event.sender.id !== emailInfoWindow.webContents.id
+    ) {
+      return { ok: false };
+    }
+    return bulins.overlayAction(kind === "clear" ? "clear" : "fill");
+  });
   // The office's non-Turk tick from the portal's client page.
   ipcMain.on("BulinsSetNonTurk", (event, value) =>
     bulins.setNonTurk(value === true)
@@ -3601,13 +3665,25 @@ ipcMain.handle("ShowCertificateWindow", async (event, payload) => {
 });
 
 // ---------------------------------------------------------------------------
-// Email info window (the email title + latest description)
+// Flow-info window (the email/request text, the portal rows and the tick)
 // ---------------------------------------------------------------------------
-// The Bulins view covers the form, so the email the worker is answering would
-// be out of sight. A small ordinary window shows its title and latest
-// description: no parent, no always-on-top, placed where the worker left it.
+// The Bulins view covers the form, so the email a worker is answering - or the
+// broker request they are filling in - would be out of sight. A small ordinary
+// window shows its title and latest description, the rows the portal is being
+// filled with (✓ typed / • not), the office's non-Turk tick and the panel's
+// "Fill again" / "Clear filled": no parent, no always-on-top, placed where the
+// worker left it. An email and a request share it; a walk-in keeps its panel on
+// the portal page instead (folded unless the insurance came from a scan).
 const EmailInfoWindowStateFile = () =>
   path.join(app.getPath("userData"), "email-info-window.json");
+
+// The window's two buttons call back into the portal page (see
+// BulinsController.overlayAction).
+const InfoWindowPreloadPath = path.join(
+  app.getAppPath(),
+  "renderer",
+  "infoWindowPreload.js"
+);
 
 let emailInfoWindow = null;
 let emailInfoTempFile = "";
@@ -3776,10 +3852,26 @@ function ShowEmailInfoContextMenu(targetWin, params) {
   });
 }
 
+// Push the page's current ✓/• marks and non-Turk tick into the flow-info
+// window, so it mirrors the panel the email/request flows no longer draw. A
+// window the worker closed is simply skipped.
+function SendBulinsInfoState(state) {
+  const w = emailInfoWindow;
+  if (!w || w.isDestroyed()) return;
+  try {
+    w.webContents.send("BulinsInfoState", state);
+  } catch (err) {
+    console.error("[FlowInfoWindow] Could not update the window:", err);
+  }
+}
+
 async function ShowEmailInfoWindow(payload) {
   const source = payload && typeof payload === "object" ? payload : {};
   const title = String(source.title || "Email").slice(0, 500);
   const body = String(source.body || "").slice(0, 200000);
+  // The portal rows are a checklist, never a document: cap what a page can ask
+  // to show.
+  const rows = Array.isArray(source.rows) ? source.rows.slice(0, 80) : [];
   emailInfoLang = source.lang === "en" ? "en" : "bg";
 
   let file = "";
@@ -3790,7 +3882,7 @@ async function ShowEmailInfoWindow(payload) {
     file = path.join(dir, `email-${id}.html`);
     await fs.promises.writeFile(
       file,
-      emailInfoWindowHtml({ ...source, title, body }),
+      emailInfoWindowHtml({ ...source, rows, title, body }),
       "utf8"
     );
   } catch (err) {
@@ -3817,6 +3909,7 @@ async function ShowEmailInfoWindow(payload) {
         webPreferences: {
           sandbox: true,
           contextIsolation: true,
+          preload: InfoWindowPreloadPath,
           backgroundThrottling: false,
         },
       });
@@ -4154,5 +4247,6 @@ ipcMain.handle("PrintAttachmentWindow", async (event) => {
 // A normal window that stayed behind would keep the app alive on its own.
 app.on("before-quit", () => {
   CloseCertificateWindow();
+  CloseEmailInfoWindow();
   CloseAttachmentWindows();
 });

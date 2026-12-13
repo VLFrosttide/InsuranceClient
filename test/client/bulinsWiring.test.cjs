@@ -788,15 +788,29 @@ check("every portal page load is filled, however the worker got there", () => {
 });
 
 
-check("the overlay keeps the info panel and page movement in reach", () => {
+check("the info panel is a walk-in's, folded unless the scan started it", () => {
   ok(
     FIELDS.includes('mode: typeof source.mode === "string"'),
     "the flow's mode travels to the overlay"
   );
   ok(
-    FIELDS.includes('var panelShown = PAYLOAD.mode !== "request";'),
-    "a broker request starts collapsed"
+    FIELDS.includes("Boolean(source.scanFile) ||"),
+    "the scan origin travels to the overlay too"
   );
+  ok(
+    FIELDS.includes('(PAYLOAD.mode === "walkin" || PAYLOAD.mode === "")'),
+    "only a walk-in draws the panel: an email/request has its own window"
+  );
+  ok(
+    FIELDS.includes("var panelShown = PAYLOAD.scan === true;"),
+    "a scanned walk-in opens shown, a button one folded"
+  );
+  ok(FIELDS.includes("__insuranceRunFill"), "Fill again is exposed to the window");
+  ok(FIELDS.includes("__insuranceClearFilled"), "Clear filled is exposed too");
+  ok(FIELDS.includes("__insurancePanelState"), "the rows and tick are exposed too");
+  ok(BULINS.includes("usesInfoWindow()"), "the controller knows who has the window");
+  ok(BULINS.includes("publishPanelState()"), "it pushes the marks after every fill");
+  ok(BULINS.includes("overlayAction(kind)"), "the window's buttons reach the page");
   ok(FIELDS.includes("applyDeclaration"), "the declaration is handled");
   ok(FIELDS.includes("applyCountryDefault"), "the country default is handled");
   ok(FIELDS.includes("if (PAYLOAD.ready)"), "the defaults wait for the finished document");
@@ -978,6 +992,51 @@ check("the email info window is a remembered read-only window", () => {
   ok(FORM.includes("function showEmailInfoWindow"), "it opens the window");
   ok(FORM.includes("function setupEmailInfoButton"), "the header button is wired");
   ok(COMMON.includes('"add.emailInfo"'), "the button is translated");
+});
+
+check("an email or a request shows its info in the flow-info window, not on the page", () => {
+  ok(MAIN.includes("function OpenFlowInfoWindow("), "main opens the window per visit");
+  ok(
+    MAIN.includes('mode !== "email" && mode !== "request"'),
+    "a walk-in gets no window"
+  );
+  ok(
+    MAIN.includes("rows: Array.isArray(source.hint) ? source.hint : []"),
+    "the portal rows travel with the visit"
+  );
+  ok(
+    MAIN.includes('ipcMain.handle("BulinsInfoAction"'),
+    "the window's two buttons are answered"
+  );
+  ok(
+    MAIN.includes("event.sender.id !== emailInfoWindow.webContents.id"),
+    "only that window may ask"
+  );
+  ok(MAIN.includes("bulins.overlayAction("), "and the action reaches the page");
+  ok(
+    MAIN.includes('w.webContents.send("BulinsInfoState", state)'),
+    "the ✓/• marks and tick are pushed live"
+  );
+  ok(MAIN.includes("onOverlayState:"), "the controller publishes them");
+  ok(MAIN.includes("InfoWindowPreloadPath"), "the window has its own bridge");
+  ok(MAIN.includes("CloseEmailInfoWindow();"), "and it is closed with the visit");
+
+  const preload = read("renderer/infoWindowPreload.js");
+  ok(preload.includes('"BulinsInfoAction"'), "run/clear go through the bridge");
+  ok(preload.includes('"BulinsInfoState"'), "the state comes back the same way");
+
+  const html = read("src/emailInfoHtml.js");
+  ok(html.includes("InfoFillAgain"), "the window draws Fill again");
+  ok(html.includes("InfoClear"), "and Clear filled");
+  ok(html.includes("InfoNonTurkValue"), "and the non-Turk tick");
+  ok(html.includes("info-row"), "and the values rows");
+
+  ok(FORM.includes("brokerName:"), "the request's broker travels with the context");
+  ok(
+    FORM.includes("requestMessageText(PendingRequest.body)"),
+    "and so does the broker's message"
+  );
+  ok(COMMON.includes('"bulinsScan.valuesTitle"'), "the rows heading is translated");
 });
 
 console.log(`\nbulinsWiring: ${passed} passed, ${failed} failed`);

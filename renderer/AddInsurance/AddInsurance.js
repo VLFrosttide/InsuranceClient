@@ -964,10 +964,14 @@ function emailInfoPayload() {
     date: formatConversationDate(PendingEmail.date || (latest && latest.date) || ""),
     body,
     lang: getLang(),
+    // The labels for the whole flow-info window (its rows section, the tick
+    // and the two buttons); rows and the tick come with the visit once the
+    // portal opens (see OpenFlowInfoWindow in src/main.js).
     labels: {
       from: t("email.from"),
       date: t("email.date"),
       empty: t("email.emptyBody"),
+      ...bulinsLabels(),
     },
   };
 }
@@ -3942,6 +3946,8 @@ function bulinsSwitchContext() {
   const context = {
     mode,
     fields,
+    // The flow-info window's own language (it has fallback labels of its own).
+    lang: getLang(),
     // Which form/insurance this portal visit belongs to. The same id reopens
     // the page the worker left; a different one starts at the first page.
     visitId: BulinsVisitId,
@@ -3969,16 +3975,29 @@ function bulinsSwitchContext() {
         PendingRequest.broker && PendingRequest.broker.code
           ? PendingRequest.broker.code
           : "",
+      // The flow-info window's own header/body: the portal covers this form,
+      // so the broker's request must stay readable beside the app (see
+      // OpenFlowInfoWindow in src/main.js). The rows travel as `hint` above.
+      subject: PendingRequest.subject || "",
+      brokerName:
+        (PendingRequest.broker && PendingRequest.broker.name) || "",
+      createdAt: PendingRequest.createdAt
+        ? formatDateOnly(PendingRequest.createdAt)
+        : "",
+      body: requestMessageText(PendingRequest.body) || "",
     };
   }
   if (ScanFile) context.scanFile = ScanFile;
   if (mode === "email" && PendingEmail) {
+    // The same title/latest description the email window shows (the raw body
+    // can carry the whole quoted thread).
+    const info = emailInfoPayload() || {};
     context.email = {
       messageId: PendingEmail.messageId || null,
-      subject: PendingEmail.subject || "",
-      from: PendingEmail.from || "",
-      date: PendingEmail.date || "",
-      body: PendingEmail.body || "",
+      subject: info.title || "",
+      from: info.from || "",
+      date: info.date || "",
+      body: info.body || "",
     };
   }
   return context;
@@ -4853,9 +4872,11 @@ function setupCertificateMode() {
       } else {
         // The certificate itself is never attached: the broker's own paper must
         // not come back to them (only the policy/invoice PDFs do).
+        const info = emailInfoPayload() || {};
         started = await window.bridge.BulinsStart({
           mode: "email",
           visitId: BulinsVisitId,
+          lang: getLang(),
           nonTurk: Boolean(NonTurkInput && NonTurkInput.checked),
           // The certificate step starts the visit over this same form page;
           // what was typed in the portal before stays usable.
@@ -4865,10 +4886,10 @@ function setupCertificateMode() {
           suppressRemembered: ["PolicyNumber", "BlancNumber"],
           email: {
             messageId: PendingEmail.messageId || null,
-            subject: PendingEmail.subject || "",
-            from: PendingEmail.from || "",
-            date: PendingEmail.date || "",
-            body: PendingEmail.body || "",
+            subject: info.title || "",
+            from: info.from || "",
+            date: info.date || "",
+            body: info.body || "",
           },
           labels: bulinsLabels(),
         });
@@ -5084,6 +5105,7 @@ function bulinsLabels() {
     title: t("bulinsScan.title"),
     requestTitle: t("bulinsScan.requestTitle"),
     infoTitle: t("bulinsScan.infoTitle"),
+    valuesTitle: t("bulinsScan.valuesTitle"),
     fillAgain: t("bulinsScan.fillAgain"),
     clear: t("bulinsScan.clear"),
     hide: t("bulinsScan.hide"),
@@ -5096,6 +5118,9 @@ function bulinsLabels() {
     completeReady: t("bulinsScan.completeReady"),
     completeWaiting: t("bulinsScan.completeWaiting"),
     nonTurk: t("add.nonTurk"),
+    empty: t("email.emptyBody"),
+    from: t("email.from"),
+    date: t("email.date"),
   };
 }
 

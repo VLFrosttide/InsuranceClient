@@ -62,8 +62,8 @@ nothing has to be hunted in a corner:
 * **The non-Turk tick lives on the portal's client page.** A checkbox with no
   `name` (so the portal never submits it) sits above the country field; its
   value travels through the bridge and is applied to the form before pricing
-  (+5 € / +200 TRY). The info panel mirrors it, so it can be checked on any
-  page.
+  (+5 € / +200 TRY). The walk-in's info panel and the flow-info window of an
+  email or a broker request mirror it, so it can be checked on any page.
 
 ## Switching between the form and the portal
 
@@ -152,8 +152,9 @@ the card again - an email card cannot be clicked twice, it is already claimed.
   completed edit on `border.ClientFullName` / `border.ClientAddress` (and an
   owner name where one exists) is stored in
   `%APPDATA%/…/bulins-suggestions.json`, newest first, case-insensitively
-  deduplicated and capped. The fields show a small dropdown on focus/click and
-  filter while the worker types; a saved policy also feeds the history. Login
+  deduplicated and capped. The fields show a small dropdown once the worker
+  starts typing (focusing or clicking the field alone shows nothing) and
+  filter as more is typed; a saved policy also feeds the history. Login
   fields are excluded. Nothing is uploaded to the server.
 * **Купе defaults to Седан and Брой места to 5.** Both are only filled while
   the portal still shows its untouched value (Купе's `- няма -` or an empty
@@ -174,14 +175,17 @@ the card again - an email card cannot be clicked twice, it is already claimed.
   are only shown when the document is ready and are debounced, so a partial
   postback is less likely. The 12-hour session removes the most likely cause:
   a postback after the portal's one-hour session has silently expired.
-* **The email has its own read-only window.** An email flow opens its title and
-  latest description in an ordinary window beside the app (no parent, not
-  always-on-top, shown without taking the keyboard), so it stays readable while
-  the portal covers the form. The window remembers its place and size in
+* **The email or request has its own read-only window.** An email or a broker
+  request opens its title, the latest description (or the broker's message) and
+  the rows the portal is being filled with in an ordinary window beside the app
+  (no parent, not always-on-top, shown without taking the keyboard), so it stays
+  readable while the portal covers the form. The window also shows the office's
+  non-Turk tick and the panel's **Fill again** / **Clear filled** buttons; the
+  ✓/• marks are pushed to it live. It remembers its place and size in
   `%APPDATA%/…/email-info-window.json`; its right-click menu offers **Copy of
   the selected text only** (disabled with no selection) and nothing that copies
-  the whole area. The form header's **Email** button reopens it. It closes when
-  the form page is left.
+  the whole area. The form header's **Email** button reopens it. Nothing of it
+  is attached to the portal page. It closes when the visit ends.
 
 ## The rules
 
@@ -212,8 +216,9 @@ the card again - an email card cannot be clicked twice, it is already claimed.
   portal's own `--- изберете ---` option counts as empty even though that option
   carries a value (`0` on the first page's country list, `-` on the vehicle
   make/model); a real choice such as `- няма -` is not empty. A value the worker
-  has corrected is no longer empty, so it is never overwritten. "Clear filled" in
-  the panel puts the page back.
+  has corrected is no longer empty, so it is never overwritten. "Clear filled"
+  (the walk-in's panel, or the flow-info window of an email/request) puts the
+  page back.
 * **The vehicle form's own fields are filled too.** The VIN goes into the
   portal's `Рама:` field (the Bulgarian label is in the keyword list now), and
   the make, model, other make/model, vehicle type by volume, engine capacity,
@@ -234,9 +239,12 @@ the card again - an email card cannot be clicked twice, it is already claimed.
   rewriting either by hand is never undone. Fixed ←/→ buttons at the bottom
   right click the portal's own arrows, so moving between pages never means
   scrolling to the bottom of the form.
-* **The info panel stays out of the way.** A broker request opens with it
-  collapsed (its values are already on the form); a scan walk-in and the email
-  flow open with it on show. "Show info" / "Hide info" toggles it.
+* **The info panel is a walk-in's, and it folds.** A walk-in started with
+  **"+ Add insurance"** keeps the panel in the page, folded - "Show info" opens
+  it. A walk-in started from a **scan** opens it shown, because the values just
+  read from the paper are there to check. An email or a broker request draws no
+  panel on the page at all: its rows, non-Turk tick and two buttons live in the
+  flow-info window beside the app (see above).
 * **Saving is confirmed, then the flow ends.** A walk-in completed on the
   portal shows its result as the dashboard toast; an email policy or a broker
   request shows the one-button dialog before the dashboard. Only a policy the
@@ -298,12 +306,13 @@ after the policy it produced was saved.
 | File | Role |
 | --- | --- |
 | `src/bulins.js` | the view: open/close, the saved page, downloads, completion, the injected bar and the fill pass |
-| `src/bulinsFields.js` | the keyword tables, the overlay (bar, panel, completion button, non-Turk tick, suggestions/seats dropdowns, auto-login, error watcher) and the script typed into the portal |
+| `src/bulinsFields.js` | the keyword tables, the overlay (bar, walk-in panel, completion button, non-Turk tick, suggestions/seats dropdowns, auto-login, error watcher) and the script typed into the portal |
 | `src/bulinsScrape.js` | one page -> our fields by the portal's own control names, the remembered worker edits, and a visit's pages folded into one record |
 | `src/bulinsSession.js` | the 12-hour window and the auth-cookie re-write |
 | `src/bulinsCredentials.js` | the encrypted, 12-hour login store |
 | `src/bulinsSuggestions.js` | the local name/address history |
-| `src/emailInfoHtml.js` | the read-only email-info window page |
+| `src/emailInfoHtml.js` | the flow-info window page (email/request text, portal rows, tick, buttons) |
+| `renderer/infoWindowPreload.js` | that window's bridge: Fill again / Clear filled and the live marks |
 | `src/scans.js` | the folder watcher, OCR, and what a scan gives the form |
 | `src/main.js` | the IPC surface, the walk-in flow print watch and its attachment, the Desktop watcher, the scan queue and the guarded scan deletion, the certificate window |
 | `renderer/portalPolicyFacts.js` | the portal's dates/period/vehicle type mapped onto the form's own values |

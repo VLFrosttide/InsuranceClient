@@ -81,6 +81,54 @@ function includes(text, needle, label) {
     includes(html, 'class="empty"');
   });
 
+  await check("the portal rows, the tick and the two actions are drawn", () => {
+    const html = emailInfoWindowHtml({
+      title: "Request",
+      body: "Please issue this policy.",
+      rows: [
+        { key: "CarNumber", label: "Plate", value: "34TEST123", filled: true },
+        { key: "Vin", label: "VIN", value: "NMTKR123", suspect: true },
+      ],
+      nonTurk: true,
+      lang: "en",
+      labels: {
+        valuesTitle: "Values typed into the portal",
+        fillAgain: "Fill again",
+        clear: "Clear filled",
+        nonTurk: "Non-Turk (+5 €)",
+      },
+    });
+    includes(html, "Values typed into the portal", "the rows heading");
+    includes(html, 'data-key="CarNumber"', "the row's key");
+    includes(html, "34TEST123", "the row's value");
+    includes(html, "mark filled", "a typed row is marked");
+    includes(html, "mark suspect", "a suspicious row is marked");
+    includes(html, 'id="InfoFillAgain"', "Fill again");
+    includes(html, 'id="InfoClear"', "Clear filled");
+    includes(html, 'id="InfoNonTurkValue"', "the tick");
+    includes(html, "flag-value on", "the tick is on");
+    includes(html, "bridge.onState", "the live marks arrive over the bridge");
+  });
+
+  await check("row values are escaped, and no rows means no buttons", () => {
+    const html = emailInfoWindowHtml({
+      rows: [
+        {
+          key: "CarNumber",
+          label: "<b>plate</b>",
+          value: "<img src=x>",
+        },
+      ],
+    });
+    ok(!html.includes("<img src=x"), "the row value is escaped");
+    ok(!html.includes("<b>plate</b>"), "the label is escaped");
+    includes(html, "&lt;img src=x&gt;", "shown as text");
+
+    const emptyHtml = emailInfoWindowHtml({ title: "Empty", labels: {} });
+    ok(!emptyHtml.includes("InfoFillAgain"), "no rows: no Fill again");
+    ok(!emptyHtml.includes("InfoClear"), "no rows: no Clear filled");
+  });
+
   console.log(`\nemailInfoHtml: ${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 })();

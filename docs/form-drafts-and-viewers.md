@@ -103,9 +103,14 @@ profile (nothing is uploaded to the server):
 | `bulins-credentials.json` | The Bulins username/password, encrypted with Electron `safeStorage` | Starts at the **first manual login**; the encrypted pair is deleted at `firstLoginAt + 12h` (a non-secret window-start marker remains so a long-lived cookie cannot sign back in), or at once when an automatic login is rejected |
 | `bulins-suggestions.json` | Client names/addresses typed on the portal, newest first | Kept until the profile is deleted; capped and never uploaded |
 | `bulins-errors.log` | A JSON line for the portal's own .NET `Object reference...` page/alert (time, URL, title, excerpt) | Append-only diagnosis file |
-| `email-info-window.json` | The email-info window's place and size | Restored on the next email |
+| `email-info-window.json` | The flow-info window's place and size | Restored on the next email or broker request |
 | `bulins-scrapes/*.json` | The mapped fields of every visited page (no raw page, no price) | Bounded history |
 
-The **email-info window** is read-only and selectable. Its right-click menu has
-one item, **Copy**, enabled only when text is selected; it never copies the
-whole title/body for you.
+The **flow-info window** (an email or a broker request while the portal covers
+the form) is read-only and selectable. It shows the email/request text, the rows
+being typed into the portal (✓ typed / • not), the non-Turk tick, and the
+panel's **Fill again** / **Clear filled** buttons; main pushes the page's live
+marks to it. Its right-click menu has one item, **Copy**, enabled only when text
+is selected; it never copies the whole title/body for you. A walk-in has no such
+window: its info panel stays on the portal page, folded unless the insurance
+started from a scan.
