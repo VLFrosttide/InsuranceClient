@@ -26,7 +26,12 @@ import electronUpdater from "electron-updater";
 import { Outbox } from "./outbox.js";
 import { BulinsController } from "./bulins.js";
 import { ScanWatcher, ensureOcrLanguages, SCAN_EXTENSIONS } from "./scans.js";
-import { pdfFields, policyPdfName } from "./pdfFields.js";
+import {
+  pdfFields,
+  policyPdfName,
+  policyNumberLooksRight,
+  blankNumberLooksRight,
+} from "./pdfFields.js";
 import { emailInfoWindowHtml } from "./emailInfoHtml.js";
 import {
   desktopPdfAlreadyHandled,
@@ -1607,6 +1612,14 @@ let DesktopPdfScanning = false;
 // file never overwrites a value already found. Anything that goes wrong here is
 // logged and ignored: the upload and the print must never depend on the form
 // being fillable.
+//
+// A value is only accepted when it has the form's own shape: the policy number
+// 8 digits, the blank number 6. Reading the two by shape (instead of trusting
+// which file arrived first) is what keeps them out of each other's fields - a
+// sticker/slip downloaded under the policy's name carries a blank, never a
+// policy number. Every file leaves one persisted log line with what was read and
+// what was kept or rejected, so a report of "the numbers are wrong" can be
+// answered from the log alone.
 function SendDesktopPdfFields(watch, filename, bytes) {
   if (!watch || !bytes) return;
   if (!watch.fields) watch.fields = {};
@@ -1620,19 +1633,45 @@ function SendDesktopPdfFields(watch, filename, bytes) {
   if (!fields) return;
 
   const found = {};
+  const rejected = [];
   for (const key of ["policyNumber", "carNumber", "blancNumber"]) {
     const value = fields[key];
-    if (!value || watch.fields[key]) continue;
+    if (!value) continue;
+    const fits =
+      key === "policyNumber"
+        ? policyNumberLooksRight(value)
+        : key === "blancNumber"
+        ? blankNumberLooksRight(value)
+        : true;
+    if (!fits) {
+      rejected.push(`${key}=${value} (does not fit the field)`);
+      continue;
+    }
+    if (watch.fields[key]) continue;
+    // The same number can never be both: one of them would be wrong.
+    const otherKey = key === "policyNumber" ? "blancNumber" : key === "blancNumber" ? "policyNumber" : "";
+    if (otherKey && watch.fields[otherKey] === value) {
+      rejected.push(`${key}=${value} (already the other number)`);
+      continue;
+    }
     watch.fields[key] = value;
     found[key] = value;
   }
+
+  const describe = (source) =>
+    Object.entries(source)
+      .filter(([, value]) => value !== null && value !== undefined && value !== "")
+      .map(([key, value]) => `${key}=${value}`)
+      .join(", ");
+  LogPrint(
+    "[DesktopPdfWatch]",
+    `"${filename}" -> ${describe(fields) || "no numbers"}` +
+      (Object.keys(found).length ? `; kept ${describe(found)}` : "") +
+      (rejected.length ? `; rejected ${rejected.join(", ")}` : "")
+  );
   if (!Object.keys(found).length) return;
 
-  console.log(
-    `[DesktopPdfWatch] "${filename}" -> ${Object.entries(found)
-      .map(([key, value]) => `${key}=${value}`)
-      .join(", ")}`
-  );
+  console.log(`[DesktopPdfWatch] "${filename}" -> ${describe(found)}`);
   // A flow watch has no form listening yet; StartDesktopPdfWatch sends these
   // buffered values when the form attaches.
   if (watch.attached === false) return;

@@ -2088,6 +2088,22 @@ function storeWalkInVisitId() {
   return id;
 }
 
+// The in-app form keeps ONE draft for every walk-in (FormDraftKey in
+// AddInsurance.js is "addInsuranceDraft:walkin"). A new walk-in must not greet
+// the worker with the previous policy's numbers - and because a restored number
+// counts as the worker's own, the PDFs' correct values could no longer replace
+// them - so the draft is dropped with the rest of the hand-off. A Back/reopen of
+// the SAME form keeps it, which is what the draft exists for.
+const WALK_IN_DRAFT_KEY = "addInsuranceDraft:walkin";
+
+function clearWalkInDraft() {
+  try {
+    localStorage.removeItem(WALK_IN_DRAFT_KEY);
+  } catch (err) {
+    console.error("[WalkIn] Failed to clear the form draft:", err);
+  }
+}
+
 // The branch's walk-in tariff, for the saved-page banner. Same endpoint the Add
 // Insurance form uses; the locally cached pricing is the offline fallback.
 async function loadWalkInPricing() {
@@ -2108,6 +2124,9 @@ async function loadWalkInPricing() {
 
 async function startWalkInBulins() {
   let started = null;
+  // A new walk-in never inherits the previous one's draft (its numbers would be
+  // typed back in and the PDFs could not correct them).
+  clearWalkInDraft();
   // Set before the call: the view can be closed the moment it opens, and the
   // close event is what hands the flow to the form (setupBulinsHandlers).
   bulinsOpenedWalkIn = true;
@@ -2271,6 +2290,7 @@ function openScannedFormWithoutBulins(scan) {
   try {
     localStorage.removeItem("pendingEmail");
     localStorage.removeItem("pendingRequest");
+    clearWalkInDraft();
     localStorage.setItem(
       "bulinsPrefill",
       JSON.stringify({ fields: scan.fields || {}, suspicious: scan.suspicious || [] })
@@ -2306,6 +2326,7 @@ async function startScannedWalkIn(scan) {
     localStorage.removeItem("bulinsPrefill");
     localStorage.removeItem("pendingScanFile");
     localStorage.removeItem("autoSaveInsurance");
+    clearWalkInDraft();
     localStorage.setItem("desktopPdfWatchSinceMs", String(Date.now()));
   } catch (err) {
     console.error("[Scans] Failed to clear the hand-off:", err);
@@ -16708,6 +16729,8 @@ function renderHeader() {
       // with ANOTHER broker's details, price it at that broker's tariffs and
       // approve their request with this customer's policy.
       localStorage.removeItem("pendingRequest");
+      // A new walk-in never inherits the previous walk-in's form draft.
+      clearWalkInDraft();
 
       // Admins keep the in-app back-fill form. A worker gets the Bulins site in a
       // view over the dashboard, and the form that saves the policy opens when

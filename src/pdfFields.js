@@ -12,6 +12,11 @@
 //     digits and repeats, read from whichever of the two PDFs carries it,
 //   - blank number: "Стикер" in the other PDF followed by a 6-digit value.
 //
+// The two numbers are also told apart by their shape - the policy number this
+// office issues is 8 digits and a blank is 6 - so a file saved under the wrong
+// name (the portal has named the sticker like the policy) still fills the right
+// field, and the same number can never fill both.
+//
 // The PDFs are printed from this app, so they can also be read back here. The
 // text is extracted with a small built-in reader (below) instead of a PDF
 // dependency: the files are simple, single-page, classic-xref PDFs whose text
@@ -704,6 +709,41 @@ function fieldValue(value) {
   return text || null;
 }
 
+// ---------------------------------------------------------------------------
+// Which value belongs to which field
+// ---------------------------------------------------------------------------
+// The add-insurance form (and the admin one) keeps its own rules: a policy
+// number is 8 digits and the blank number 6. Those rules are also what tells
+// the two apart when a document is read: a 6-digit value under a policy's name
+// is a sticker / payment slip that was downloaded under the policy's name, so it
+// is the BLANK, never the policy. Reading by shape (instead of by which file
+// happened to arrive first) is what keeps the two numbers out of each other's
+// fields.
+const INVISIBLE_NUMBER_CHARS =
+  /[\u00A0\u00AD\u180E\u2000-\u200F\u2028-\u202F\u205F-\u206F\uFEFF]/g;
+
+function shapeText(value) {
+  return String(value ?? "")
+    .replace(INVISIBLE_NUMBER_CHARS, "")
+    .replace(/\s+/g, "");
+}
+
+//   policyNumberLooksRight("26192158")  -> true
+//   policyNumberLooksRight("175973")    -> false (6 digits: a blank)
+// A policy number is 8 DIGITS: every number the office issues is numeric, and
+// requiring digits keeps a blanc with its series glued on ("FA175973") from
+// passing as a policy number. A shape the form's own length check would accept
+// but this does not only leaves the field for the worker to type.
+export function policyNumberLooksRight(value) {
+  return /^[0-9]{8}$/.test(shapeText(value));
+}
+
+//   blankNumberLooksRight("175973")     -> true
+//   blankNumberLooksRight("26192158")   -> false (8 digits: a policy)
+export function blankNumberLooksRight(value) {
+  return /^[0-9]{6}$/.test(shapeText(value));
+}
+
 // Everything the form can be pre-filled with from one downloaded PDF. The
 // policy number comes from the policy PDF's file name (or the printed text),
 // the blank number from the sticker PDF, and the car number from whichever of
@@ -711,6 +751,12 @@ function fieldValue(value) {
 // other file on others, so both are read. The sticker document only gives a car
 // number when the value repeats (the plate is printed three times), so a random
 // 8-character code on the payment slip cannot win over the real plate.
+//
+// Every value is checked against the form's own shape before it is handed over
+// (8 digits for a policy number, 6 for a blank), because the two numbers can
+// never be told apart by "which file arrived first": the portal has been seen
+// saving the sticker / payment slip under the policy's name, and that file's
+// number is a blank, not a policy.
 export function pdfFields(buffer, filename) {
   let text = "";
   try {
@@ -725,19 +771,43 @@ export function pdfFields(buffer, filename) {
     ? carNumberFromText(text)
     : carNumberFromText(text, { requireRepeat: true });
 
+  const fromName = isPolicyPdf ? policyNumberFromFilename(filename) : null;
+  const fromText = policyNumberFromText(text);
+
+  let policyNumber = null;
+  let blancNumber = null;
   if (isPolicyPdf) {
-    return {
-      policyNumber: fieldValue(
-        policyNumberFromFilename(filename) || policyNumberFromText(text)
-      ),
-      carNumber: fieldValue(carNumber),
-      blancNumber: null,
-    };
+    if (policyNumberLooksRight(fromName)) {
+      policyNumber = fieldValue(fromName);
+    } else if (blankNumberLooksRight(fromName)) {
+      // A policy-looking name carrying a 6-digit value is the sticker / slip
+      // saved under the policy's name: the value belongs to the blank field.
+      blancNumber = fieldValue(fromName);
+    }
+    // The name is authoritative, but a renamed policy PDF still prints its
+    // number in full, so the text is the fallback.
+    if (!policyNumber && policyNumberLooksRight(fromText)) {
+      policyNumber = fieldValue(fromText);
+    }
+  } else {
+    if (policyNumberLooksRight(fromText)) policyNumber = fieldValue(fromText);
+    // The policy document itself is never read for a blank: only the sticker
+    // document carries the label, and a 6-digit value on the policy could be
+    // anything (an invoice row, an account fragment).
+    const sticker = stickerNumberFromText(text);
+    if (blankNumberLooksRight(sticker)) blancNumber = fieldValue(sticker);
   }
+
+  // The same number can never be both: one of them would be wrong, and the form
+  // would refuse it anyway (8 digits against 6).
+  if (policyNumber && blancNumber && policyNumber === blancNumber) {
+    blancNumber = null;
+  }
+
   return {
-    policyNumber: fieldValue(policyNumberFromText(text)),
+    policyNumber,
     carNumber: fieldValue(carNumber),
-    blancNumber: fieldValue(stickerNumberFromText(text)),
+    blancNumber,
   };
 }
 

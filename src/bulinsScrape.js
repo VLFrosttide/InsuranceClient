@@ -18,6 +18,11 @@
 // plain Node (see test/client/bulinsScrape.test.cjs), the same way
 // ./bulinsFields.js and ./desktopPdfWatch.js are.
 
+// The form's own rules for the two numbers, shared with the PDF reader so every
+// hand-off judges a value the same way (8 characters for a policy, 6 digits for
+// a blank).
+import { policyNumberLooksRight, blankNumberLooksRight } from "./pdfFields.js";
+
 export function normalize(text) {
   return String(text || "").toLowerCase().replace(/\s+/g, " ").trim();
 }
@@ -43,10 +48,26 @@ const EXACT_NAMES = {
 // pages. The policy number is also read out of the policy PDF's file name and
 // the blank number out of the sticker PDF, so these are a first guess that the
 // PDFs then confirm or correct.
+//
+// The labels can name BOTH numbers at once (one cell saying "Полица / Бланка
+// №", the same hint over both inputs), and the matched text is only a set of
+// keywords - so the value's own shape decides which number it is (a policy
+// number is 8 digits, a blank 6, see pdfFields.js) and a control is never used
+// for both. Without that, one input's value became both numbers, which is how a
+// saved walk-in ended up with the same number in both fields.
 const NUMBER_TARGETS = [
   ["PolicyNumber", ["полица", "policy", "poliçe", "police"]],
   ["BlancNumber", ["blanc", "бланка", "formul"]],
 ];
+
+// Does this value belong to that number's field? Only the two numbers are
+// shape-checked; a key that is not a number is always accepted.
+function numberValueFits(key, value) {
+  if (key === "PolicyNumber") return policyNumberLooksRight(value);
+  if (key === "BlancNumber") return blankNumberLooksRight(value);
+  return true;
+}
+
 
 // The period control's visible label. The portal has shown it under more than
 // one control name, and its value is sometimes the chosen option's TEXT
@@ -225,12 +246,18 @@ export function extractInsuranceRecord(snapshot) {
     }
   }
 
+  // One control may feed only one of the two numbers, and the value has to have
+  // that number's shape: the portal's labels can name both ("Полица / Бланка
+  // №"), and without this one input's value became BOTH numbers - a saved
+  // walk-in then showed the same number in both fields.
+  const usedNumberInputs = new Set();
   for (const [key, keywords] of NUMBER_TARGETS) {
     if (record[key]) continue;
-    let best = "";
+    let best = null;
     let bestScore = 0;
     for (const input of inputs) {
       if (!input || (input.tag && input.tag !== "input")) continue;
+      if (usedNumberInputs.has(input)) continue;
       const text = normalize(
         [input.label, input.name, input.id, input.placeholder].join(" ")
       );
@@ -243,12 +270,18 @@ export function extractInsuranceRecord(snapshot) {
       const value = inputValue(input);
       if (!value) continue;
       score += 2; // a value already present beats an empty field
+      // Where two controls both match by label, the shape says which is which:
+      // the 8-digit value is the policy, the 6-digit value the blank.
+      if (numberValueFits(key, value)) score += 4;
       if (score > bestScore) {
         bestScore = score;
-        best = value;
+        best = { input, value };
       }
     }
-    if (best) record[key] = best;
+    if (best) {
+      record[key] = best.value;
+      usedNumberInputs.add(best.input);
+    }
   }
 
   // The form's own names for the same facts. `Duration`/`Otomobil` are the
@@ -340,6 +373,11 @@ export function mergeRememberedInputs(record, entries) {
     }
     const value = rememberedValue(entry);
     if (!value) continue;
+    // A control without a stable name is remembered by the target GUESSED from
+    // its label, and a label can name both numbers ("Полица / Бланка №"). A
+    // value that does not fit that number's shape must not rewrite it: the
+    // worker's blanc edit would otherwise become the policy number.
+    if (numberValueFits(key, value) === false) continue;
     merged[key] = value;
     if (key === "StartDate") directStartDate = true;
     if (key === "ValidityMonths") {

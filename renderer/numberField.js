@@ -32,3 +32,37 @@ function extractPolicyNumber(filename) {
 function stripWhitespace(value) {
   return String(value || "").replace(/\s+/g, "");
 }
+
+// ---------------------------------------------------------------------------
+// Which number belongs to which field
+// ---------------------------------------------------------------------------
+// The form itself keeps these rules (a policy number is 8 digits, the blank
+// number 6 - the numbers this office issues), and the PDF reader, the portal
+// record and this page all use them to tell the two apart: a 6-digit value is
+// never a policy number, an 8-digit one is never a blank. The invisible
+// characters are the same ones normalizePolicyNumber (common.js) strips, so a
+// value pasted out of a PDF is judged exactly as it will be stored.
+const INVISIBLE_NUMBER_CHARS =
+  /[\u00A0\u00AD\u180E\u2000-\u200F\u2028-\u202F\u205F-\u206F\uFEFF]/g;
+
+function cleanNumber(value) {
+  return String(value || "")
+    .replace(INVISIBLE_NUMBER_CHARS, "")
+    .replace(/\s+/g, "");
+}
+
+//   policyNumberLooksRight("26170121") -> true
+//   policyNumberLooksRight("175973")   -> false (6 digits: a blank)
+// A policy number is 8 DIGITS (every number the office issues is numeric), which
+// keeps a blanc with its series glued on ("FA175973") from passing as a policy
+// number.
+function policyNumberLooksRight(value) {
+  return /^[0-9]{8}$/.test(cleanNumber(value));
+}
+
+//   blankNumberLooksRight("175973")    -> true
+//   blankNumberLooksRight("26170121")  -> false (8 digits: a policy)
+function blankNumberLooksRight(value) {
+  return /^[0-9]{6}$/.test(cleanNumber(value));
+}
+

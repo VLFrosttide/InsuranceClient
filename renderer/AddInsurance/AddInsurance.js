@@ -1230,6 +1230,13 @@ function restoreFormDraftFields() {
   for (const [id, value] of Object.entries(draft.fields)) {
     const input = document.getElementById(id);
     if (!input || !input.isConnected) continue;
+    // A draft keeps what THIS form held. A number that does not fit its field
+    // (a draft made before the numbers were read correctly, or another
+    // walk-in's) must not come back and block the PDFs' values.
+    if (BULINS_NUMBER_INPUTS.has(id) && !numberValueFitsInput(id, value)) {
+      logNumbers(`draft ${id} "${value}" does not fit the field; not restored`);
+      continue;
+    }
     if (input.tagName === "SELECT") {
       const option = Array.from(input.options || []).find(
         (item) => String(item.value) === String(value)
@@ -1240,6 +1247,12 @@ function restoreFormDraftFields() {
       input.checked = value === true;
     } else {
       input.value = value == null ? "" : String(value);
+    }
+    // A restored number is still not the worker's own typing: the PDFs are the
+    // authority for the policy / blank / car numbers, so a value read a moment
+    // later may correct it (autoFillNumber only overwrites what it wrote).
+    if (BULINS_NUMBER_INPUTS.has(id)) {
+      autoFilledNumbers.set(id, stripWhitespace(input.value));
     }
     restored = true;
   }
@@ -1329,6 +1342,38 @@ function autoFillNumber(id, value) {
   if (input.value !== text) input.value = text;
   autoFilledNumbers.set(id, text);
   return true;
+}
+
+// Whether a value has the shape of the field it is meant for. A policy number
+// is 8 digits and the blank number 6 digits (the numbers this office issues;
+// see numberField.js), so a value read from the wrong place - a sticker/slip
+// saved under the policy's name, a portal record that named both numbers the
+// same - can never land in the other field.
+function numberValueFitsInput(id, value) {
+  if (id === "PolicyNumberInput") return policyNumberLooksRight(value);
+  if (id === "BlancNumberInput") return blankNumberLooksRight(value);
+  return true;
+}
+
+// One persisted line per number hand-off (userData/logs/network.log), so a
+// report of "the numbers were wrong" can be answered from the field itself.
+function logNumbers(message) {
+  try {
+    if (typeof logEvent === "function") logEvent("numbers", String(message || ""));
+  } catch (err) {
+    // Logging must never break the form.
+  }
+}
+
+// Write a number only when it fits its field; a value that fits neither number
+// is left out (the worker types it) instead of sitting in the wrong box.
+function autoFillNumberIfFits(id, value) {
+  if (!value) return false;
+  if (!numberValueFitsInput(id, value)) {
+    logNumbers(`${id} "${stripWhitespace(value)}" does not fit the field`);
+    return false;
+  }
+  return autoFillNumber(id, value);
 }
 
 // Trim all whitespace the moment a value is pasted into the car / policy /
@@ -2644,7 +2689,7 @@ async function addFiles(fileList) {
         size: file.size,
         base64,
       });
-      prefillPolicyNumberFromFilename(file.name);
+      prefillNumbersFromFilename(file.name);
     } catch (err) {
       console.error("Failed to read dropped file:", err);
     }
@@ -2710,25 +2755,39 @@ function stopDesktopPdfWatch() {
   });
 }
 
-// Pre-fill the policy-number field from a policy PDF filename. The insurer
-// names one of the policy PDFs "BG_02_ FI<policy>.pdf", so the policy number
-// can be read straight out of the filename (the "FI" marker is stripped — see
-// extractPolicyNumber in numberField.js). Only fills the field when a number
-// is actually found and leaves any typed value untouched otherwise.
-function prefillPolicyNumberFromFilename(filename) {
-  autoFillNumber("PolicyNumberInput", extractPolicyNumber(filename));
+// Pre-fill a number from a PDF's file name. The insurer names the policy PDF
+// "BG_02_ FI<policy>.pdf", so the policy number can be read straight out of the
+// name (the "FI" marker is stripped - see extractPolicyNumber in
+// numberField.js). The portal has also been seen saving the sticker / payment
+// slip under the policy's name: a 6-digit value there is the BLANK number, not
+// a policy number, so the shape decides which field it goes to. Only fills a
+// field when a number is actually found and leaves a typed value untouched.
+function prefillNumbersFromFilename(filename) {
+  const number = extractPolicyNumber(filename);
+  if (!number) return;
+  if (policyNumberLooksRight(number)) {
+    autoFillNumber("PolicyNumberInput", number);
+    return;
+  }
+  if (blankNumberLooksRight(number)) {
+    autoFillNumber("BlancNumberInput", number);
+    logNumbers(`"${filename}" carried the blank number ${number} under a policy name`);
+    return;
+  }
+  logNumbers(`"${filename}" carried "${number}", which fits neither number field`);
 }
 
 // Fill the form from the values the main process read out of the two policy
 // PDFs (see pdfFields.js): the policy number from the policy PDF's file name,
 // the car number from whichever PDF prints it, and the blank number from the
 // sticker PDF. Each field arrives as soon as its PDF has been downloaded, in
-// email and walk-in mode alike.
+// email and walk-in mode alike. A value that does not fit its field is not
+// written at all: the worker types it instead of saving it in the wrong box.
 function applyPdfFields(fields) {
   if (!fields) return;
-  autoFillNumber("PolicyNumberInput", fields.policyNumber);
+  autoFillNumberIfFits("PolicyNumberInput", fields.policyNumber);
   autoFillNumber("CarNumberInput", fields.carNumber);
-  autoFillNumber("BlancNumberInput", fields.blancNumber);
+  autoFillNumberIfFits("BlancNumberInput", fields.blancNumber);
   scheduleDraftSave();
 }
 
@@ -2748,7 +2807,7 @@ function attachDesktopPdf(files) {
       size: Number(file.size) || 0,
       base64: file.base64,
     });
-    prefillPolicyNumberFromFilename(file.filename);
+    prefillNumbersFromFilename(file.filename);
     added += 1;
   }
   if (added) {
@@ -3695,6 +3754,27 @@ function bulinsPrefillValues(record) {
     if (text && BULINS_NUMBER_INPUTS.has(id)) text = stripWhitespace(text);
     if (text) values[id] = text;
   }
+  // The same number can never be both. The portal's labels name both numbers at
+  // once ("Полица / Бланка №"), so its record could carry one value under both
+  // keys - which is how a walk-in form showed the same number in both fields and
+  // could then never auto-save. The shape decides which field keeps it: an
+  // 8-digit value is the policy, a 6-digit one the blank; the other field stays
+  // empty for the worker (or the PDFs) to fill.
+  const policy = values.PolicyNumberInput;
+  const blanc = values.BlancNumberInput;
+  if (policy && blanc && policy === blanc) {
+    const policyFits = policyNumberLooksRight(policy);
+    const blancFits = blankNumberLooksRight(blanc);
+    if (blancFits && !policyFits) {
+      delete values.PolicyNumberInput;
+    } else {
+      delete values.BlancNumberInput;
+    }
+    logNumbers(
+      `portal record gave the same number (${policy}) for the policy and the ` +
+        `blank; kept it as ${values.PolicyNumberInput ? "the policy number" : "the blank number"}`
+    );
+  }
   return values;
 }
 
@@ -3754,6 +3834,7 @@ function applyBulinsPrefill(record, suspicious = []) {
     // it wrote itself).
     if (BULINS_NUMBER_INPUTS.has(id)) {
       autoFilledNumbers.set(id, stripWhitespace(input.value));
+      markNumberIfItDoesNotFit(input, id);
     }
   }
   if (typeof autofillPrice === "function") autofillPrice();
@@ -3771,6 +3852,16 @@ function applyBulinsResult(record) {
     const input = document.getElementById(id);
     if (!input) continue;
     if (workerTypedInputs.has(id)) continue; // the worker's own value stays
+    // A portal number that does not fit its field is a mis-read label, not a
+    // correction: the value already there (a PDF's, or the worker's) is kept and
+    // the mismatch is written to the log.
+    if (BULINS_NUMBER_INPUTS.has(id) && !numberValueFitsInput(id, value)) {
+      logNumbers(
+        `${id} "${stripWhitespace(value)}" from the portal does not fit the field; ` +
+          "kept the form's value"
+      );
+      continue;
+    }
     if (!writeBulinsValue(input, value)) continue;
     // The value was just replaced: an outline left by an earlier (wrong) value
     // no longer describes it.
@@ -3791,10 +3882,25 @@ function applyBulinsResult(record) {
 function markScanSuspect(input) {
   const field = input.closest ? input.closest(".field") : null;
   if (!field) return;
+  if (field.classList.contains("scan-suspect")) return;
   field.classList.add("scan-suspect");
   const clear = () => field.classList.remove("scan-suspect");
   input.addEventListener("input", clear);
   input.addEventListener("change", clear);
+}
+
+// A number that came from the portal but does not fit its field (a 6-digit
+// policy, a blank of 8 characters) is kept - so the worker sees what the portal
+// produced - and outlined like any other value that needs checking.
+function markNumberIfItDoesNotFit(input, id) {
+  if (!BULINS_NUMBER_INPUTS.has(id)) return;
+  if (numberValueFitsInput(id, input.value)) return;
+  const key = BULINS_PREFILL_KEYS[id];
+  if (key && !bulinsSuspectKeys.includes(key)) bulinsSuspectKeys.push(key);
+  markScanSuspect(input);
+  logNumbers(
+    `${id} "${stripWhitespace(input.value)}" from the portal does not fit the field`
+  );
 }
 
 // ---------------------------------------------------------------------------

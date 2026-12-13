@@ -337,6 +337,42 @@ function pagePdf({ content, pageResources = "/Font << /F1 5 0 R >>", compressed 
     );
   });
 
+  // --- which value goes in which field -------------------------------------
+
+  await check("a sticker saved under the policy's name gives the blank, never the policy", () => {
+    // The portal has been seen saving the sticker / payment slip under the
+    // policy's file name. Its 6-digit value is the blank - not an 8-character
+    // policy number - so it must never land in the policy field.
+    const bytes = pagePdf({ content: "BT /F1 9 Tf (Турция 34CGR718) Tj ET" });
+    eq(
+      pdfFields(bytes, "BG_02_ FI175973.pdf"),
+      { policyNumber: null, carNumber: "34CGR718", blancNumber: "175973" },
+      "6-digit policy-style name"
+    );
+  });
+
+  await check("a renamed policy PDF still gives its printed policy number", () => {
+    // A name Windows appended to (" (1)") is not an 8-character number, so the
+    // printed BG/02/FI value is used instead.
+    const bytes = pagePdf({ content: "BT /F1 9 Tf (BG/02/FI26192158) Tj ET" });
+    eq(
+      pdfFields(bytes, "BG_02_ FI26192158 (1).pdf"),
+      { policyNumber: "26192158", carNumber: null, blancNumber: null },
+      "name with a suffix"
+    );
+  });
+
+  await check("the same value is never both the policy and the blank", () => {
+    // A 6-digit number printed after BG/02/FI is not a policy number; it may
+    // only become the blank (and then only as the sticker value).
+    const bytes = pagePdf({
+      content: "BT /F1 9 Tf (STICKER BG/02/FI175973 175973 175973) Tj ET",
+    });
+    const fields = pdfFields(bytes, "8a15af00-0007-432b-826f-ec20ecc434d2.pdf");
+    eq(fields.policyNumber, null, "a 6-digit number is not a policy number");
+    eq(fields.blancNumber, "175973", "it is the blank");
+  });
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 })();

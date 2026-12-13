@@ -26,11 +26,19 @@ kept while the worker types.
 Rules:
 
 - **The key names the policy**, so a draft can never move to another customer.
-  Reopening a different email or request starts empty.
+  Reopening a different email or request starts empty. A walk-in has no id of
+  its own, so its draft is dropped by the dashboard whenever a NEW walk-in
+  starts (the add button, an auto-save hand-off, a scanned walk-in or the PDF
+  watcher hand-off, `clearWalkInDraft` in WorkPage.js) - a Back/reopen of the
+  same form keeps it.
 - **A draft beats the pre-fills.** The broker request, the scan, the portal's
   own result page and the PDF watcher only fill fields that are still empty;
   the restored draft is applied after them, so the worker's own earlier edit
   wins.
+- **A restored number is still checked.** The policy / blank / car numbers must
+  have the form's shape (a policy number is 8 digits, the blank 6); a restored
+  value that does not fit is left out, and a restored number may still be
+  corrected by the PDFs (it is not the worker's typing).
 - **The restored values are sent to the portal again.** The draft is restored
   after the form's portal baseline is taken, so they are not mistaken for the
   form's starting values.

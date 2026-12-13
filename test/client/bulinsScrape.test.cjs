@@ -409,6 +409,68 @@ const CLIENT_PAGE = {
     eq(mergeVisitRecords(null), {}, "no records");
   });
 
+  await check("one control never becomes both numbers", () => {
+    // The portal's labels can name both numbers at once (a shared <label>, the
+    // same hint over the pair, "Полица / Бланка №"). Without the shape check and
+    // the one-control rule, the first input's value became BOTH keys - a saved
+    // walk-in then showed the same number in both fields and could not auto-save.
+    const shared = "Полица / Бланка №";
+    const record = extractInsuranceRecord({
+      inputs: [
+        { tag: "input", label: "", name: "", id: "", placeholder: shared, value: "175973" },
+        { tag: "input", label: "", name: "", id: "", placeholder: shared, value: "26192158" },
+      ],
+    });
+    eq(record.PolicyNumber, "26192158", "the 8-character value is the policy");
+    eq(record.BlancNumber, "175973", "the 6-digit value is the blank");
+    ok(record.PolicyNumber !== record.BlancNumber, "never the same value twice");
+  });
+
+  await check("a shared label in the other order still maps by shape", () => {
+    const shared = "Полица / Бланка №";
+    const record = extractInsuranceRecord({
+      inputs: [
+        { tag: "input", label: "", name: "", id: "", placeholder: shared, value: "26192158" },
+        { tag: "input", label: "", name: "", id: "", placeholder: shared, value: "175973" },
+      ],
+    });
+    eq(record.PolicyNumber, "26192158", "policy");
+    eq(record.BlancNumber, "175973", "blank");
+  });
+
+  await check("a remembered blank edit cannot rewrite the policy number", () => {
+    // A control without a stable name is remembered by the target guessed from
+    // its label, and the label named both numbers - so the worker's blanc edit
+    // arrived as target "PolicyNumber". Its shape keeps it out of that field.
+    const merged = mergeRememberedInputs({ PolicyNumber: "26192158" }, [
+      {
+        key: "l:полица / бланка №|input|text",
+        name: "",
+        id: "",
+        tag: "input",
+        type: "text",
+        value: "175973",
+        target: "PolicyNumber",
+      },
+    ]);
+    eq(merged.PolicyNumber, "26192158", "the policy number is untouched");
+    ok(!("BlancNumber" in merged), "no blanc is invented from the guess");
+  });
+
+  await check("a remembered policy edit still reaches the policy number", () => {
+    const merged = mergeRememberedInputs({}, [
+      {
+        key: "n:result.policy",
+        name: "result.policy",
+        tag: "input",
+        type: "text",
+        value: "26170121",
+        target: "PolicyNumber",
+      },
+    ]);
+    eq(merged.PolicyNumber, "26170121", "the worker's own policy number");
+  });
+
   console.log(`\nbulinsScrape: ${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 })();

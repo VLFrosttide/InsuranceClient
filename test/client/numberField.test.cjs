@@ -22,6 +22,7 @@ vm.runInContext(
   { filename: "numberField.js" }
 );
 const { extractPolicyNumber, stripWhitespace } = CTX;
+const { policyNumberLooksRight, blankNumberLooksRight } = CTX;
 
 // --- tiny assert helper ------------------------------------------------------
 let passed = 0;
@@ -88,6 +89,33 @@ function eq(actual, expected, label) {
     eq(stripWhitespace(""), "", "empty");
     eq(stripWhitespace(undefined), "", "undefined");
     eq(stripWhitespace(null), "", "null");
+  });
+
+  // --- which number belongs to which field ---------------------------------
+
+  check("a policy number is 8 digits", () => {
+    eq(policyNumberLooksRight("26170121"), true, "eight digits");
+    eq(policyNumberLooksRight("26 170 121"), true, "grouped spaces are ignored");
+    eq(policyNumberLooksRight("2617012"), false, "seven characters");
+    eq(policyNumberLooksRight("261701211"), false, "nine characters");
+    eq(policyNumberLooksRight("175973"), false, "a 6-digit blank is never a policy");
+    eq(policyNumberLooksRight("FA175973"), false, "a blanc with its series glued on");
+    eq(policyNumberLooksRight(""), false, "empty");
+  });
+
+  check("a blank number is exactly 6 digits", () => {
+    eq(blankNumberLooksRight("175973"), true, "six digits");
+    eq(blankNumberLooksRight("175 973"), true, "grouped spaces are ignored");
+    eq(blankNumberLooksRight("17597"), false, "five digits");
+    eq(blankNumberLooksRight("26170121"), false, "an 8-character policy is never a blank");
+    eq(blankNumberLooksRight("17597A"), false, "not all digits");
+    eq(blankNumberLooksRight(""), false, "empty");
+  });
+
+  check("invisible characters do not change the shape", () => {
+    // A value pasted out of a PDF can carry a zero-width space / NBSP.
+    eq(policyNumberLooksRight("26170121\u200B"), true, "zero-width space");
+    eq(blankNumberLooksRight("\u00A0175973\u00A0"), true, "non-breaking spaces");
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);

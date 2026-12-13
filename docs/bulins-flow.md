@@ -212,6 +212,15 @@ the card again - an email card cannot be clicked twice, it is already claimed.
   name and the blank number from the sticker PDF; each field arrives as soon as
   its PDF has been downloaded. A broker request attaches its PDFs just like an
   email card.
+* **A number is accepted only in its own shape, and only once.** A policy number
+  is 8 digits and the blank number 6 (the numbers this office issues), and one
+  control may feed only one of them. The portal's labels can name both numbers at
+  once ("Полица / Бланка №"), and its download has been seen naming the
+  sticker / payment slip like the policy (`BG_02_ FI<number>.pdf`): the shape is
+  what decides the field, so a 6-digit value never becomes a policy number and
+  the two fields can never hold the same value. A portal value that does not fit
+  its field never replaces a good one; it is outlined (or left out) and written
+  to `network.log`.
 * **The broker's own files never come back to them.** The registration
   certificate is printed and viewed; the attachments are the policy/invoice PDFs
   the portal downloads to the Desktop. Both an email and a broker request use
