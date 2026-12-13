@@ -85,13 +85,14 @@ the card again - an email card cannot be clicked twice, it is already claimed.
   numbers of a policy made in the new visit replace the earlier visit's numbers;
   a value the worker typed on the form is never overwritten. An empty field is
   filled as usual.
-* **The certificate step is not repeated.** The picker's own buttons print and
-  open; once the form is up, the header button goes straight to the portal. The
-  claim/lease stays with the page throughout. The picker is the attachment list
-  itself: clicking a file chooses it (accent outline) and opens it; the blue
-  Print button **in the picture viewer** marks it as the certificate (✓), prints
-  it and opens Bulins. The panel's blue button does the same for the chosen file
-  and stays as the fallback.
+* **The certificate step is not repeated.** Once the form is up, the header
+  button goes straight to the portal. The claim/lease stays with the page
+  throughout. The picker is the attachment list itself: clicking a picture
+  chooses it (accent outline) and opens its viewer. The **blue Print button that
+  already exists in the viewer** prints the picture (opening its print window),
+  marks it as the certificate (✓) and opens Bulins. The certificate step adds no
+  other print button; the panel keeps only "Open without printing" and "Fill it
+  in myself".
 * **The Desktop watcher is started again** for the new visit, because it stops
   itself once it has the first policy/invoice PDFs (see `ScanDesktopPdfsOnce`).
   The new files are printed/attached exactly like the first visit's.

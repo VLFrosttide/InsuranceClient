@@ -368,12 +368,6 @@ const CERTIFICATE_MODE = (() => {
 // attachments go back to being ordinary files with an ordinary Print button.
 let certificatePicking = CERTIFICATE_MODE;
 
-// Printing the certificate is the worker's check before Bulins opens: the picked
-// file is sent to the office printer (silently, like every paper copy) and Bulins
-// is opened only once a copy really came out. The "open without printing" link
-// next to the button is the way forward when the printer is broken.
-const PRINT_CERTIFICATE_FOR_REAL = true;
-
 // Set while the Bulins view is over this page, so its close event is acted on
 // only by the flow that opened it.
 let certificateOpened = false;
@@ -1351,7 +1345,9 @@ function renderEmailAttachment(att, messageId) {
   // Print the attachment, whether it is a picture or a PDF/document. It stays
   // disabled until the bytes have actually arrived. Only files with an id can
   // be fetched from the server, so a nameless placeholder gets no button.
-  if (entry) {
+  // A picture in certificate mode gets NO button here: the blue Print that
+  // already exists in its viewer is the one that prints/marks/opens Bulins.
+  if (entry && (!certificatePicking || !isImageAttachment(att))) {
     const printBtn = el("button", t("add.printFile"), {
       class: "secondary small attachment-print",
       type: "button",
@@ -1451,16 +1447,19 @@ function requestDocumentRow(request, document) {
   }
   item.appendChild(name);
 
-  // The request's file keeps its ordinary Print button: the certificate is
-  // accepted from the picture viewer's blue button (or the panel's).
-  const printBtn = el("button", t("requests.print"), {
-    class: "secondary small",
-    type: "button",
-  });
-  printBtn.addEventListener("click", () => {
-    void printRequestDocument(request.id, document);
-  });
-  item.appendChild(printBtn);
+  // The request's file keeps its ordinary Print button, except a picture in
+  // certificate mode: its viewer's existing blue Print is the one that prints,
+  // marks and opens Bulins.
+  if (!certificatePicking || !isImage) {
+    const printBtn = el("button", t("requests.print"), {
+      class: "secondary small",
+      type: "button",
+    });
+    printBtn.addEventListener("click", () => {
+      void printRequestDocument(request.id, document);
+    });
+    item.appendChild(printBtn);
+  }
 
   loadRequestDocumentBytes(request.id, document, item);
   return item;
@@ -2591,9 +2590,8 @@ async function printViewerImage() {
     // older preview path, the attachment chosen by the last click is used.
     if (certificatePicking) {
       const choice = viewerCertificateItem || certificateChoice;
-      if (!choice) {
-        // Never fall through to a plain print here: that looked like a dead
-        // button because it printed silently and never opened Bulins.
+      const choiceId = Number(choice && choice.item && choice.item.id);
+      if (!choice || !Number.isInteger(choiceId) || choiceId <= 0) {
         toast(t("pickCert.pickFirst"), "info");
         return;
       }
@@ -2601,16 +2599,33 @@ async function printViewerImage() {
         toast(t("serverError"), "error");
         return;
       }
-      selectCertificate(choice.kind, choice.item);
-      if (!certificateChoice) {
-        toast(t("pickCert.pickFirst"), "info");
+      if (!(window.bridge && typeof window.bridge.PrintImage === "function")) {
+        toast(t("email.printFailed"), "error");
         return;
       }
+      // The EXISTING print path of this viewer: it opens the print window with
+      // the picture (rotated as it is shown) and sends it to the printer. The
+      // certificate step must not add another print button or a second print.
+      const result = await window.bridge.PrintImage(ViewerImage.src);
+      if (!result || !result.ok) {
+        if (result && result.cancelled) {
+          toast(t("email.printCancelled"), "info");
+        } else {
+          const reason = (result && result.error) || "unknown error";
+          console.error("PrintImage failed:", reason);
+          toast(t("email.printFailed"), "error");
+        }
+        // Keep the viewer open: the worker can try the same button again.
+        return;
+      }
+
+      // Only a copy that really came out accepts the file as the certificate.
+      selectCertificate(choice.kind, choice.item);
+      certificateConfirmedKey = certificateKey(choice.kind, choice.item.id);
+      applyCertificateMarks();
       closeImageViewer();
-      // Say it is working: the certificate handler can wait for the bytes or
-      // for the printer, and the viewer is already gone.
-      toast(t("pickCert.printing"), "info");
-      await certificateOpenHandler({ print: true });
+      // Bulins opens without printing again - the print above is the copy.
+      await certificateOpenHandler();
       return;
     }
     if (window.bridge && typeof window.bridge.PrintImage === "function") {
@@ -4188,74 +4203,9 @@ function setupPresenceSocket() {
 // ---------------------------------------------------------------------------
 // The rest of the page - the email, every attachment with its viewer, the reply
 // box, a request's file list - is untouched. The attachments THEMSELVES are the
-// picker: clicking one selects it (see selectCertificate) and the blue button
-// marks it as the certificate, prints it and opens Bulins.
-
-// An email attachment's bytes are fetched lazily over the WebSocket, so this
-// waits for the reply and asks again if the request was lost.
-async function certificateEmailBytes(choice, timeoutMs = 120000) {
-  const started = Date.now();
-  while (Date.now() - started < timeoutMs) {
-    const entry = emailAttachmentEntries.get(choice.id) || null;
-    if (entry && entry.base64) {
-      return {
-        filename:
-          choice.filename || (entry.att && entry.att.filename) || "",
-        mimeType:
-          choice.mimeType ||
-          (entry.att && entry.att.mimeType) ||
-          "application/octet-stream",
-        base64: entry.base64,
-      };
-    }
-    if (entry && !entry.inFlight && !entry.requested && !entry.gaveUp) {
-      // Ask once; the page's own retry timer takes over if the reply is lost.
-      if (emailSocket && emailSocket.isReady()) requestAttachment(entry);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 250));
-  }
-  return null;
-}
-
-// A request's file comes from the server's document endpoint - the same one
-// its preview and Print button use - and is kept in the shared cache.
-async function certificateRequestBytes(choice) {
-  const cached = requestDocumentBytes.get(Number(choice.id));
-  if (cached) {
-    return {
-      filename: choice.filename || "",
-      mimeType: choice.mimeType || "application/octet-stream",
-      base64: cached,
-    };
-  }
-  if (!OpenedFromRequest || !PendingRequest || PendingRequest.id == null) {
-    return null;
-  }
-  try {
-    const data = await api(
-      `/requests/${PendingRequest.id}/documents/${choice.id}`
-    );
-    const file = data && data.document;
-    if (!file || !file.base64) return null;
-    requestDocumentBytes.set(Number(choice.id), file.base64);
-    return {
-      filename: file.filename || choice.filename || "",
-      mimeType:
-        file.mimeType || choice.mimeType || "application/octet-stream",
-      base64: file.base64,
-    };
-  } catch (err) {
-    console.warn("Failed to load the request's certificate:", err);
-    return null;
-  }
-}
-
-async function certificateChoiceBytes(choice = certificateChoice) {
-  if (!choice) return null;
-  return choice.kind === "request"
-    ? certificateRequestBytes(choice)
-    : certificateEmailBytes(choice);
-}
+// picker: clicking one selects it (see selectCertificate), and the blue Print
+// button that ALREADY lives in the picture viewer prints it, marks it as the
+// certificate and opens Bulins. The picker adds no print button of its own.
 
 function setupCertificateMode() {
   if (!CERTIFICATE_MODE) return;
@@ -4272,8 +4222,6 @@ function setupCertificateMode() {
 
   const actions = el("div", null, { class: "cert-panel-actions" });
   const status = el("p", "", { class: "cert-panel-status muted" });
-  const continueBtn = el("button", t("pickCert.printOpen"), { type: "button" });
-  continueBtn.disabled = true;
   // The printer can be out of paper, offline or out of toner: the worker must be
   // able to get on with the policy. The paper copy is then printed by hand.
   const skipBtn = el("button", t("pickCert.openWithoutPrint"), {
@@ -4286,71 +4234,25 @@ function setupCertificateMode() {
     type: "button",
     class: "secondary small",
   });
-  actions.append(continueBtn, skipBtn, fillBtn);
+  actions.append(skipBtn, fillBtn);
 
   // The attachments themselves carry the choice (see selectCertificate); this
-  // keeps the panel's status line and blue button in step with it.
+  // keeps the panel's status line in step with it. There is deliberately NO
+  // print button here: the picture viewer's existing blue Print button is the
+  // one that prints, marks the certificate and opens Bulins.
   certificatePanelUpdate = () => {
-    if (certificateChoice) {
-      continueBtn.disabled = false;
-      status.textContent = fmt(t("pickCert.selected"), {
-        name: certificateChoice.filename || t("email.attachment"),
-      });
-    } else {
-      continueBtn.disabled = true;
-      status.textContent = "";
-    }
+    status.textContent = certificateChoice
+      ? fmt(t("pickCert.selected"), {
+          name: certificateChoice.filename || t("email.attachment"),
+        })
+      : "";
   };
 
-  // The flow: print the chosen certificate, mark it as the correct one, open
-  // Bulins in a view over this page, and come back to this form once it closes -
-  // the email/request, its files and the claim/lease never leave this page.
-  certificateOpenHandler = async ({ print }) => {
-    const choice = certificateChoice;
-    if (print && !choice) return;
-    continueBtn.disabled = true;
-    skipBtn.disabled = true;
-
-    let bytes = null;
-    if (choice) {
-      status.textContent = t("pickCert.checking");
-      bytes = await certificateChoiceBytes(choice);
-    }
-    if (choice && !bytes) {
-      status.textContent = t("pickCert.unavailable");
-      continueBtn.disabled = false;
-      skipBtn.disabled = false;
-      return;
-    }
-
-    if (print && PRINT_CERTIFICATE_FOR_REAL) {
-      status.textContent = t("pickCert.printing");
-      let printed = null;
-      try {
-        printed = await window.bridge.PrintAttachment(bytes);
-      } catch (err) {
-        printed = { ok: false, error: String((err && err.message) || err) };
-      }
-      if (!printed || !printed.ok) {
-        // Nothing came out: the file is not accepted as the certificate.
-        certificateConfirmedKey = null;
-        applyCertificateMarks();
-        status.textContent =
-          printed && printed.cancelled
-            ? t("pickCert.notPrinted")
-            : t("pickCert.printFailed");
-        continueBtn.disabled = false;
-        skipBtn.disabled = false;
-        return;
-      }
-    }
-
-    // The blue button was pressed on this file: it is the correct one.
-    if (choice) {
-      certificateConfirmedKey = certificateKey(choice.kind, choice.id);
-      applyCertificateMarks();
-    }
-
+  // Opening Bulins is all this handler does now. Printing already happened in
+  // the picture viewer through the blue Print button that was already there
+  // (with its print window); printing again here would just be a second print
+  // button by another name.
+  certificateOpenHandler = async () => {
     status.textContent = t("pickCert.opening");
     let started = null;
     // Set before the call: the view can be closed the moment it opens.
@@ -4361,8 +4263,8 @@ function setupCertificateMode() {
         // values this form already holds (see bulinsSwitchContext).
         started = await window.bridge.BulinsOpen(bulinsSwitchContext());
       } else {
-        // The certificate is printed and never attached: the broker's own paper
-        // must not come back to them (only the policy/invoice PDFs do).
+        // The certificate itself is never attached: the broker's own paper must
+        // not come back to them (only the policy/invoice PDFs do).
         started = await window.bridge.BulinsStart({
           mode: "email",
           email: {
@@ -4380,11 +4282,7 @@ function setupCertificateMode() {
     }
     if (!started || !started.ok) {
       certificateOpened = false;
-      certificateConfirmedKey = null;
-      applyCertificateMarks();
       status.textContent = (started && started.error) || t("serverError");
-      continueBtn.disabled = false;
-      skipBtn.disabled = false;
       return;
     }
 
@@ -4393,11 +4291,8 @@ function setupCertificateMode() {
     status.textContent = "";
   };
 
-  continueBtn.addEventListener("click", () => {
-    if (certificateOpenHandler) void certificateOpenHandler({ print: true });
-  });
   skipBtn.addEventListener("click", () => {
-    if (certificateOpenHandler) void certificateOpenHandler({ print: false });
+    if (certificateOpenHandler) void certificateOpenHandler();
   });
   fillBtn.addEventListener("click", () => {
     leaveCertificateMode();

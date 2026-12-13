@@ -168,12 +168,15 @@ check("the attachments themselves are the certificate picker", () => {
   );
   const setup = fnBody(FORM, "setupCertificateMode");
   ok(!setup.includes('type: "radio"'), "there is no separate radio list");
-  ok(setup.includes("certificateChoiceBytes"), "the blue button prints the chosen file");
-  ok(setup.includes("certificateConfirmedKey"), "the chosen file is marked as the correct one");
+  ok(
+    !setup.includes('t("pickCert.printOpen")'),
+    "the picker adds no print button of its own"
+  );
   ok(
     setup.includes("window.bridge.BulinsOpen(bulinsSwitchContext())"),
     "a request goes back to the portal with its lease and values"
   );
+  ok(FORM.includes("certificateConfirmedKey"), "the certificate mark is kept");
   const viewerPrint = fnBody(FORM, "printViewerImage");
   ok(viewerPrint.includes("if (certificatePicking)"), "the viewer knows the picker");
   ok(
@@ -182,13 +185,26 @@ check("the attachments themselves are the certificate picker", () => {
   );
   ok(viewerPrint.includes("pickCert.pickFirst"), "a click with no chosen file says so");
   ok(
+    viewerPrint.includes("window.bridge.PrintImage(ViewerImage.src)"),
+    "the existing print window is the print path"
+  );
+  ok(
+    viewerPrint.indexOf("window.bridge.PrintImage(ViewerImage.src)") <
+      viewerPrint.indexOf("certificateConfirmedKey"),
+    "the picture is printed before it is accepted as the certificate"
+  );
+  ok(
     viewerPrint.indexOf("certificatePicking") <
       viewerPrint.indexOf("window.bridge.PrintImage"),
     "the certificate never falls through to a plain print"
   );
   ok(
-    viewerPrint.includes("certificateOpenHandler({ print: true })"),
-    "the viewer's blue Print button accepts the certificate and opens Bulins"
+    viewerPrint.includes("certificateOpenHandler()"),
+    "the viewer's blue Print button opens Bulins"
+  );
+  ok(
+    !viewerPrint.includes("PrintAttachment"),
+    "the certificate step does not print a second time"
   );
 });
 
@@ -246,8 +262,7 @@ check("a scan is queued, and asked about - never forced", () => {
   ok(init.includes("askPendingScans();"), "queued scans are asked about on load");
 });
 
-check("the certificate is printed for real, with a way past a broken printer", () => {
-  ok(FORM.includes("const PRINT_CERTIFICATE_FOR_REAL = true;"), "printing is on");
+check("the viewer's existing blue Print is the certificate trigger", () => {
   ok(
     FORM.includes("return wanted && !!(PendingEmail || PendingRequest);"),
     "requests use the same certificate picker"
@@ -257,8 +272,18 @@ check("the certificate is printed for real, with a way past a broken printer", (
   ok(body.includes("pickCert.fillMyself"), "the in-app form stays reachable");
   ok(body.includes("BulinsStart("), "the portal is opened from this page");
   ok(body.includes('mode: "email"'), "with the email it belongs to");
+  ok(!body.includes('t("pickCert.printOpen")'), "the picker adds no print button");
+  ok(!body.includes("PrintAttachment"), "the picker does not print a second time");
+  ok(!FORM.includes("PRINT_CERTIFICATE_FOR_REAL"), "there is no second print path");
   ok(!body.includes("certificate: bytes"), "the certificate is printed, never attached or sent");
-  ok(body.includes("PRINT_CERTIFICATE_FOR_REAL"), "the printer check runs before the portal opens");
+  ok(
+    FORM.includes("if (entry && (!certificatePicking || !isImageAttachment(att)))"),
+    "a picture in certificate mode gets no extra print button"
+  );
+  ok(
+    FORM.includes("if (!certificatePicking || !isImage)"),
+    "a request picture in certificate mode gets no extra print button"
+  );
 });
 
 check("the form comes back when the portal closes, and deletes the scan on save", () => {
