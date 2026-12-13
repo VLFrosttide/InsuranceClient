@@ -114,8 +114,8 @@ function cutBlock(source, startMarker, endMarker = "\n}") {
   await check("the attachment print says what it actually received", () => {
     const block = cutBlock(
       main,
-      'ipcMain.handle("PrintAttachment", async (event, file) => {',
-      "\n});"
+      "async function PrintAttachmentFile(file)",
+      "\n}"
     );
     ok(block.includes("Request for"), "the request is logged");
     ok(block.includes("approxKb"), "with its size, so missing bytes are visible");
@@ -189,7 +189,13 @@ function cutBlock(source, startMarker, endMarker = "\n}") {
   // -------------------------------------------------------------------------
   console.log("\nPrinting a request document");
 
-  const WP_BLOCK = cutBlock(workpage, "const requestDocumentFiles = new Map();");
+  const WP_START = workpage.indexOf("const requestDocumentFiles = new Map();");
+  const WP_END = workpage.indexOf("// The client/vehicle facts the BrokerClient");
+  ok(
+    WP_START >= 0 && WP_END > WP_START,
+    "the request-document printing block is found"
+  );
+  const WP_BLOCK = workpage.slice(WP_START, WP_END);
 
   function workpageContext(bridge) {
     const ctx = {
@@ -291,7 +297,8 @@ function cutBlock(source, startMarker, endMarker = "\n}") {
 
   await check("a failed print in the form points at the file too", () => {
     ok(
-      add.includes('toast(`${t("add.printFailed")} - ${t("add.printFailedHint")}`, "error")'),
+      add.includes('toast(`${t("add.printFailed")} - ${t("add.printFailedHint")}`, "error")') ||
+        common.includes('toast(`${t("add.printFailed")} - ${t("add.printFailedHint")}`, "error")'),
       "the failure toast carries the hint"
     );
   });

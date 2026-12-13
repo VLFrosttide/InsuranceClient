@@ -158,6 +158,16 @@ export class BulinsController {
     this.retriedUrls = new Set();
     this.downloadBound = false;
     this.publishedDownloads = { policy: false, invoice: false };
+    // What the worker typed straight into the portal, kept for the visit:
+    // moving between the portal's own pages (or back to the form and into the
+    // portal again) types it back in. Memory only - never written to disk.
+    this.rememberedInputs = new Map();
+    // The fields the form supplied on a resumed visit: its value wins over an
+    // older remembered one until the worker edits that field in the portal.
+    this.formSuppressed = new Set();
+    // One close at a time: the renderer's BulinsClose and the injected button
+    // can both arrive (see closeWithScrape).
+    this.closingPromise = null;
   }
 
   getState() {
@@ -254,6 +264,73 @@ export class BulinsController {
     if (this.context) this.context.nonTurk = this.nonTurk;
     this.log("[Bulins]", `non-Turk: ${this.nonTurk ? "yes" : "no"}`);
     return { ok: true, nonTurk: this.nonTurk };
+  }
+
+  /**
+   * What the worker typed straight into a portal page (sent by the injected
+   * script for the worker's own edits only). Kept by control identity - the
+   * portal's stable `name`, then `id`, then the visible label - so the same
+   * field is typed back in on the next page, or when the visit is resumed from
+   * the form. Memory only: a portal value is never written to disk.
+   */
+  rememberInputs(list) {
+    if (!Array.isArray(list)) return { ok: false };
+    for (const raw of list.slice(0, 400)) {
+      if (!raw || typeof raw !== "object") continue;
+      const key = String(raw.key || "").trim().slice(0, 300);
+      if (!key) continue;
+      const type = String(raw.type || "").slice(0, 20);
+      const record = {
+        key,
+        name: String(raw.name || "").slice(0, 200),
+        id: String(raw.id || "").slice(0, 200),
+        tag: String(raw.tag || "").slice(0, 20),
+        type,
+        label: String(raw.label || "").slice(0, 300),
+        value: String(raw.value == null ? "" : raw.value).slice(0, 2000),
+        selectedText: String(raw.selectedText || "").slice(0, 500),
+        checked: raw.checked === true,
+        target: String(raw.target || "").slice(0, 80),
+        group: String(raw.group || "").slice(0, 220),
+      };
+      // A cleared text/select is remembered as such: it must stay empty on the
+      // next page even when the form still has an older value for it.
+      record.cleared =
+        type !== "checkbox" && type !== "radio" && record.value === "";
+
+      // A radio group holds one value: picking another option drops the old
+      // entry instead of leaving two answers for the same group.
+      if (record.group && record.checked) {
+        for (const [oldKey, old] of this.rememberedInputs) {
+          if (oldKey !== key && old && old.group === record.group) {
+            this.rememberedInputs.delete(oldKey);
+          }
+        }
+      }
+      // Re-insert so the newest edit is also the last to be dropped when the
+      // map is at its bound.
+      this.rememberedInputs.delete(key);
+      this.rememberedInputs.set(key, record);
+      // The worker's own edit in the portal is newer than the form's value for
+      // that target (see the suppression in open()).
+      if (record.target) this.formSuppressed.delete(record.target);
+    }
+    while (this.rememberedInputs.size > 200) {
+      const oldest = this.rememberedInputs.keys().next().value;
+      if (oldest === undefined) break;
+      this.rememberedInputs.delete(oldest);
+    }
+    return { ok: true, count: this.rememberedInputs.size };
+  }
+
+  /** The remembered values a page may type back in (see applyRemembered). */
+  rememberedList() {
+    const out = [];
+    for (const entry of this.rememberedInputs.values()) {
+      if (entry.target && this.formSuppressed.has(entry.target)) continue;
+      out.push(entry);
+    }
+    return out;
   }
 
   // The worker pressed "Mark as completed". Only a visit where the portal
@@ -572,7 +649,7 @@ export class BulinsController {
         (input.key === "b" || input.key === "B")
       ) {
         event.preventDefault();
-        this.close("shortcut");
+        void this.closeWithScrape("shortcut");
       }
     });
     wc.on("render-process-gone", (_event, details) => {
@@ -614,6 +691,33 @@ export class BulinsController {
     this.context =
       context && typeof context === "object" ? context : { mode: "walkin" };
     this.context.nonTurk = this.context.nonTurk === true;
+
+    // A resumed visit (the form sends `resume: true` when it opens the portal
+    // again) keeps what the worker typed into the portal before. On a resumed
+    // start the form's own values win for the fields it supplies, until the
+    // worker edits one of them in the portal (see rememberInputs); a brand-new
+    // visit starts with nothing remembered.
+    const resumed = this.context.resume === true;
+    if (resumed) {
+      const fields =
+        this.context.fields && typeof this.context.fields === "object"
+          ? this.context.fields
+          : {};
+      this.formSuppressed = new Set(Object.keys(fields));
+      // Policy/blanc numbers of an earlier visit must not come back through the
+      // remembered values either when this visit issues a new policy.
+      if (Array.isArray(this.context.suppressRemembered)) {
+        for (const key of this.context.suppressRemembered) {
+          if (key) this.formSuppressed.add(String(key));
+        }
+      }
+    } else {
+      this.rememberedInputs.clear();
+      this.formSuppressed.clear();
+    }
+    // These only told this method what to do; they are not part of the visit.
+    delete this.context.resume;
+    delete this.context.suppressRemembered;
 
     // A new visit: a record from the previous one (the worker went back to the
     // portal from the form) must not come back if this visit produced none -
@@ -674,6 +778,47 @@ export class BulinsController {
       `closed (${reason || "user"}${context.completed ? ", completed" : ""}).`
     );
     this.onClosed(context);
+    // A saved/completed policy ends this visit for good: the next open is a new
+    // customer and must not inherit the remembered portal values.
+    if (this.issued || this.completed) {
+      this.rememberedInputs.clear();
+      this.formSuppressed.clear();
+    }
+  }
+
+  /**
+   * Close the visit, reading the current page one last time. `close()` reports
+   * the pages that finished loading; a value typed on the page the worker is
+   * leaving right now (client name, address, a corrected number) would
+   * otherwise never reach the form. The read is bounded so a stuck page cannot
+   * hold the close.
+   */
+  async closeWithScrape(reason) {
+    if (!this.isOpen) {
+      return { ok: false, error: "The Bulins view is not open." };
+    }
+    if (this.closingPromise) return this.closingPromise;
+    this.closingPromise = (async () => {
+      try {
+        await Promise.race([
+          this.scrape(),
+          new Promise((resolve) => setTimeout(resolve, 1200)),
+        ]);
+      } catch (err) {
+        console.error("[Bulins] the final scrape failed:", err);
+      }
+      try {
+        this.close(reason);
+      } catch (err) {
+        console.error("[Bulins] the close after the final scrape failed:", err);
+      }
+      return { ok: true };
+    })();
+    try {
+      return await this.closingPromise;
+    } finally {
+      this.closingPromise = null;
+    }
   }
 
   // The overlay injected into every page: the back button sits top-left like
@@ -694,9 +839,12 @@ export class BulinsController {
       ready,
       issued: this.issued,
       downloads: this.downloadSummary(),
+      remembered: this.rememberedList(),
     });
     wc.executeJavaScript(
-      OVERLAY_SCRIPT.replace("__PAYLOAD__", JSON.stringify(payload)),
+      // A replacer function, not a replacement string: the payload now carries
+      // text the worker typed, and "$&"-like sequences in it must stay literal.
+      OVERLAY_SCRIPT.replace("__PAYLOAD__", () => JSON.stringify(payload)),
       true
     ).catch(() => {});
   }

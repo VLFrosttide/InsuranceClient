@@ -1,0 +1,94 @@
+# Form drafts and attachment windows
+
+Two client-side behaviours live entirely on the worker's PC:
+
+- the AddInsurance **form draft** - what the worker typed survives leaving and
+  reopening the form;
+- the **attachment windows** - right-clicking an attachment opens it (and/or
+  prints it) in its own window, with several open at once.
+
+Neither writes anything to the server. The draft keys and the remembered Bulins
+values are described here so a stale draft can be recognised and removed.
+
+## The AddInsurance form draft
+
+Every value in the form (`.FormInput`, including the starting date, duration,
+vehicle type, currency, cash / non-Turk / card-fee ticks and the reply box) is
+kept while the worker types.
+
+| Where | What |
+| --- | --- |
+| `localStorage` key `addInsuranceDraft:walkin` | the walk-in form |
+| `localStorage` key `addInsuranceDraft:email:<messageId>` | the form opened from one email card |
+| `localStorage` key `addInsuranceDraft:request:<requestId>` | the form opened for one broker request |
+| IndexedDB `insurance-form-drafts` / store `files` | the dropped / Desktop files of that same form (base64, capped at 25 MB) |
+
+Rules:
+
+- **The key names the policy**, so a draft can never move to another customer.
+  Reopening a different email or request starts empty.
+- **A draft beats the pre-fills.** The broker request, the scan, the portal's
+  own result page and the PDF watcher only fill fields that are still empty;
+  the restored draft is applied after them, so the worker's own earlier edit
+  wins.
+- **The restored values are sent to the portal again.** The draft is restored
+  after the form's portal baseline is taken, so they are not mistaken for the
+  form's starting values.
+- **A newer portal result may replace a restored value** (it is the worker's
+  latest action); a value typed on the current form is never replaced. The PDF
+  reader still only corrects values it wrote itself.
+- **Cleared** on a saved or queued policy (before the dashboard opens) and on
+  the form's Clear button. **Kept** on Back, on a failed save and after a reply,
+  so the worker can return to it.
+- Drafts older than 7 days are pruned on load.
+
+### Removing a draft by hand
+
+In the dev version the profile is `%APPDATA%\Insurance (dev)`; the installed app
+uses `%APPDATA%\Insurance`. The draft values are in the renderer's Local Storage
+(DevTools -> Application -> Local Storage) and the files in
+`IndexedDB -> insurance-form-drafts`. A corrupt or unwanted draft can be removed
+there; opening the form again with no draft simply starts empty.
+
+## Right-click on an attachment
+
+Every attachment the form or the dashboard shows - email pictures and files,
+broker-request documents and the files dropped on the form - has a right-click
+menu:
+
+| Item | What it does |
+| --- | --- |
+| **Open in a new window** | opens one independent window for this file |
+| **Open in a new window & print** | the same window, plus a silent copy on the printer |
+| **Open with the default app** | the OS application for that file, no window |
+
+- Every open creates a **new** window, placed beside the app and cascaded, so
+  several attachments of one policy can be read side by side. Leaving the form
+  (Back, Save) closes them, like the certificate window.
+- A **picture** uses the shared zoom/pan page: toolbar (−, 100 %, +, fit, print),
+  wheel zoom around the pointer, drag to pan, `+` `-` `0` keys. The window's
+  print button reprints the same file without reopening it.
+- A **PDF** uses Chromium's own viewer (its zoom and scrolling).
+- A file the in-app window cannot render (Word, Excel, ...) only offers
+  **Open with the default app**.
+- Text inputs keep the normal Copy/Paste menu; only attachment elements
+  intercept the right click.
+
+## Remembered Bulins values
+
+Values the worker types **straight into the Bulins portal** (not through our
+form) are kept by the main process for the rest of the visit
+(`BulinsController.rememberedInputs`, memory only) and typed back into the
+matching empty controls on every later page. See `docs/bulins-flow.md`.
+
+- Identity: the portal's stable input `name` first, then `id`, then the visible
+  label.
+- Only the **worker's own** events are captured (`event.isTrusted`), never the
+  app's fill, the declaration tick or the country default.
+- A **cleared** field is remembered as cleared: it stays empty even when our
+  form still has an older value for it.
+- On a **form -> portal** switch the form's values win for the fields it sends,
+  until the worker edits that field in the portal. Portal-only values (client
+  name, address, passport, ...) always come back.
+- The memory is cleared when a new visit starts and when the policy is issued or
+  completed; it is never written to disk.

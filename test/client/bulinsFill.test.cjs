@@ -193,15 +193,39 @@ function fakePage() {
     querySelectorAll: (selector) =>
       String(selector).includes("input") ? inputNodes.concat(navNodes) : [],
     execCommand: () => true,
+    // The injected script listens for the worker's own edits here (see the
+    // remembered-value tests). The handlers are only run by the test.
+    listeners: {},
+    addEventListener(type, fn) {
+      const key = String(type);
+      if (!this.listeners[key]) this.listeners[key] = [];
+      this.listeners[key].push(fn);
+    },
+    dispatch(type, target, isTrusted) {
+      (this.listeners[String(type)] || []).forEach((fn) =>
+        fn({ type, target, isTrusted })
+      );
+    },
   };
+  const windowListeners = {};
+  const remembered = [];
 
   return {
     document,
     inputNodes,
     navNodes,
+    remembered,
     sandbox: {
       document,
-      window: { getComputedStyle: () => ({}), innerHeight: 800 },
+      window: {
+        getComputedStyle: () => ({}),
+        innerHeight: 800,
+        addEventListener(type, fn) {
+          const key = String(type);
+          if (!windowListeners[key]) windowListeners[key] = [];
+          windowListeners[key].push(fn);
+        },
+      },
       navigator: {},
       Event: class {
         constructor(type) {
@@ -209,14 +233,16 @@ function fakePage() {
         }
       },
       setTimeout,
+      clearTimeout,
       console,
     },
     registry,
     // One fillable input, with the printed label it sits under.
-    makeInput(label, { tag = "input", value = "", type = "text", options, maxLength = 0, checked = false } = {}) {
+    makeInput(label, { tag = "input", value = "", type = "text", options, maxLength = 0, checked = false, name = "" } = {}) {
       const node = makeNode(tag);
       node.type = type;
       node.value = value;
+      node.name = name;
       node.maxLength = maxLength;
       node.disabled = false;
       node.readOnly = false;
@@ -923,6 +949,129 @@ function fakePage() {
     });
     await new Promise((resolve) => setTimeout(resolve, 900));
     eq(model.value, "2624", "the retry filled the model as soon as it appeared");
+  });
+
+  await check("the payload carries what the worker typed into the portal", async () => {
+    const payload = overlayPayload(
+      {},
+      {
+        remembered: [
+          { key: "n:border.ClientAddress", value: "SOFIA 1" },
+        ],
+      }
+    );
+    eq(payload.remembered.length, 1, "the remembered values travel along");
+    eq(payload.remembered[0].value, "SOFIA 1", "with their values");
+    eq(overlayPayload({}).remembered, [], "and an empty list by default");
+  });
+
+  await check("a remembered value is typed back into an empty field only", async () => {
+    const page = fakePage();
+    const address = page.makeInput("ADRES", { name: "border.ClientAddress" });
+    const existing = page.makeInput("İSİM", { name: "border.ClientFullName", value: "KEEP ME" });
+    runOverlay(
+      page,
+      overlayPayload(
+        {},
+        {
+          fill: false,
+          ready: true,
+          remembered: [
+            {
+              key: "n:border.ClientAddress",
+              name: "border.ClientAddress",
+              type: "text",
+              value: "SOFIA 1",
+            },
+            {
+              key: "n:border.ClientFullName",
+              name: "border.ClientFullName",
+              type: "text",
+              value: "AHMET",
+            },
+          ],
+        }
+      )
+    );
+    eq(address.value, "SOFIA 1", "the empty field got the remembered value");
+    eq(existing.value, "KEEP ME", "a value the page already shows is never overwritten");
+  });
+
+  await check("a field the worker cleared stays empty, even with a form value", async () => {
+    const page = fakePage();
+    const plate = page.makeInput("PLAKA", { name: "vehicle.dkn" });
+    runOverlay(
+      page,
+      overlayPayload(
+        { fields: { CarNumber: "34TEST123" } },
+        {
+          fill: true,
+          ready: true,
+          remembered: [
+            {
+              key: "n:vehicle.dkn",
+              name: "vehicle.dkn",
+              type: "text",
+              value: "",
+              cleared: true,
+              target: "CarNumber",
+            },
+          ],
+        }
+      )
+    );
+    eq(plate.value, "", "the form's older value did not come back");
+  });
+
+  await check("only the worker's own edits are reported, never our fill", async () => {
+    const page = fakePage();
+    page.sandbox.window.bulinsBridge = {
+      remember: (list) => page.remembered.push(...list),
+    };
+    const plate = page.makeInput("PLAKA", { name: "vehicle.dkn" });
+    const other = page.makeInput("AD SOYAD", { name: "border.ClientFullName" });
+    runOverlay(page, overlayPayload({ fields: { CarNumber: "34FORM" } }, { fill: true, ready: true }));
+
+    plate.value = "34WORKER";
+    page.document.dispatch("input", plate, true);
+    other.value = "SOMEONE";
+    page.document.dispatch("input", other, false); // not the worker
+
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    eq(page.remembered.length, 1, "only the trusted edit was reported");
+    eq(page.remembered[0].key, "n:vehicle.dkn", "by the portal's own control name");
+    eq(page.remembered[0].value, "34WORKER", "with what the worker typed");
+    eq(page.remembered[0].target, "CarNumber", "and the form field it belongs to");
+  });
+
+  await check("a remembered checkbox state is restored", async () => {
+    const page = fakePage();
+    const alarm = page.makeInput("АЛАРМА", {
+      type: "checkbox",
+      name: "vehicle.alarm",
+      value: "1",
+      checked: false,
+    });
+    runOverlay(
+      page,
+      overlayPayload(
+        {},
+        {
+          fill: false,
+          ready: true,
+          remembered: [
+            {
+              key: "n:vehicle.alarm=v:1",
+              name: "vehicle.alarm",
+              type: "checkbox",
+              value: "1",
+              checked: true,
+            },
+          ],
+        }
+      )
+    );
+    eq(alarm.checked, true, "the tick the worker made on the earlier page is back");
   });
 
   console.log(`\nbulinsFill: ${passed} passed, ${failed} failed`);

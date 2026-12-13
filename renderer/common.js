@@ -1281,6 +1281,17 @@ const I18N = {
     "add.printSuccess": "Sent to printer",
     "add.printFailed": "Printing failed",
     "add.printFailedHint": "open the file and print it from there",
+    // Right-click menu of an attachment: it opens in its own window and/or is
+    // printed. `print` is the window toolbar's reprint button.
+    "attachments.openWindow": "Open in a new window",
+    "attachments.openWindowAndPrint": "Open in a new window & print",
+    "attachments.openExternal": "Open with the default app",
+    "attachments.windowFailed": "The attachment window could not be opened.",
+    "viewer.fit": "Fit",
+    "viewer.resetZoom": "Reset zoom",
+    "viewer.zoomIn": "Zoom in",
+    "viewer.zoomOut": "Zoom out",
+    "viewer.print": "Print",
     "add.reply": "Reply",
     "add.replyPlaceholder": "Type your reply…",
     "add.replyButton": "Send reply",
@@ -2893,6 +2904,17 @@ const I18N = {
     "add.printSuccess": "Изпратено към принтера",
     "add.printFailed": "Принтирането не успя",
     "add.printFailedHint": "отворете файла и го принтирайте оттам",
+    // Right-click menu of an attachment: it opens in its own window and/or is
+    // printed. `print` is the window toolbar's reprint button.
+    "attachments.openWindow": "Отвори в нов прозорец",
+    "attachments.openWindowAndPrint": "Отвори в нов прозорец и принтирай",
+    "attachments.openExternal": "Отвори с програмата по подразбиране",
+    "attachments.windowFailed": "Прозорецът на файла не можа да се отвори.",
+    "viewer.fit": "Побери",
+    "viewer.resetZoom": "Нулирай мащаба",
+    "viewer.zoomIn": "Увеличи",
+    "viewer.zoomOut": "Намали",
+    "viewer.print": "Принтирай",
     "add.reply": "Отговор",
     "add.replyPlaceholder": "Въведете отговора си…",
     "add.replyButton": "Изпрати отговор",
@@ -4053,6 +4075,131 @@ function toast(text, type = "info") {
 
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => node.remove(), TOAST_DURATION_MS);
+}
+
+// ---------------------------------------------------------------------------
+// Attachment windows and their right-click menu
+// ---------------------------------------------------------------------------
+// Every page can show attachments (email files, request documents, dropped
+// files). A right-click asks the main process for a small native menu; the
+// page then performs the choice, so a print that fails still reaches the
+// worker through the usual toast.
+
+/** The window toolbar's and the menu's words, in the worker's language. */
+function attachmentViewerLabels() {
+  return {
+    openWindow: t("attachments.openWindow"),
+    openWindowAndPrint: t("attachments.openWindowAndPrint"),
+    openExternal: t("attachments.openExternal"),
+    fit: t("viewer.fit"),
+    resetZoom: t("viewer.resetZoom"),
+    zoomIn: t("viewer.zoomIn"),
+    zoomOut: t("viewer.zoomOut"),
+    print: t("viewer.print"),
+  };
+}
+
+/** True for the files an in-app window can show: pictures and PDFs. */
+function attachmentPreviewable(file) {
+  const mime = String((file && file.mimeType) || "").toLowerCase();
+  if (mime.startsWith("image/") || mime === "application/pdf") return true;
+  return String((file && file.filename) || "").toLowerCase().endsWith(".pdf");
+}
+
+/** Print one attachment through the existing silent print path. */
+async function printAttachmentFile(file) {
+  if (!file || !file.base64) return;
+  if (!window.bridge || typeof window.bridge.PrintAttachment !== "function") {
+    return;
+  }
+  try {
+    const result = await window.bridge.PrintAttachment({
+      filename: file.filename || "attachment",
+      mimeType: file.mimeType || "application/octet-stream",
+      base64: file.base64,
+    });
+    if (result && result.ok) {
+      toast(t("add.printSuccess"), "success");
+    } else if (result && result.cancelled) {
+      toast(t("email.printCancelled"), "info");
+    } else {
+      const reason = (result && result.error) || "unknown error";
+      console.error("PrintAttachment failed:", reason);
+      toast(`${t("add.printFailed")} - ${t("add.printFailedHint")}`, "error");
+    }
+  } catch (err) {
+    console.error("PrintAttachment failed:", err);
+    toast(`${t("add.printFailed")} - ${t("add.printFailedHint")}`, "error");
+  }
+}
+
+/**
+ * The right-click handler body for an attachment. `file` is
+ * `{ filename, mimeType, base64 }`. A picture or PDF opens in its own window;
+ * a file the window cannot show only gets "Open with the default app".
+ */
+async function attachmentContextMenu(file) {
+  if (!file || typeof file.base64 !== "string" || !file.base64) return;
+  const payload = {
+    filename: file.filename || "attachment",
+    mimeType: file.mimeType || "application/octet-stream",
+    base64: file.base64,
+    canPreview: attachmentPreviewable(file),
+    labels: attachmentViewerLabels(),
+  };
+
+  if (!window.bridge || typeof window.bridge.ShowAttachmentMenu !== "function") {
+    // A plain browser (or a test context): keep the old download behaviour.
+    const link = document.createElement("a");
+    link.href = `data:${payload.mimeType};base64,${payload.base64}`;
+    link.download = payload.filename;
+    link.click();
+    return;
+  }
+
+  let choice = null;
+  try {
+    choice = await window.bridge.ShowAttachmentMenu(payload);
+  } catch (err) {
+    console.error("Could not show the attachment menu:", err);
+    toast(t("attachments.windowFailed"), "error");
+    return;
+  }
+  if (!choice || !choice.ok) {
+    if (choice && choice.error) {
+      console.warn("The attachment menu was not shown:", choice.error);
+    }
+    return;
+  }
+
+  if (choice.action === "openExternal") {
+    if (typeof window.bridge.OpenAttachmentExternal === "function") {
+      window.bridge.OpenAttachmentExternal(payload);
+    }
+    return;
+  }
+  if (choice.action !== "openWindow" && choice.action !== "openWindowAndPrint") {
+    return;
+  }
+
+  try {
+    const opened = await window.bridge.OpenAttachmentWindow(payload);
+    if (!opened || !opened.ok) {
+      if (opened && opened.error) {
+        console.error("Could not open the attachment window:", opened.error);
+      }
+      toast(t("attachments.windowFailed"), "error");
+      return;
+    }
+  } catch (err) {
+    console.error("Could not open the attachment window:", err);
+    toast(t("attachments.windowFailed"), "error");
+    return;
+  }
+
+  if (choice.action === "openWindowAndPrint") {
+    await printAttachmentFile(payload);
+  }
 }
 
 // ---------------------------------------------------------------------------

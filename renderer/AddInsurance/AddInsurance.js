@@ -836,6 +836,21 @@ function wireAttachmentImage(img, filename, certificateItem = null) {
       openImageViewer(img.src, filename || "", certificateItem);
     }
   });
+  // A right-click offers the attachment window (and its print) without leaving
+  // the form or closing this viewer. A picture that has not loaded yet lets the
+  // row around it handle the click (a request row fetches the bytes itself).
+  img.addEventListener("contextmenu", (e) => {
+    if (!img.src) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const file = dataUrlAttachment(img.src);
+    if (!file) return;
+    void attachmentContextMenu({
+      filename: filename || img.alt || "attachment",
+      mimeType: file.mimeType,
+      base64: file.base64,
+    });
+  });
 }
 
 // Short type label for a non-image attachment tile, e.g. "PDF" or "DOCX".
@@ -870,6 +885,39 @@ function openAttachmentExternal(entry) {
   a.click();
 }
 
+// The bytes an email attachment already holds, as the attachment window and
+// the right-click menu expect them. Null while the bytes are still on their
+// way (the menu then waits for them, see maybeOpenEmailAttachmentMenu).
+function emailAttachmentMenuFile(entry) {
+  if (!entry || !entry.att || !entry.base64) return null;
+  return {
+    filename: entry.att.filename || "attachment",
+    mimeType: entry.att.mimeType || "application/octet-stream",
+    base64: entry.base64,
+  };
+}
+
+// A right-click on an email attachment: show the menu now when its bytes are
+// here, otherwise fetch them and show the menu as soon as they arrive.
+function openEmailAttachmentMenu(entry) {
+  if (!entry) return;
+  const file = emailAttachmentMenuFile(entry);
+  if (file) {
+    void attachmentContextMenu(file);
+    return;
+  }
+  entry.menuWhenLoaded = true;
+  requestAttachment(entry);
+}
+
+function maybeOpenEmailAttachmentMenu(entry) {
+  if (!entry || !entry.menuWhenLoaded) return;
+  const file = emailAttachmentMenuFile(entry);
+  if (!file) return;
+  entry.menuWhenLoaded = false;
+  void attachmentContextMenu(file);
+}
+
 function emailSubject(email) {
   return email.subject || email.from || t("email.noSubject");
 }
@@ -881,6 +929,297 @@ function clearPendingEmail() {
   // The request form is a one-shot handoff like the email one: once the policy is
   // saved (or the form is left), the dashboard must not open it again.
   localStorage.removeItem("pendingRequest");
+}
+
+// ---------------------------------------------------------------------------
+// The form draft: what the worker typed survives a Back / reopen
+// ---------------------------------------------------------------------------
+// Going back to the dashboard destroys this page, so a half-filled form used to
+// start empty when the worker returned to it. Every input (and the reply box)
+// is kept under a key that names the policy it belongs to - a walk-in, one
+// email, one broker request - and put back when the same form opens again. The
+// attached files are kept separately in IndexedDB, where a few MB of PDF do
+// not fill the small localStorage quota. A saved policy or the Clear button
+// removes the draft.
+const FORM_DRAFT_PREFIX = "addInsuranceDraft:";
+const FORM_DRAFT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const FormDraftKey = (() => {
+  if (AUTO_SAVE) return null;
+  if (PendingRequest && PendingRequest.id != null) {
+    return `${FORM_DRAFT_PREFIX}request:${PendingRequest.id}`;
+  }
+  if (PendingEmail && PendingEmail.messageId) {
+    return `${FORM_DRAFT_PREFIX}email:${PendingEmail.messageId}`;
+  }
+  return `${FORM_DRAFT_PREFIX}walkin`;
+})();
+
+// Only after the draft has been restored may an edit overwrite it: a save that
+// ran while the page was still being set up would otherwise replace the stored
+// draft with the empty starting form.
+let draftReady = false;
+let draftSaveTimer = null;
+let draftFilesSignature = null;
+// Set when the policy exists: the page is leaving and must never write its
+// draft back (the saved policy is not something to refill).
+let draftSuppressed = false;
+
+/** { fields: { inputId: value }, reply } for the form as it is now. */
+function collectFormDraft() {
+  const fields = {};
+  for (const input of FormInputArray) {
+    if (!input || !input.id || !input.isConnected) continue;
+    fields[input.id] =
+      input.type === "checkbox" ? input.checked === true : String(input.value || "");
+  }
+  return {
+    version: 1,
+    savedAt: Date.now(),
+    fields,
+    reply: ReplyInput ? String(ReplyInput.value || "") : "",
+  };
+}
+
+/** Write the small part of the draft (fields + reply) to localStorage. */
+function persistFormDraft() {
+  if (!draftReady || !FormDraftKey || draftSuppressed) return;
+  try {
+    localStorage.setItem(FormDraftKey, JSON.stringify(collectFormDraft()));
+  } catch (err) {
+    console.warn("Could not save the form draft:", err);
+  }
+}
+
+/** Debounce keystrokes into one write; also used after a portal/PDF fill. */
+function scheduleDraftSave() {
+  if (!draftReady || !FormDraftKey || draftSuppressed) return;
+  clearTimeout(draftSaveTimer);
+  draftSaveTimer = setTimeout(() => {
+    draftSaveTimer = null;
+    persistFormDraft();
+  }, 300);
+}
+
+/** A fingerprint of the attached files, so unchanged files are not rewritten. */
+function draftFilesKey(files) {
+  return (files || [])
+    .map((file) => `${file.filename}:${file.size}:${(file.base64 || "").length}`)
+    .join("|");
+}
+
+/** Store the attached files (IndexedDB) only when the set really changed. */
+function scheduleDraftFilesSave() {
+  if (!draftReady || !FormDraftKey || draftSuppressed) return;
+  const signature = draftFilesKey(droppedFiles);
+  if (signature === draftFilesSignature) return;
+  draftFilesSignature = signature;
+  saveFormDraftFiles(FormDraftKey, droppedFiles).catch((err) => {
+    console.warn("Could not save the draft files:", err);
+  });
+}
+
+/** Remove drafts that no policy has come back for in a week. */
+function pruneFormDrafts() {
+  try {
+    const now = Date.now();
+    const stale = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (!key || !key.startsWith(FORM_DRAFT_PREFIX) || key === FormDraftKey) {
+        continue;
+      }
+      let draft = null;
+      try {
+        draft = JSON.parse(localStorage.getItem(key) || "null");
+      } catch (err) {
+        draft = null;
+      }
+      if (!draft || !draft.savedAt || now - draft.savedAt > FORM_DRAFT_MAX_AGE_MS) {
+        stale.push(key);
+      }
+    }
+    for (const key of stale) {
+      localStorage.removeItem(key);
+      // The attached files of a pruned draft go with it.
+      clearFormDraftFiles(key);
+    }
+  } catch (err) {
+    // Storage blocked: nothing to prune.
+  }
+}
+
+/** Forget the draft of this form (a saved policy, or Clear). */
+function clearFormDraft(suppress = false) {
+  if (!FormDraftKey) return;
+  if (suppress) draftSuppressed = true;
+  clearTimeout(draftSaveTimer);
+  draftSaveTimer = null;
+  try {
+    localStorage.removeItem(FormDraftKey);
+  } catch (err) {
+    console.warn("Could not remove the form draft:", err);
+  }
+  draftFilesSignature = "";
+  clearFormDraftFiles(FormDraftKey);
+}
+
+// The files of a draft live in IndexedDB: a couple of policy PDFs are a few MB,
+// more than localStorage should hold. A failure here never breaks the form -
+// the typed values are still saved in localStorage.
+const FORM_DRAFT_DB = "insurance-form-drafts";
+const FORM_DRAFT_STORE = "files";
+const FORM_DRAFT_FILES_MAX_BYTES = 25 * 1024 * 1024;
+
+function formDraftDb() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === "undefined") {
+      reject(new Error("IndexedDB is not available."));
+      return;
+    }
+    const request = indexedDB.open(FORM_DRAFT_DB, 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(FORM_DRAFT_STORE)) {
+        db.createObjectStore(FORM_DRAFT_STORE, { keyPath: "key" });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () =>
+      reject(request.error || new Error("Could not open the draft storage."));
+  });
+}
+
+async function formDraftDbRequest(mode, run) {
+  const db = await formDraftDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(FORM_DRAFT_STORE, mode);
+    const request = run(tx.objectStore(FORM_DRAFT_STORE));
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () =>
+      reject(request.error || new Error("The draft storage failed."));
+  });
+}
+
+async function saveFormDraftFiles(key, files) {
+  const stored = (files || [])
+    .filter((file) => file && typeof file.base64 === "string" && file.base64)
+    .map((file) => ({
+      filename: file.filename || "attachment",
+      mimeType: file.mimeType || "application/octet-stream",
+      size: Number(file.size) || 0,
+      base64: file.base64,
+    }));
+  if (!stored.length) {
+    await formDraftDbRequest("readwrite", (store) => store.delete(key));
+    return;
+  }
+  const bytes = stored.reduce(
+    (total, file) => total + Math.round((file.base64.length * 3) / 4),
+    0
+  );
+  if (bytes > FORM_DRAFT_FILES_MAX_BYTES) {
+    console.warn(
+      `The draft files are ${Math.round(bytes / 1024 / 1024)} MB; too big to keep.`
+    );
+    return;
+  }
+  await formDraftDbRequest("readwrite", (store) =>
+    store.put({ key, savedAt: Date.now(), files: stored })
+  );
+}
+
+async function loadFormDraftFiles(key) {
+  const record = await formDraftDbRequest("readonly", (store) => store.get(key));
+  return record && Array.isArray(record.files) ? record.files : [];
+}
+
+function clearFormDraftFiles(key) {
+  formDraftDbRequest("readwrite", (store) => store.delete(key)).catch(() => {});
+}
+
+/** Put the stored field values back. Returns true when anything was restored. */
+function restoreFormDraftFields() {
+  if (!FormDraftKey) return false;
+  let draft = null;
+  try {
+    draft = JSON.parse(localStorage.getItem(FormDraftKey) || "null");
+  } catch (err) {
+    draft = null;
+  }
+  if (!draft || draft.version !== 1 || !draft.fields) return false;
+
+  let restored = false;
+  for (const [id, value] of Object.entries(draft.fields)) {
+    const input = document.getElementById(id);
+    if (!input || !input.isConnected) continue;
+    if (input.tagName === "SELECT") {
+      const option = Array.from(input.options || []).find(
+        (item) => String(item.value) === String(value)
+      );
+      if (!option) continue;
+      input.value = option.value;
+    } else if (input.type === "checkbox") {
+      input.checked = value === true;
+    } else {
+      input.value = value == null ? "" : String(value);
+    }
+    restored = true;
+  }
+  if (ReplyInput && typeof draft.reply === "string") {
+    ReplyInput.value = draft.reply;
+    restored = true;
+  }
+  return restored;
+}
+
+/** Put the stored attached files back, next to what the page already holds. */
+async function restoreFormDraftFiles() {
+  if (!FormDraftKey) return;
+  let files = [];
+  try {
+    files = await loadFormDraftFiles(FormDraftKey);
+  } catch (err) {
+    console.warn("Could not read the draft files:", err);
+    return;
+  }
+  if (!Array.isArray(files) || !files.length) return;
+
+  const seen = new Set(droppedFiles.map((file) => `${file.filename}:${file.size}`));
+  let added = 0;
+  for (const file of files) {
+    if (!file || typeof file.base64 !== "string" || !file.base64) continue;
+    const identity = `${file.filename}:${Number(file.size) || 0}`;
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+    droppedFiles.push({
+      filename: file.filename || "attachment",
+      mimeType: file.mimeType || "application/octet-stream",
+      size: Number(file.size) || 0,
+      base64: file.base64,
+    });
+    added += 1;
+  }
+  if (!added) return;
+  // The files just came from the draft: do not write them straight back.
+  draftFilesSignature = draftFilesKey(droppedFiles);
+  renderDroppedFiles();
+}
+
+/** Restore both halves of the draft. Called once the page has been set up. */
+function restoreFormDraft() {
+  if (!FormDraftKey) {
+    draftReady = true;
+    return;
+  }
+  const restored = restoreFormDraftFields();
+  draftReady = true;
+  if (restored) {
+    syncReplyButton();
+    syncCurrencyOptions();
+    syncCardFeeState();
+    autofillPrice();
+  }
+  void restoreFormDraftFiles();
 }
 
 // ---------------------------------------------------------------------------
@@ -1309,6 +1648,14 @@ function renderEmailAttachment(att, messageId) {
       wrap.classList.add("certificate-candidate");
     }
     wrap.appendChild(preview);
+    // The card around a picture offers the menu too (its name, the space next
+    // to it), and covers a picture whose bytes have not arrived yet. Once the
+    // picture has a source, its own handler stops the event before it reaches
+    // this one, so the menu is never opened twice.
+    wrap.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      openEmailAttachmentMenu(entry);
+    });
   } else if (att.id != null) {
     // PDFs and any other file type: a tile that opens the file with the
     // system's default application once its bytes have been fetched.
@@ -1331,6 +1678,10 @@ function renderEmailAttachment(att, messageId) {
     };
     emailAttachmentEntries.set(att.id, entry);
     tile.addEventListener("click", () => openAttachmentExternal(entry));
+    tile.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      openEmailAttachmentMenu(entry);
+    });
     if (certificatePicking) {
       wrap.dataset.certificateKey = certificateKey("email", att.id);
       wrap.classList.add("certificate-candidate");
@@ -1398,6 +1749,37 @@ async function printRequestDocument(requestId, document) {
   }
 }
 
+// The right-click menu of a request document. The bytes stay in the same cache
+// the picture preview uses, so a second menu (or the certificate step) does
+// not ask the server again.
+async function openRequestDocumentMenu(requestId, document) {
+  const id = Number(document && document.id);
+  if (!Number.isInteger(id) || id <= 0) return;
+  const cached = requestDocumentBytes.get(id);
+  if (cached) {
+    void attachmentContextMenu({
+      filename: document.filename || "attachment",
+      mimeType: document.mimeType || "application/octet-stream",
+      base64: cached,
+    });
+    return;
+  }
+  try {
+    const data = await api(`/requests/${requestId}/documents/${id}`);
+    const file = data && data.document;
+    if (!file || !file.base64) throw new Error(t("serverError"));
+    requestDocumentBytes.set(id, file.base64);
+    void attachmentContextMenu({
+      filename: file.filename || document.filename || "attachment",
+      mimeType: file.mimeType || document.mimeType || "application/octet-stream",
+      base64: file.base64,
+    });
+  } catch (err) {
+    console.error("Failed to open a request document:", err);
+    toast((err && err.message) || t("serverError"), "error");
+  }
+}
+
 // ---------------------------------------------------------------------------
 // The files of a request
 // ---------------------------------------------------------------------------
@@ -1422,6 +1804,10 @@ function requestDocumentRow(request, document) {
   const isImage = requestDocumentIsImage(document);
   const item = el("li", null, isImage ? { class: "is-image" } : null);
   item.dataset.documentId = String(document.id);
+  item.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    void openRequestDocumentMenu(request.id, document);
+  });
   if (certificatePicking) {
     // A request's files are the certificate picker, exactly like an email's.
     item.dataset.certificateKey = certificateKey("request", document.id);
@@ -1836,6 +2222,7 @@ function setupEmailSocket() {
           entry.tile.classList.remove("attachment-unavailable");
           entry.tile.disabled = false;
           if (entry.printBtn) entry.printBtn.disabled = false;
+          maybeOpenEmailAttachmentMenu(entry);
         } else {
           onAttachmentFailed(entry);
         }
@@ -1886,6 +2273,7 @@ function setupEmailSocket() {
           else if (entry.wrap) entry.wrap.appendChild(img);
           entry.img = img;
         }
+        maybeOpenEmailAttachmentMenu(entry);
         finishAttachmentProgress(entry);
       } else {
         pauseAttachmentProgress(entry);
@@ -2078,6 +2466,17 @@ function renderDroppedFiles() {
   for (let i = 0; i < droppedFiles.length; i++) {
     const f = droppedFiles[i];
     const li = el("li");
+    // Right-click: the attachment window and/or print, without the file drop
+    // list losing anything.
+    li.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      if (!f.base64) return;
+      void attachmentContextMenu({
+        filename: f.filename || "attachment",
+        mimeType: f.mimeType || "application/octet-stream",
+        base64: f.base64,
+      });
+    });
 
     const isImage =
       typeof f.mimeType === "string" &&
@@ -2126,33 +2525,14 @@ function renderDroppedFiles() {
 
     DroppedFiles.appendChild(li);
   }
+  // The attached files are part of the draft: keep them across a Back/reopen.
+  scheduleDraftFilesSave();
 }
 
 // Print a single attached file again, in case its paper copy did not come out.
 // The print itself is silent (no dialog); the worker only clicks the button.
 async function printAttachment(file) {
-  if (!file || !file.base64) return;
-  if (window.bridge && typeof window.bridge.PrintAttachment === "function") {
-    try {
-      const result = await window.bridge.PrintAttachment({
-        filename: file.filename,
-        mimeType: file.mimeType,
-        base64: file.base64,
-      });
-      if (result && result.ok) {
-        toast(t("add.printSuccess"), "success");
-      } else if (result && result.cancelled) {
-        toast(t("email.printCancelled"), "info");
-      } else {
-        const reason = (result && result.error) || "unknown error";
-        console.error("PrintAttachment failed:", reason);
-        toast(`${t("add.printFailed")} - ${t("add.printFailedHint")}`, "error");
-      }
-    } catch (err) {
-      console.error("PrintAttachment failed:", err);
-      toast(`${t("add.printFailed")} - ${t("add.printFailedHint")}`, "error");
-    }
-  }
+  return printAttachmentFile(file);
 }
 
 function readFileAsBase64(file) {
@@ -2264,6 +2644,7 @@ function applyPdfFields(fields) {
   autoFillNumber("PolicyNumberInput", fields.policyNumber);
   autoFillNumber("CarNumberInput", fields.carNumber);
   autoFillNumber("BlancNumberInput", fields.blancNumber);
+  scheduleDraftSave();
 }
 
 // Files discovered on the Desktop, ready to be attached to the policy.
@@ -2439,6 +2820,7 @@ function certificateWindowPayload(choice, printedDataUrl) {
     mimeType: source.mimeType || choice.mimeType || "image/png",
     base64: source.base64,
     title: t("pickCert.windowTitle"),
+    labels: attachmentViewerLabels(),
   };
 }
 
@@ -2831,6 +3213,19 @@ if (ViewerImage) {
     viewerNaturalHeight = ViewerImage.naturalHeight || 0;
     viewerFitScale = computeViewerFitScale();
     applyViewerScale();
+  });
+  // The big picture can go to its own window (and be printed) without closing
+  // this viewer.
+  ViewerImage.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    if (!ViewerImage.src) return;
+    const file = dataUrlAttachment(ViewerImage.src);
+    if (!file) return;
+    void attachmentContextMenu({
+      filename: ViewerImage.alt || "attachment",
+      mimeType: file.mimeType,
+      base64: file.base64,
+    });
   });
 }
 
@@ -3274,6 +3669,7 @@ function applyBulinsPrefill(record, suspicious = []) {
     }
   }
   if (typeof autofillPrice === "function") autofillPrice();
+  scheduleDraftSave();
 }
 
 // What the portal produced during a visit that was started FROM this form (the
@@ -3299,6 +3695,7 @@ function applyBulinsResult(record) {
     }
   }
   if (typeof autofillPrice === "function") autofillPrice();
+  scheduleDraftSave();
 }
 
 // An orange outline on one field: "check this value". Not a filled background,
@@ -3464,6 +3861,15 @@ function bulinsSwitchContext() {
   const context = {
     mode,
     fields,
+    // The same visit continues: the portal values the worker typed before (and
+    // the ones only the portal knows) stay usable when this form comes back
+    // (see BulinsController.rememberInputs).
+    resume: true,
+    // A walk-in or an email policy goes back to make a NEW policy, so the
+    // previous visit's policy/blanc numbers are not typed back in either (the
+    // portal issues its own); a request keeps the broker's numbers.
+    suppressRemembered:
+      mode === "request" ? [] : ["PolicyNumber", "BlancNumber"],
     suspicious: bulinsSuspectKeys.slice(),
     hint: bulinsHintRows(fields),
     // The panel lists what the form and the earlier steps know, so its title is
@@ -3566,6 +3972,9 @@ function setupBulinsCloseWatcher() {
       ];
     }
     applyBulinsResult(context.record || {});
+    // What the portal produced is the worker's input now: keep it across a
+    // Back / reopen of this form (see the form draft).
+    scheduleDraftSave();
 
     // Back on the form: it can go to the portal again (the picker has just gone,
     // so the button is set up here).
@@ -3664,6 +4073,8 @@ ClearButton.addEventListener("click", async () => {
   });
   if (!confirmed) return;
   clearForm();
+  // Clear means "forget this form", the draft included.
+  clearFormDraft();
 });
 
 // Set once a successful save starts navigating back to the dashboard.
@@ -4013,6 +4424,9 @@ InsuranceForm.addEventListener("submit", async function (e) {
       // clears it with the approval too, this just saves the round trip).
       releaseRequestClaim();
       clearPendingEmail();
+      // The policy exists (saved or queued): this draft must not come back on
+      // another policy. A rejected save keeps it, so the worker can fix it.
+      clearFormDraft(true);
       // A saved policy is the end of the flow: it gets the confirmation dialog
       // the worker acknowledges before leaving. A queued one keeps the old
       // hand-over toast for the dashboard (it is not saved yet).
@@ -4355,6 +4769,12 @@ function setupCertificateMode() {
         // not come back to them (only the policy/invoice PDFs do).
         started = await window.bridge.BulinsStart({
           mode: "email",
+          // The certificate step starts the visit over this same form page;
+          // what was typed in the portal before stays usable.
+          resume: true,
+          // This visit issues a new policy: never type the earlier policy's
+          // numbers back into the portal.
+          suppressRemembered: ["PolicyNumber", "BlancNumber"],
           email: {
             messageId: PendingEmail.messageId || null,
             subject: PendingEmail.subject || "",
@@ -4622,6 +5042,17 @@ if (BulinsPrefill && !OpenedFromEmail) {
 // With the form filled in, its values are the base of the next portal visit, and
 // the header gets the way back to the portal (see setupBulinsSwitch).
 setupBulinsSwitch();
+// The worker's own draft comes back on top of the pre-fills: a value typed
+// before a Back/reopen wins over the scan, the portal or the broker's original
+// values. It is restored after the baseline above, so a restored field is sent
+// to the portal again instead of being taken for the form's starting value.
+restoreFormDraft();
+pruneFormDrafts();
+if (FormDraftKey) {
+  InsuranceForm.addEventListener("input", scheduleDraftSave);
+  InsuranceForm.addEventListener("change", scheduleDraftSave);
+  if (ReplyInput) ReplyInput.addEventListener("input", scheduleDraftSave);
+}
 setupEmailSocket();
 setupPresenceSocket();
 startDesktopPdfWatch();
@@ -4634,6 +5065,12 @@ setupAutoSave();
 // must give a request's lease back before the page is gone. A browser that drops
 // the request anyway is harmless: the lease simply runs out.
 window.addEventListener("pagehide", () => {
+  // A keystroke still waiting for its debounce must not be lost on the way out.
+  if (draftSaveTimer) {
+    clearTimeout(draftSaveTimer);
+    draftSaveTimer = null;
+  }
+  persistFormDraft();
   stopDesktopPdfWatch();
   releaseRequestClaim();
   // A page that goes away must not leave the portal over the next one.

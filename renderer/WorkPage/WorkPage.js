@@ -718,24 +718,28 @@ const requestDocumentFiles = new Map(); // `${requestId}:${documentId}` -> { fil
 // more, so a document that has gone quiet never pins its bytes twice.
 const REQUEST_DOCUMENT_CACHE_MAX = 8;
 
-async function printRequestDocument(requestId, document) {
+async function loadRequestDocumentFile(requestId, document) {
   const key = `${requestId}:${document.id}`;
   let file = requestDocumentFiles.get(key) || null;
-  if (!file) {
-    const data = await api(`/requests/${requestId}/documents/${document.id}`);
-    const loaded = data && data.document;
-    if (!loaded || !loaded.base64) throw new Error(t("serverError"));
-    file = {
-      filename: loaded.filename || document.filename,
-      mimeType: loaded.mimeType || document.mimeType,
-      base64: loaded.base64,
-    };
-    if (requestDocumentFiles.size >= REQUEST_DOCUMENT_CACHE_MAX) {
-      const oldest = requestDocumentFiles.keys().next().value;
-      if (oldest !== undefined) requestDocumentFiles.delete(oldest);
-    }
-    requestDocumentFiles.set(key, file);
+  if (file) return file;
+  const data = await api(`/requests/${requestId}/documents/${document.id}`);
+  const loaded = data && data.document;
+  if (!loaded || !loaded.base64) throw new Error(t("serverError"));
+  file = {
+    filename: loaded.filename || document.filename,
+    mimeType: loaded.mimeType || document.mimeType,
+    base64: loaded.base64,
+  };
+  if (requestDocumentFiles.size >= REQUEST_DOCUMENT_CACHE_MAX) {
+    const oldest = requestDocumentFiles.keys().next().value;
+    if (oldest !== undefined) requestDocumentFiles.delete(oldest);
   }
+  requestDocumentFiles.set(key, file);
+  return file;
+}
+
+async function printRequestDocument(requestId, document) {
+  const file = await loadRequestDocumentFile(requestId, document);
 
   if (!(window.bridge && typeof window.bridge.PrintAttachment === "function")) {
     if (window.bridge && typeof window.bridge.OpenAttachmentExternal === "function") {
@@ -847,6 +851,17 @@ async function openRequestPanel(request) {
     for (const document of full.documents) {
       const item = el("li");
       item.appendChild(el("span", document.filename || "file"));
+      // Right-click: open in its own window and/or print, like a form
+      // attachment. The bytes are fetched once and reused by Print.
+      item.addEventListener("contextmenu", async (event) => {
+        event.preventDefault();
+        try {
+          const file = await loadRequestDocumentFile(full.id, document);
+          void attachmentContextMenu(file);
+        } catch (err) {
+          toast((err && err.message) || t("serverError"), "error");
+        }
+      });
       const printBtn = el("button", t("requests.print"), {
         class: "secondary small",
         type: "button",

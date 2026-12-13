@@ -126,6 +126,8 @@ const CreateWindow = () => {
   GuardWindowClose(win);
   // A normal certificate window would otherwise outlive the app's own window.
   win.on("closed", () => CloseCertificateWindow());
+  // The same for the attachment windows opened from the form.
+  win.on("closed", () => CloseAttachmentWindows());
 
   // Keep the release number visible in the title bar even after a page sets
   // its own document title (e.g. "Insurance - Login").
@@ -2579,8 +2581,10 @@ app.whenReady().then(() => {
 
 ipcMain.on("LoadPage", (event, page) => {
   // Leaving the form (its policy saved, or the form cancelled) ends the
-  // certificate's reason to be on screen.
+  // certificate's reason to be on screen. The attachment windows opened from
+  // the form belong to the same page and go with it.
   CloseCertificateWindow();
+  CloseAttachmentWindows();
   win.loadFile(page);
 });
 
@@ -2609,7 +2613,9 @@ const SetupBulins = () => {
   // The email certificate step: the file is printed by the renderer first, so
   // this only opens the form with the email it belongs to.
   ipcMain.handle("BulinsStart", (event, context) => bulins.start(context));
-  ipcMain.handle("BulinsClose", () => bulins.close());
+  // Closing reads the page one last time first: a value typed on the page the
+  // worker is leaving must still reach the form (see closeWithScrape).
+  ipcMain.handle("BulinsClose", () => bulins.closeWithScrape());
   ipcMain.handle("BulinsGetState", () => bulins.getState());
   ipcMain.handle("BulinsListScrapes", (event, limit) => bulins.listScrapes(limit));
   // The explicit end of the visit: only the worker's click on "Mark as
@@ -2619,12 +2625,21 @@ const SetupBulins = () => {
   ipcMain.on("BulinsSetNonTurk", (event, value) =>
     bulins.setNonTurk(value === true)
   );
+  // What the worker typed straight into the portal page. It is kept for the
+  // rest of the visit, so moving between the portal's pages (and back to the
+  // form) never loses it (see BulinsController.rememberInputs).
+  ipcMain.on("BulinsRememberInputs", (event, list) =>
+    bulins.rememberInputs(list)
+  );
   // A "ФАЙЛ ЗА ПРИНТИРАНЕ" link on the saved page: downloaded through the
   // session's manager, straight to the Desktop.
   ipcMain.on("BulinsViewDownload", (event, url) => bulins.download(url));
   // Sent from the "← Insurance" button injected into the Bulins page (top-left,
-  // like the in-app form's own back button).
-  ipcMain.on("BulinsViewCloseRequest", () => bulins.close());
+  // like the in-app form's own back button). The page is read once more before
+  // it closes, exactly like the dashboard's BulinsClose.
+  ipcMain.on("BulinsViewCloseRequest", () => {
+    void bulins.closeWithScrape();
+  });
 };
 
 // Print an image (data URL) by loading it in a visible window and sending it to
@@ -2889,8 +2904,9 @@ function AttachmentPrintExt(filename, mimeType) {
 
 // Print a single attached file on demand. The renderer shows a "Print" button
 // next to each upload so the worker can manually print a paper copy even after
-// the automatic Desktop print has already finished.
-ipcMain.handle("PrintAttachment", async (event, file) => {
+// the automatic Desktop print has already finished. The right-click menu and
+// the attachment window's own Print button use this same path.
+async function PrintAttachmentFile(file) {
   if (!file || typeof file.base64 !== "string" || !file.base64) {
     console.error("[PrintAttachment] Invalid attachment data received.");
     LogPrint("[PrintAttachment]", "Invalid attachment data received; nothing was printed.");
@@ -2913,7 +2929,9 @@ ipcMain.handle("PrintAttachment", async (event, file) => {
   }
 
   return PrintDocument(file.base64, filename, AttachmentPrintExt(filename, mimeType), "[PrintAttachment]");
-});
+}
+
+ipcMain.handle("PrintAttachment", async (event, file) => PrintAttachmentFile(file));
 
 // Open an image (data URL) with the system's default image viewer, i.e.
 // outside of the Electron window. The data is written to a temp file with the
@@ -2978,7 +2996,7 @@ ipcMain.on("OpenImageExternal", (event, dataUrl) => {
 // Open any email attachment (PDF, Word, Excel, …) with the system's default
 // application. The bytes are written to a temp file that keeps the original
 // (sanitized) file name and extension, so the OS picks the right program.
-ipcMain.on("OpenAttachmentExternal", (event, file) => {
+function OpenAttachmentFileExternally(file) {
   if (!file || typeof file.base64 !== "string" || !file.base64) {
     console.error("[OpenAttachmentExternal] Invalid attachment data received.");
     return;
@@ -3024,7 +3042,11 @@ ipcMain.on("OpenAttachmentExternal", (event, file) => {
       });
     });
   });
-});
+}
+
+ipcMain.on("OpenAttachmentExternal", (event, file) =>
+  OpenAttachmentFileExternally(file)
+);
 
 // ---------------------------------------------------------------------------
 // Certificate window (the file printed before Bulins opens)
@@ -3194,7 +3216,8 @@ function CloseCertificateWindow() {
   RemoveCertificateTempFile();
 }
 
-const EscapeCertificateHtml = (text) =>
+/** HTML-escape a value that goes into the image window's document. */
+const EscapeImageWindowHtml = (text) =>
   String(text == null ? "" : text)
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -3202,10 +3225,229 @@ const EscapeCertificateHtml = (text) =>
     .replace(/"/g, "&quot;");
 
 /**
+ * The page a picture window shows: a toolbar (zoom / fit / print) and a
+ * scrollable stage whose picture is sized in real pixels, so zooming grows the
+ * scrollable area and the picture can be dragged with the mouse. Shared by the
+ * certificate window and by the attachment windows, so both behave the same.
+ * PDFs are loaded as themselves and keep Chromium's own viewer.
+ */
+function ImageWindowHtml(payload) {
+  const source = payload && typeof payload === "object" ? payload : {};
+  const title = EscapeImageWindowHtml(
+    source.filename || source.title || "Image"
+  );
+  const labels =
+    source.labels && typeof source.labels === "object" ? source.labels : {};
+  const label = (key, fallback) => {
+    const value = labels[key];
+    return EscapeImageWindowHtml(
+      typeof value === "string" && value ? value : fallback
+    );
+  };
+  const mime =
+    typeof source.mimeType === "string" && source.mimeType.startsWith("image/")
+      ? source.mimeType
+      : "image/png";
+  const dataUrl = `data:${mime};base64,${source.base64 || ""}`;
+  const printButton =
+    source.showPrint === true
+      ? `<button id="print" type="button" title="${label("print", "Print")}">🖨</button>`
+      : "";
+
+  return `<!DOCTYPE html><html><head><meta charset="utf-8" />
+<title>${title}</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #24262b; color: #e8ecf3;
+    font: 13px system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+  #bar { display: flex; align-items: center; gap: 6px; padding: 6px 10px;
+    background: #1e222a; border-bottom: 1px solid #3a4250; flex: 0 0 auto; }
+  #bar button { min-width: 34px; height: 28px; padding: 0 8px;
+    border: 1px solid #3a4250; border-radius: 6px; background: #2a303a;
+    color: #e8ecf3; font-size: 14px; line-height: 1; cursor: pointer; }
+  #bar button:hover { background: #333b48; }
+  #bar button:disabled { opacity: .55; cursor: default; }
+  #name { margin-left: auto; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; color: #9aa3b2; }
+  #stage { position: relative; flex: 1 1 auto; min-height: 0; overflow: auto;
+    padding: 12px; box-sizing: border-box; touch-action: none; }
+  #stage.scrollable { cursor: grab; }
+  #stage.scrollable.dragging { cursor: grabbing; }
+  #canvas { display: flex; align-items: center; justify-content: center;
+    min-width: 100%; min-height: 100%; box-sizing: border-box; }
+  #pic { display: block; max-width: none; max-height: none;
+    user-select: none; -webkit-user-drag: none; }
+</style></head>
+<body>
+  <div id="bar">
+    <button id="out" type="button" title="${label("zoomOut", "Zoom out")}">−</button>
+    <button id="pct" type="button" title="${label("resetZoom", "Reset zoom")}">100%</button>
+    <button id="in" type="button" title="${label("zoomIn", "Zoom in")}">+</button>
+    <button id="fit" type="button" title="${label("fit", "Fit")}">⤢</button>
+    ${printButton}
+    <span id="name">${title}</span>
+  </div>
+  <div id="stage"><div id="canvas"><img id="pic" alt="${title}" draggable="false" src="${dataUrl}" /></div></div>
+  <script>  (() => {
+    var stage = document.getElementById("stage");
+    var pic = document.getElementById("pic");
+    var pct = document.getElementById("pct");
+    var printBtn = document.getElementById("print");
+    var scale = 1, fit = 1, naturalW = 0, naturalH = 0, drag = null;
+
+    var stageBox = function () {
+      var style = window.getComputedStyle(stage);
+      var padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+      var padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+      return {
+        width: Math.max(0, stage.clientWidth - padX),
+        height: Math.max(0, stage.clientHeight - padY)
+      };
+    };
+    var computeFit = function () {
+      if (!naturalW || !naturalH) return 1;
+      var box = stageBox();
+      if (!box.width || !box.height) return 1;
+      var value = Math.min(box.width / naturalW, box.height / naturalH, 1);
+      return value > 0 ? value : 1;
+    };
+    var percent = function () {
+      if (pct) pct.textContent = Math.round(fit * scale * 100) + "%";
+    };
+    var apply = function (anchor) {
+      var oldW = pic.offsetWidth, oldH = pic.offsetHeight;
+      if (naturalW && naturalH) {
+        var width = Math.max(1, Math.round(naturalW * fit * scale));
+        var height = Math.max(1, Math.round(naturalH * fit * scale));
+        pic.style.width = width + "px";
+        pic.style.height = height + "px";
+      }
+      percent();
+      var newW = pic.offsetWidth, newH = pic.offsetHeight;
+      if (anchor && oldW && oldH && newW && newH) {
+        stage.scrollLeft = (stage.scrollLeft + anchor.x) * (newW / oldW) - anchor.x;
+        stage.scrollTop = (stage.scrollTop + anchor.y) * (newH / oldH) - anchor.y;
+      }
+      stage.classList.toggle(
+        "scrollable",
+        newW > stage.clientWidth || newH > stage.clientHeight
+      );
+    };
+    var center = function () {
+      return { x: stage.clientWidth / 2, y: stage.clientHeight / 2 };
+    };
+    var zoom = function (delta, anchor) {
+      scale = Math.max(0.1, Math.min(8, Math.round((scale + delta) * 100) / 100));
+      apply(anchor);
+    };
+    var refit = function () {
+      scale = 1;
+      fit = computeFit();
+      apply(center());
+    };
+    pic.addEventListener("load", function () {
+      naturalW = pic.naturalWidth || 0;
+      naturalH = pic.naturalHeight || 0;
+      fit = computeFit();
+      apply();
+    });
+    if (pic.complete && pic.naturalWidth) {
+      naturalW = pic.naturalWidth;
+      naturalH = pic.naturalHeight;
+      fit = computeFit();
+      apply();
+    }
+    document.getElementById("in").addEventListener("click", function () {
+      zoom(0.25, center());
+    });
+    document.getElementById("out").addEventListener("click", function () {
+      zoom(-0.25, center());
+    });
+    if (pct) pct.addEventListener("click", refit);
+    var fitBtn = document.getElementById("fit");
+    if (fitBtn) fitBtn.addEventListener("click", refit);
+    // The wheel zooms around the pointer, like an ordinary picture viewer.
+    stage.addEventListener("wheel", function (event) {
+      event.preventDefault();
+      var box = stage.getBoundingClientRect();
+      zoom(event.deltaY < 0 ? 0.25 : -0.25, {
+        x: event.clientX - box.left,
+        y: event.clientY - box.top
+      });
+    }, { passive: false });
+    // Dragging pans the picture once it is bigger than the stage; pointer
+    // capture keeps a fast drag panning even outside the stage.
+    stage.addEventListener("pointerdown", function (event) {
+      if (event.button !== 0) return;
+      if (!stage.classList.contains("scrollable")) return;
+      drag = {
+        id: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        left: stage.scrollLeft,
+        top: stage.scrollTop
+      };
+      stage.setPointerCapture(event.pointerId);
+      stage.classList.add("dragging");
+      event.preventDefault();
+    });
+    stage.addEventListener("pointermove", function (event) {
+      if (!drag || drag.id !== event.pointerId) return;
+      stage.scrollLeft = drag.left - (event.clientX - drag.x);
+      stage.scrollTop = drag.top - (event.clientY - drag.y);
+    });
+    var endDrag = function (event) {
+      if (!drag || drag.id !== event.pointerId) return;
+      if (stage.hasPointerCapture(event.pointerId)) {
+        stage.releasePointerCapture(event.pointerId);
+      }
+      drag = null;
+      stage.classList.remove("dragging");
+    };
+    stage.addEventListener("pointerup", endDrag);
+    stage.addEventListener("pointercancel", endDrag);
+    window.addEventListener("resize", function () {
+      fit = computeFit();
+      apply();
+    });
+    window.addEventListener("keydown", function (event) {
+      if (event.key === "+" || event.key === "=") {
+        zoom(0.25, center());
+        event.preventDefault();
+      } else if (event.key === "-") {
+        zoom(-0.25, center());
+        event.preventDefault();
+      } else if (event.key === "0") {
+        refit();
+        event.preventDefault();
+      }
+    });
+    // The attachment windows carry a Print button (they have a preload); the
+    // certificate window is a reading aid only and shows no button.
+    if (printBtn) {
+      printBtn.addEventListener("click", function () {
+        if (!window.attachmentView || typeof window.attachmentView.print !== "function") {
+          return;
+        }
+        printBtn.disabled = true;
+        Promise.resolve(window.attachmentView.print())
+          .catch(function () {})
+          .finally(function () {
+            printBtn.disabled = false;
+          });
+      });
+    }
+  })();</script>
+</body></html>`;
+}
+
+
+/**
  * Write the certificate to a temp file the window can load: a PDF as itself,
- * a picture inside a small page. A large data URL in the navigation itself
- * hits Chromium's 2 MB URL cap (the same reason printImageDataUrl wraps its
- * picture in a temp document), and the wrapper lets the title carry the name.
+ * a picture inside the shared zoom/pan page. A large data URL in the navigation
+ * itself hits Chromium's 2 MB URL cap (the same reason printImageDataUrl wraps
+ * its picture in a temp document), and the wrapper lets the title carry the
+ * name.
  */
 async function WriteCertificateContent(payload) {
   const dir = path.join(app.getPath("temp"), "insurance-certificate");
@@ -3224,16 +3466,14 @@ async function WriteCertificateContent(payload) {
   }
 
   const mime = mimeType.startsWith("image/") ? mimeType : "image/png";
-  const title = EscapeCertificateHtml(filename);
   const file = path.join(dir, `certificate-${id}.html`);
-  const html = `<!DOCTYPE html><html><head><meta charset="utf-8" />
-<title>${title}</title>
-<style>
-  html, body { margin: 0; height: 100%; background: #24262b; }
-  body { display: flex; align-items: center; justify-content: center; }
-  img { display: block; max-width: 100%; max-height: 100vh; }
-</style></head>
-<body><img src="data:${mime};base64,${payload.base64}" alt="${title}" /></body></html>`;
+  const html = ImageWindowHtml({
+    filename,
+    mimeType: mime,
+    base64: payload.base64,
+    labels: payload.labels,
+    showPrint: false,
+  });
   await fs.promises.writeFile(file, html, "utf8");
   return file;
 }
@@ -3344,5 +3584,280 @@ ipcMain.handle("ShowCertificateWindow", async (event, payload) => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// Attachment windows (right-click -> open in its own window)
+// ---------------------------------------------------------------------------
+// The worker can open several attachments of one policy side by side: every
+// "Open in a new window" gets its own ordinary window, placed beside the app
+// and cascaded so the next one is never hidden exactly behind it. A picture
+// gets the same zoom/pan page as the certificate; a PDF keeps Chromium's own
+// viewer. They are closed when the form page is left, like the certificate.
+const AttachmentViewPreloadPath = path.join(
+  app.getAppPath(),
+  "renderer",
+  "attachmentViewPreload.js"
+);
+
+let attachmentWindowSeq = 0;
+// webContents.id -> { win, file, payload }
+const attachmentWindows = new Map();
+
+/** True when the window page can show the file: a picture or a PDF. */
+function AttachmentPreviewable(filename, mimeType) {
+  const mime = String(mimeType || "").toLowerCase();
+  if (mime.startsWith("image/")) return true;
+  if (mime === "application/pdf") return true;
+  return path.extname(String(filename || "")).toLowerCase() === ".pdf";
+}
+
+/** The first attachment opens beside the app; the next ones cascade. */
+function DefaultAttachmentBounds() {
+  const base = win && !win.isDestroyed() ? win.getBounds() : null;
+  const area = screen.getDisplayMatching(
+    base || screen.getPrimaryDisplay().bounds
+  ).workArea;
+  const width = Math.min(900, Math.max(480, Math.round(area.width * 0.46)));
+  const height = Math.max(
+    360,
+    Math.min(area.height - 24, (base ? base.height : area.height) - 24)
+  );
+  const step = 28 * (attachmentWindowSeq % 8);
+  let x = (base ? base.x + 24 : area.x + 24) + step;
+  let y = (base ? base.y + 24 : area.y + 24) + step;
+  x = Math.max(area.x + 8, Math.min(x, area.x + area.width - width - 8));
+  y = Math.max(area.y + 8, Math.min(y, area.y + area.height - height - 8));
+  return { x: Math.round(x), y: Math.round(y), width, height };
+}
+
+/** Write the attachment to a temp file the window can load. */
+async function WriteAttachmentWindowContent(payload) {
+  const dir = path.join(app.getPath("temp"), "insurance-attachment-windows");
+  await fs.promises.mkdir(dir, { recursive: true });
+  const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const filename = String(payload.filename || "attachment");
+  const mimeType = String(payload.mimeType || "").toLowerCase();
+  const isPdf =
+    mimeType === "application/pdf" ||
+    path.extname(filename).toLowerCase() === ".pdf";
+
+  if (isPdf) {
+    const file = path.join(dir, `attachment-${id}.pdf`);
+    await fs.promises.writeFile(file, Buffer.from(payload.base64, "base64"));
+    return file;
+  }
+
+  const file = path.join(dir, `attachment-${id}.html`);
+  const html = ImageWindowHtml({
+    filename,
+    mimeType: mimeType.startsWith("image/") ? mimeType : "image/png",
+    base64: payload.base64,
+    labels: payload.labels,
+    showPrint: true,
+  });
+  await fs.promises.writeFile(file, html, "utf8");
+  return file;
+}
+
+/** Open one attachment in its own window. One window per call, never reused. */
+async function ShowAttachmentWindow(payload) {
+  if (!payload || typeof payload.base64 !== "string" || !payload.base64) {
+    return { ok: false, error: "Invalid attachment data." };
+  }
+  const filename = String(payload.filename || "attachment");
+  const mimeType = String(payload.mimeType || "").toLowerCase();
+  if (!AttachmentPreviewable(filename, mimeType)) {
+    return {
+      ok: false,
+      error: "This file can only be opened with its own application.",
+    };
+  }
+
+  let file = "";
+  try {
+    file = await WriteAttachmentWindowContent(payload);
+  } catch (err) {
+    console.error("[AttachmentWindow] Could not prepare the attachment:", err);
+    return { ok: false, error: "Could not prepare the attachment." };
+  }
+
+  let w = null;
+  try {
+    w = new BrowserWindow({
+      ...DefaultAttachmentBounds(),
+      show: false,
+      minWidth: 320,
+      minHeight: 320,
+      title: filename,
+      webPreferences: {
+        sandbox: true,
+        contextIsolation: true,
+        preload: AttachmentViewPreloadPath,
+        backgroundThrottling: false,
+      },
+    });
+  } catch (err) {
+    console.error("[AttachmentWindow] Could not create the window:", err);
+    fs.promises.unlink(file).catch(() => {});
+    return { ok: false, error: "Could not open the attachment window." };
+  }
+
+  const key = w.webContents.id;
+  attachmentWindows.set(key, { win: w, file, payload });
+  w.on("closed", () => {
+    const entry = attachmentWindows.get(key);
+    attachmentWindows.delete(key);
+    if (entry && entry.file) fs.promises.unlink(entry.file).catch(() => {});
+  });
+
+  try {
+    await w.loadFile(file);
+  } catch (err) {
+    attachmentWindows.delete(key);
+    try {
+      if (!w.isDestroyed()) w.destroy();
+    } catch (closeErr) {
+      // Already gone.
+    }
+    fs.promises.unlink(file).catch(() => {});
+    console.error("[AttachmentWindow] Could not load the attachment:", err);
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+
+  attachmentWindowSeq += 1;
+  try {
+    w.setTitle(filename);
+    w.show();
+  } catch (err) {
+    console.error("[AttachmentWindow] The window was closed while loading:", err);
+    return { ok: false, error: "The attachment window was closed." };
+  }
+  const approxKb = Math.round(((payload.base64.length * 3) / 4) / 1024);
+  console.log(
+    `[AttachmentWindow] showing "${filename}" (~${approxKb} KB).`
+  );
+  return { ok: true };
+}
+
+/** Close every attachment window and remove its temp file. */
+function CloseAttachmentWindows() {
+  const entries = Array.from(attachmentWindows.values());
+  attachmentWindows.clear();
+  for (const entry of entries) {
+    try {
+      if (entry.win && !entry.win.isDestroyed()) entry.win.destroy();
+    } catch (err) {
+      console.error("[AttachmentWindow] Could not close the window:", err);
+    }
+    if (entry.file) fs.promises.unlink(entry.file).catch(() => {});
+  }
+}
+
+/**
+ * The right-click menu of an attachment. It only names the choice; the page
+ * does the work (open the window and/or print), so the result of a print can
+ * still be reported to the worker with the existing toasts.
+ */
+function ShowAttachmentMenu(payload, targetWin) {
+  if (!payload || typeof payload.base64 !== "string" || !payload.base64) {
+    return Promise.resolve({ ok: false, error: "Invalid attachment data." });
+  }
+  const winForMenu = targetWin && !targetWin.isDestroyed() ? targetWin : win;
+  if (!winForMenu || winForMenu.isDestroyed()) {
+    return Promise.resolve({ ok: false, error: "The window is not available." });
+  }
+
+  const labels =
+    payload.labels && typeof payload.labels === "object" ? payload.labels : {};
+  const label = (key, fallback) => {
+    const value = labels[key];
+    return typeof value === "string" && value ? value : fallback;
+  };
+  const preview =
+    payload.canPreview !== false &&
+    AttachmentPreviewable(payload.filename, payload.mimeType);
+
+  return new Promise((resolve) => {
+    let action = null;
+    let resolved = false;
+    const finish = () => {
+      if (resolved) return;
+      resolved = true;
+      resolve({ ok: true, action });
+    };
+
+    const template = [];
+    if (preview) {
+      template.push({
+        label: label("openWindow", "Open in a new window"),
+        click: () => {
+          action = "openWindow";
+        },
+      });
+      template.push({
+        label: label("openWindowAndPrint", "Open in a new window & print"),
+        click: () => {
+          action = "openWindowAndPrint";
+        },
+      });
+      template.push({ type: "separator" });
+    }
+    template.push({
+      label: label("openExternal", "Open with the default app"),
+      click: () => {
+        action = "openExternal";
+      },
+    });
+
+    try {
+      const menu = Menu.buildFromTemplate(template);
+      // The click handler runs before the popup's close callback; the timeout
+      // keeps that order even if a platform reports the close first.
+      menu.popup({
+        window: winForMenu,
+        callback: () => setTimeout(finish, 0),
+      });
+    } catch (err) {
+      console.error("[AttachmentMenu] Could not show the menu:", err);
+      resolve({ ok: false, error: String((err && err.message) || err) });
+    }
+  });
+}
+
+ipcMain.handle("OpenAttachmentWindow", async (event, payload) => {
+  try {
+    return await ShowAttachmentWindow(payload);
+  } catch (err) {
+    console.error("[AttachmentWindow] Failed to show the attachment:", err);
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+
+ipcMain.handle("ShowAttachmentMenu", async (event, payload) => {
+  try {
+    const targetWin = BrowserWindow.fromWebContents(event.sender);
+    return await ShowAttachmentMenu(payload, targetWin);
+  } catch (err) {
+    console.error("[AttachmentMenu] Failed to show the menu:", err);
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+
+// The Print button inside an attachment window: print the file that window
+// was opened with, without having to go back to the form.
+ipcMain.handle("PrintAttachmentWindow", async (event) => {
+  const entry = attachmentWindows.get(event.sender.id);
+  if (!entry) {
+    return { ok: false, error: "Unknown attachment window." };
+  }
+  return PrintAttachmentFile({
+    filename: entry.payload.filename,
+    mimeType: entry.payload.mimeType,
+    base64: entry.payload.base64,
+  });
+});
+
 // A normal window that stayed behind would keep the app alive on its own.
-app.on("before-quit", () => CloseCertificateWindow());
+app.on("before-quit", () => {
+  CloseCertificateWindow();
+  CloseAttachmentWindows();
+});

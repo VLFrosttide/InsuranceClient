@@ -12,6 +12,10 @@ contextBridge.exposeInMainWorld("bulinsBridge", {
   complete: () => ipcRenderer.invoke("BulinsComplete"),
   // The office's own non-Turk tick (shown on the client page).
   nonTurk: (value) => ipcRenderer.send("BulinsSetNonTurk", value === true),
+  // What the worker typed straight into a portal page. The app keeps it for the
+  // rest of the visit, so going to the next page (or back to the form and into
+  // the portal again) does not lose it. Only the worker's own edits are sent.
+  remember: (values) => ipcRenderer.send("BulinsRememberInputs", values),
   // Live "which of the two PDFs are here" state for the completion button.
   onDownloads: (callback) => {
     const listener = (event, state) => callback(state);

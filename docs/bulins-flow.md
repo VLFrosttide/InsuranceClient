@@ -80,7 +80,9 @@ the card again - an email card cannot be clicked twice, it is already claimed.
   to the portal: its options are in another language ("1 месец" there is "1 AY").
   The previous visit's **policy and blanc numbers are left out** of a walk-in or
   an email policy - the portal issues new ones - while a broker request keeps the
-  numbers the broker sent (his blanc batch).
+  numbers the broker sent (his blanc batch). The values remembered from the
+  portal's fields for those two are dropped with them, so neither path types an
+  earlier policy's number back in.
 * **The portal's result wins over the fields this page filled in itself.** The
   numbers of a policy made in the new visit replace the earlier visit's numbers;
   a value the worker typed on the form is never overwritten. An empty field is
@@ -97,10 +99,30 @@ the card again - an email card cannot be clicked twice, it is already claimed.
   the worker printed is shown again in its own ordinary window beside the app -
   not parented and not always on top, and opened without taking the keyboard -
   so the vehicle's details can be read from it while they are typed into the
-  portal. One window is reused for the next certificate, it remembers the place
-  and size the worker leaves it at (across restarts too), and it closes by
-  itself when the form page is left (the policy saved, or the form cancelled).
-  A PDF certificate is shown the same way when its bytes are already in hand.
+  portal. The picture has its own toolbar: zoom in/out, a percentage that
+  resets to "fit", and the mouse wheel zooms around the pointer while a zoomed
+  picture is dragged with the mouse. One window is reused for the next
+  certificate, it remembers the place and size the worker leaves it at (across
+  restarts too), and it closes by itself when the form page is left (the policy
+  saved, or the form cancelled). A PDF certificate is shown the same way when
+  its bytes are already in hand.
+* **Right-click an attachment for its own window.** Email pictures/files and a
+  request's documents can be opened in a new window (one per file, so several
+  can be compared) and printed from the same menu; see
+  `docs/form-drafts-and-viewers.md`.
+* **What the worker types into the portal is remembered for the visit.** The
+  injected script reports the worker's own edits (never the app's fill) to the
+  main process, keyed by the portal's input name/id. Every page load then types
+  those values back into the matching empty controls, so moving forward, going
+  back, or coming back from our form never shows an empty field for something
+  already entered - a field the worker cleared stays empty. The memory lives
+  only in the main process for the visit: a new visit starts clean and a saved
+  policy clears it.
+* **Closing reads the page once more.** "← Insurance" (and the dashboard's
+  BulinsClose) scrapes the current page before the view closes, so a value
+  typed after the page loaded (client name, address, a corrected number)
+  reaches our form through `context.record`, not just the values that were
+  there when the page loaded.
 * **The Desktop watcher is started again** for the new visit, because it stops
   itself once it has the first policy/invoice PDFs (see `ScanDesktopPdfsOnce`).
   The new files are printed/attached exactly like the first visit's.

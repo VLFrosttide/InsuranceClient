@@ -817,6 +817,88 @@ check("the overlay keeps the info panel and page movement in reach", () => {
   ok(COMMON.includes('"bulinsScan.hide": "Скрий инфо"'), "Bulgarian toggle");
 });
 
+check("what the worker types into the portal survives the pages and the form", () => {
+  // The injected script reports the worker's own edits only, types them back
+  // into empty controls and keeps a cleared field empty.
+  ok(
+    FIELDS.includes("event.isTrusted !== true"),
+    "our own fill is never mistaken for the worker's typing"
+  );
+  ok(
+    FIELDS.includes("remembered: Array.isArray(remembered)"),
+    "the remembered values travel in the payload"
+  );
+  ok(FIELDS.includes("applyRemembered"), "the page types them back in");
+  ok(
+    FIELDS.includes('data-insurance-worker-cleared'),
+    "a field the worker cleared stays empty"
+  );
+  ok(
+    FIELDS.includes("flushRemembered()"),
+    "the last keystroke is reported before the page goes"
+  );
+
+  ok(
+    VIEW_PRELOAD.includes('ipcRenderer.send("BulinsRememberInputs"'),
+    "the portal page has a bridge for its values"
+  );
+  ok(
+    MAIN.includes('"BulinsRememberInputs"'),
+    "and the main process receives them"
+  );
+  ok(BULINS.includes("rememberInputs(list)"), "the controller keeps them");
+  ok(BULINS.includes("this.rememberedInputs = new Map()"), "in memory only");
+  ok(
+    BULINS.includes("const resumed = this.context.resume === true;"),
+    "a resumed visit keeps them"
+  );
+  ok(
+    BULINS.includes("this.rememberedInputs.clear();"),
+    "a new or issued visit starts clean"
+  );
+  ok(
+    BULINS.includes("remembered: this.rememberedList()"),
+    "the next page receives them"
+  );
+
+  const switchContext = fnBody(FORM, "bulinsSwitchContext");
+  ok(
+    switchContext.includes("resume: true"),
+    "the form's switch back to the portal continues the same visit"
+  );
+  ok(
+    switchContext.includes('mode === "request" ? [] : ["PolicyNumber", "BlancNumber"]'),
+    "a new walk-in/email policy does not refill the old numbers from memory"
+  );
+  const certificate = fnBody(FORM, "setupCertificateMode");
+  ok(
+    certificate.includes("resume: true"),
+    "the certificate step continues it too"
+  );
+  ok(
+    certificate.includes('suppressRemembered: ["PolicyNumber", "BlancNumber"]'),
+    "and never types the earlier policy's numbers into its portal"
+  );
+  ok(
+    BULINS.includes("delete this.context.suppressRemembered;"),
+    "the instruction is consumed by the controller"
+  );
+
+  ok(BULINS.includes("async closeWithScrape(reason)"), "closing reads the page once more");
+  ok(
+    MAIN.includes('ipcMain.handle("BulinsClose", () => bulins.closeWithScrape())'),
+    "the dashboard's close reads it"
+  );
+  ok(
+    MAIN.includes("void bulins.closeWithScrape();"),
+    "and so does the injected back button"
+  );
+  ok(
+    BULINS.includes('OVERLAY_SCRIPT.replace("__PAYLOAD__", () => JSON.stringify(payload))'),
+    "typed text with $ patterns cannot break the payload"
+  );
+});
+
 console.log(`\nbulinsWiring: ${passed} passed, ${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);
 

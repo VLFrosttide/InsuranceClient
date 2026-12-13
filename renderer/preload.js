@@ -35,6 +35,18 @@ contextBridge.exposeInMainWorld("bridge", {
   ShowCertificateWindow: (payload) => {
     return ipcRenderer.invoke("ShowCertificateWindow", payload);
   },
+  // The right-click menu of an attachment: open it in its own window and/or
+  // print it. Resolves the chosen action: "openWindow" (the page then opens
+  // and prints), "openWindowAndPrint", "openExternal", or null (dismissed).
+  // payload: { filename, mimeType, base64, canPreview, labels }
+  ShowAttachmentMenu: (payload) => {
+    return ipcRenderer.invoke("ShowAttachmentMenu", payload);
+  },
+  // One window per call, so several attachments can be open at once.
+  // payload: { filename, mimeType, base64, labels }
+  OpenAttachmentWindow: (payload) => {
+    return ipcRenderer.invoke("OpenAttachmentWindow", payload);
+  },
   // Open any email attachment (PDF, document, …) with the OS default app.
   // file: { filename, mimeType, base64 }
   OpenAttachmentExternal: (file) => {

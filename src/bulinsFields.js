@@ -96,7 +96,7 @@ export const DEFAULT_COUNTRY = "Турция";
 // shape can be checked without Electron.
 export function overlayPayload(
   context = {},
-  { fill = false, ready = true, issued = false, downloads = null } = {}
+  { fill = false, ready = true, issued = false, downloads = null, remembered = [] } = {}
 ) {
   const source = context && typeof context === "object" ? context : {};
   return {
@@ -109,6 +109,11 @@ export function overlayPayload(
     suspicious: Array.isArray(source.suspicious) ? source.suspicious : [],
     // Rows shown in the panel: [{ label, value, key }].
     hint: Array.isArray(source.hint) ? source.hint : [],
+    // What the worker typed straight into the portal on an earlier page of this
+    // visit (see BulinsController.rememberInputs). The script types these back
+    // into the matching empty controls, so moving between pages (or back from
+    // the form) never loses them.
+    remembered: Array.isArray(remembered) ? remembered : [],
     targets: FILL_TARGETS,
     fill: Boolean(fill),
     // True once the document has finished loading: the declaration and country
@@ -371,6 +376,98 @@ export const OVERLAY_SCRIPT = String.raw`
       return true;
     };
 
+    // ------------------------------------------------------------------
+    // What the worker typed straight into the portal.
+    //
+    // The form's values are typed in on every page already, but a value the
+    // worker edits HERE has no other home: moving to the next page (or back to
+    // the form and into the portal again) would show the field empty. These
+    // helpers report the worker's own edits (trusted events only - never our
+    // own fill) to the app, which keeps them for the visit and sends them back
+    // in this payload. They are typed back into matching EMPTY controls, so a
+    // value the portal drew itself is never overwritten.
+    // ------------------------------------------------------------------
+    var rememberTarget = function (el) {
+      var text = labelOf(el);
+      var bestKey = "";
+      var bestLen = 0;
+      (PAYLOAD.targets || []).forEach(function (entry) {
+        var key = entry[0];
+        (entry[1] || []).forEach(function (keyword) {
+          var word = norm(keyword);
+          if (!word || text.indexOf(word) === -1) return;
+          if (word.length > bestLen) {
+            bestLen = word.length;
+            bestKey = key;
+          }
+        });
+      });
+      return bestKey;
+    };
+
+    // A stable identity for one control. The portal names its inputs
+    // (border.ClientAddress, vehicle.dkn), so the name is the identity;
+    // id and label are the fallbacks for controls without one.
+    var rememberKey = function (el) {
+      var tag = String(el.tagName || "").toUpperCase();
+      var type = String(el.type || "").toLowerCase();
+      var name = String(el.name || "").trim();
+      var id = String(el.id || "").trim();
+      if (name && (type === "radio" || type === "checkbox")) {
+        return "n:" + name + "=v:" + String(el.value || "");
+      }
+      if (name) return "n:" + name;
+      if (id) return "i:" + id;
+      return "l:" + labelOf(el).slice(0, 160) + "|" + tag + "|" + type;
+    };
+
+    var rememberable = function (el) {
+      if (!el || el.disabled || el.readOnly) return false;
+      var tag = String(el.tagName || "").toUpperCase();
+      if (tag !== "INPUT" && tag !== "SELECT" && tag !== "TEXTAREA") return false;
+      var type = String(el.type || "").toLowerCase();
+      if (
+        type === "hidden" || type === "file" || type === "submit" ||
+        type === "button" || type === "reset" || type === "image"
+      ) {
+        return false;
+      }
+      if (!visible(el)) return false;
+      // Our own controls are not portal answers.
+      if (el.id === "__insurance_nonturk__") return false;
+      if (el.getAttribute && el.getAttribute("data-insurance-declared") === "1") {
+        return false;
+      }
+      return true;
+    };
+
+    // One control as the app stores it: identity, what it holds now, and which
+    // of our form fields it is (so the form's value can win on a resume).
+    var rememberedEntry = function (el) {
+      if (!rememberable(el)) return null;
+      var tag = String(el.tagName || "").toUpperCase();
+      var type = String(el.type || "").toLowerCase();
+      var selectedText = "";
+      if (tag === "SELECT") {
+        var option = selectedOption(el);
+        if (option) selectedText = String(option.text || option.value || "");
+      }
+      var checkboxLike = type === "checkbox" || type === "radio";
+      return {
+        key: rememberKey(el),
+        name: String(el.name || ""),
+        id: String(el.id || ""),
+        tag: tag.toLowerCase(),
+        type: type,
+        label: labelOf(el).slice(0, 200),
+        value: String(el.value == null ? "" : el.value),
+        selectedText: selectedText,
+        checked: checkboxLike ? el.checked === true : false,
+        target: rememberTarget(el),
+        group: type === "radio" && el.name ? "n:" + String(el.name) : "",
+      };
+    };
+
     var markSuspect = function (el, key) {
       if ((PAYLOAD.suspicious || []).indexOf(key) === -1) return;
       try {
@@ -394,6 +491,152 @@ export const OVERLAY_SCRIPT = String.raw`
         );
       } catch (e) {}
     };
+
+    // Does this control hold the same field the remembered entry names?
+    var rememberedMatches = function (el, entry) {
+      var name = String(el.name || "");
+      var id = String(el.id || "");
+      if (entry.name && name === entry.name) {
+        if (entry.type === "radio" || entry.type === "checkbox") {
+          return !entry.value || String(el.value || "") === entry.value;
+        }
+        return true;
+      }
+      if (entry.id && id === entry.id) return true;
+      if (!entry.name && !entry.id && entry.label) {
+        return labelOf(el).slice(0, 200) === entry.label;
+      }
+      return false;
+    };
+
+    // Type the remembered values into the matching controls that are still
+    // empty. A control the worker cleared stays empty (its tombstone keeps the
+    // form's own fill out of it, see runFill).
+    var applyRemembered = function () {
+      var list = PAYLOAD.remembered || [];
+      if (!list.length) return 0;
+      var nodes = document.querySelectorAll("input, select, textarea");
+      var applied = 0;
+      for (var r = 0; r < list.length; r += 1) {
+        var entry = list[r];
+        if (!entry) continue;
+        for (var i = 0; i < nodes.length; i += 1) {
+          var el = nodes[i];
+          if (!rememberable(el)) continue;
+          if (
+            el.getAttribute &&
+            el.getAttribute("data-insurance-remembered") === "1"
+          ) {
+            continue;
+          }
+          if (!rememberedMatches(el, entry)) continue;
+          var type = String(el.type || "").toLowerCase();
+          var written = false;
+          if (type === "checkbox" || type === "radio") {
+            if (entry.checked === true) {
+              if (!el.checked) clickEl(el);
+              if (!el.checked) {
+                try {
+                  el.checked = true;
+                  notify(el);
+                } catch (e) {}
+              }
+              written = el.checked === true;
+            } else if (el.checked) {
+              clickEl(el);
+              if (el.checked) {
+                try {
+                  el.checked = false;
+                  notify(el);
+                } catch (e) {}
+              }
+              written = el.checked !== true;
+            } else {
+              written = true;
+            }
+          } else if (entry.cleared === true) {
+            try {
+              el.setAttribute("data-insurance-worker-cleared", "1");
+            } catch (e) {}
+            if (!fieldIsEmpty(el)) {
+              if (el.tagName === "SELECT") {
+                try {
+                  el.selectedIndex = 0;
+                } catch (e) {}
+              } else {
+                el.value = "";
+              }
+              notify(el);
+            }
+            written = true;
+          } else if (fieldIsEmpty(el)) {
+            written = setValue(
+              el,
+              String(entry.value == null ? "" : entry.value),
+              entry.target
+            );
+            if (!written && el.tagName === "SELECT" && entry.selectedText) {
+              written = setValue(el, String(entry.selectedText), entry.target);
+            }
+          }
+          // Only a control that really took its remembered value is marked:
+          // one the page has not drawn completely yet is retried by syncAll.
+          if (written) {
+            try {
+              el.setAttribute("data-insurance-remembered", "1");
+            } catch (e) {}
+            applied += 1;
+          }
+          break;
+        }
+      }
+      return applied;
+    };
+
+    // Report the worker's edits to the app, batched (a keystroke is followed
+    // by more keystrokes). Only trusted events count: our own fill dispatches
+    // untrusted ones, so a value we typed is never mistaken for the worker's.
+    var rememberQueue = {};
+    var rememberTimer = null;
+    var flushRemembered = function () {
+      if (rememberTimer) {
+        clearTimeout(rememberTimer);
+        rememberTimer = null;
+      }
+      var list = [];
+      for (var key in rememberQueue) {
+        if (Object.prototype.hasOwnProperty.call(rememberQueue, key)) {
+          list.push(rememberQueue[key]);
+        }
+      }
+      rememberQueue = {};
+      if (!list.length) return;
+      if (
+        window.bulinsBridge &&
+        typeof window.bulinsBridge.remember === "function"
+      ) {
+        try {
+          window.bulinsBridge.remember(list);
+        } catch (e) {}
+      }
+    };
+    var queueRemember = function (el) {
+      var entry = rememberedEntry(el);
+      if (!entry) return;
+      rememberQueue[entry.key] = entry;
+      if (rememberTimer) clearTimeout(rememberTimer);
+      rememberTimer = setTimeout(flushRemembered, 120);
+    };
+    var onWorkerEdit = function (event) {
+      if (!event || event.isTrusted !== true) return;
+      var el = event.target;
+      if (!el) return;
+      queueRemember(el);
+    };
+    if (document.addEventListener) {
+      document.addEventListener("input", onWorkerEdit, true);
+      document.addEventListener("change", onWorkerEdit, true);
+    }
 
     // A word match that ignores "feedback" matching "back", "nextstep" matching
     // "next" and the like. Turkish and Cyrillic letters count as letters.
@@ -514,6 +757,9 @@ export const OVERLAY_SCRIPT = String.raw`
     };
 
     var activateNav = function (dir) {
+      // Report the last keystroke before the page goes: its own input event may
+      // still be waiting for the batch timer.
+      flushRemembered();
       var target = findNavTarget(dir);
       if (target) clickEl(target);
     };
@@ -693,6 +939,14 @@ export const OVERLAY_SCRIPT = String.raw`
       for (var i = 0; i < nodes.length; i++) {
         var el = nodes[i];
         if (!fillable(el) || !visible(el)) continue;
+        // The worker cleared this field in the portal: it stays empty, the
+        // form's older value must not come back.
+        if (
+          el.getAttribute &&
+          el.getAttribute("data-insurance-worker-cleared") === "1"
+        ) {
+          continue;
+        }
         if (el.getAttribute("data-insurance-filled") === "1") continue;
         elements.push({ el: el, text: labelOf(el), used: false });
       }
@@ -1288,6 +1542,10 @@ export const OVERLAY_SCRIPT = String.raw`
       } catch (e) {}
     }
 
+    // What the worker typed on an earlier page comes first: it is newer than
+    // the form's copy for the same field, and runFill only touches what is
+    // still empty afterwards.
+    if (PAYLOAD.ready) applyRemembered();
     if (PAYLOAD.fill) {
       runFill();
     } else {
@@ -1299,6 +1557,8 @@ export const OVERLAY_SCRIPT = String.raw`
     // that draw their controls after the document is ready.
     var syncAll = function () {
       if (PAYLOAD.ready) {
+        // A page that draws its inputs late still gets the worker's values.
+        applyRemembered();
         applyDeclaration();
         applyCountryDefault();
       }
@@ -1334,6 +1594,19 @@ export const OVERLAY_SCRIPT = String.raw`
         shadow.__insuranceObserver = observer;
       }
     } catch (e) {}
+
+    // A page that is left (the portal's own arrow, history, the back button)
+    // reports the last keystroke before it goes. A page restored from the
+    // browser's cache has no fresh injection, so its values are put back here.
+    if (window.addEventListener) {
+      window.addEventListener("pagehide", flushRemembered);
+      window.addEventListener("beforeunload", flushRemembered);
+      window.addEventListener("pageshow", function (event) {
+        if (!event || event.persisted !== true) return;
+        applyRemembered();
+        if (PAYLOAD.fill) runFill();
+      });
+    }
 
   } catch (e) {}
 })()
