@@ -124,6 +124,8 @@ const CreateWindow = () => {
 
   win.loadFile("renderer/LoginPage/index.html");
   GuardWindowClose(win);
+  // A normal certificate window would otherwise outlive the app's own window.
+  win.on("closed", () => CloseCertificateWindow());
 
   // Keep the release number visible in the title bar even after a page sets
   // its own document title (e.g. "Insurance - Login").
@@ -2576,6 +2578,9 @@ app.whenReady().then(() => {
 });
 
 ipcMain.on("LoadPage", (event, page) => {
+  // Leaving the form (its policy saved, or the form cancelled) ends the
+  // certificate's reason to be on screen.
+  CloseCertificateWindow();
   win.loadFile(page);
 });
 
@@ -3020,3 +3025,324 @@ ipcMain.on("OpenAttachmentExternal", (event, file) => {
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// Certificate window (the file printed before Bulins opens)
+// ---------------------------------------------------------------------------
+// Bulins covers the whole main window with its WebContentsView, so the
+// registration certificate the worker just printed would be out of sight
+// exactly while its vehicle details are typed into the portal. It is shown in
+// its own ordinary window instead: no parent and no always-on-top, so the
+// worker places it beside the portal themselves - and it remembers that place
+// and size for the next certificate and the next start of the app.
+const CertificateWindowStateFile = () =>
+  path.join(app.getPath("userData"), "certificate-window.json");
+
+let certificateWindow = null;
+// The document the window is showing; removed when it is replaced or closed.
+let certificateTempFile = "";
+// The opening placement is not the worker's own choice, so only the move/resize
+// events that happen after the window is up are saved.
+let certificateBoundsReady = false;
+let certificateBoundsTimer = null;
+
+/** The remembered rect, or null when there is none (or it is unusable). */
+function ReadCertificateWindowState() {
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(CertificateWindowStateFile(), "utf8"));
+  } catch (err) {
+    if (err && err.code !== "ENOENT") {
+      console.error("[CertificateWindow] Could not read the saved window state:", err);
+    }
+    return null;
+  }
+  if (!raw || typeof raw !== "object") return null;
+
+  const bounds = {
+    x: Number(raw.x),
+    y: Number(raw.y),
+    width: Number(raw.width),
+    height: Number(raw.height),
+  };
+  if (![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite)) {
+    return null;
+  }
+  if (bounds.width < 320 || bounds.height < 320) return null;
+
+  // The monitor the worker used may be gone (unplugged, another desk): a rect
+  // that touches no display at all falls back to the default beside the app.
+  const visible = screen.getAllDisplays().some((display) => {
+    const area = display.workArea;
+    return (
+      bounds.x < area.x + area.width &&
+      bounds.x + bounds.width > area.x &&
+      bounds.y < area.y + area.height &&
+      bounds.y + bounds.height > area.y
+    );
+  });
+  if (!visible) return null;
+
+  return { bounds, maximized: raw.maximized === true };
+}
+
+/** Pull a remembered rect fully onto the display it belongs to. */
+function ClampCertificateBounds(bounds) {
+  const area = screen.getDisplayMatching(bounds).workArea;
+  const width = Math.max(320, Math.min(Math.round(bounds.width), area.width));
+  const height = Math.max(320, Math.min(Math.round(bounds.height), area.height));
+  return {
+    x: Math.max(area.x, Math.min(Math.round(bounds.x), area.x + area.width - width)),
+    y: Math.max(area.y, Math.min(Math.round(bounds.y), area.y + area.height - height)),
+    width,
+    height,
+  };
+}
+
+/** The first certificate opens beside the app, never on top of the portal. */
+function DefaultCertificateBounds() {
+  const base = win && !win.isDestroyed() ? win.getBounds() : null;
+  const area = screen.getDisplayMatching(
+    base || screen.getPrimaryDisplay().bounds
+  ).workArea;
+  const width = Math.min(560, Math.max(360, Math.round(area.width * 0.32)));
+  const height = Math.max(
+    320,
+    Math.min(area.height - 24, (base ? base.height : area.height) - 24)
+  );
+
+  let x = base ? base.x + base.width + 12 : area.x + area.width - width - 12;
+  if (x + width > area.x + area.width) x = area.x + area.width - width - 12;
+  x = Math.max(area.x + 12, x);
+
+  let y = base ? base.y : area.y + 12;
+  y = Math.max(area.y + 12, Math.min(y, area.y + area.height - height - 12));
+
+  return { x: Math.round(x), y: Math.round(y), width, height };
+}
+
+/** Write the window's current place/size to disk (tiny file, so sync is fine). */
+function SaveCertificateWindowState(target) {
+  const w = target && !target.isDestroyed() ? target : certificateWindow;
+  if (!w || w.isDestroyed()) return;
+  let state;
+  try {
+    const bounds = w.getNormalBounds();
+    state = {
+      x: Math.round(bounds.x),
+      y: Math.round(bounds.y),
+      width: Math.round(bounds.width),
+      height: Math.round(bounds.height),
+      maximized: w.isMaximized(),
+    };
+  } catch (err) {
+    console.error("[CertificateWindow] Could not read the window bounds:", err);
+    return;
+  }
+  try {
+    fs.writeFileSync(
+      CertificateWindowStateFile(),
+      JSON.stringify(state, null, 2),
+      "utf8"
+    );
+  } catch (err) {
+    console.error("[CertificateWindow] Could not save the window state:", err);
+  }
+}
+
+function ScheduleCertificateWindowStateSave() {
+  if (!certificateBoundsReady) return;
+  if (certificateBoundsTimer) clearTimeout(certificateBoundsTimer);
+  certificateBoundsTimer = setTimeout(() => {
+    certificateBoundsTimer = null;
+    SaveCertificateWindowState();
+  }, 500);
+}
+
+function RemoveCertificateTempFile() {
+  const file = certificateTempFile;
+  certificateTempFile = "";
+  if (!file) return;
+  fs.promises.unlink(file).catch((err) => {
+    if (err && err.code !== "ENOENT") {
+      console.error("[CertificateWindow] Could not remove the temp file:", err);
+    }
+  });
+}
+
+/**
+ * Close the window and forget the file. Called when the form page is left
+ * (LoadPage), when the main window closes and when the app quits - a normal
+ * window that stayed behind would otherwise keep the app alive on its own.
+ */
+function CloseCertificateWindow() {
+  if (certificateBoundsTimer) {
+    clearTimeout(certificateBoundsTimer);
+    certificateBoundsTimer = null;
+  }
+  const w = certificateWindow;
+  certificateWindow = null;
+  certificateBoundsReady = false;
+  if (w && !w.isDestroyed()) {
+    SaveCertificateWindowState(w);
+    try {
+      w.destroy();
+    } catch (err) {
+      console.error("[CertificateWindow] Could not close the window:", err);
+    }
+  }
+  RemoveCertificateTempFile();
+}
+
+const EscapeCertificateHtml = (text) =>
+  String(text == null ? "" : text)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+
+/**
+ * Write the certificate to a temp file the window can load: a PDF as itself,
+ * a picture inside a small page. A large data URL in the navigation itself
+ * hits Chromium's 2 MB URL cap (the same reason printImageDataUrl wraps its
+ * picture in a temp document), and the wrapper lets the title carry the name.
+ */
+async function WriteCertificateContent(payload) {
+  const dir = path.join(app.getPath("temp"), "insurance-certificate");
+  await fs.promises.mkdir(dir, { recursive: true });
+  const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const filename = String(payload.filename || "certificate");
+  const mimeType = String(payload.mimeType || "").toLowerCase();
+  const isPdf =
+    mimeType === "application/pdf" ||
+    path.extname(filename).toLowerCase() === ".pdf";
+
+  if (isPdf) {
+    const file = path.join(dir, `certificate-${id}.pdf`);
+    await fs.promises.writeFile(file, Buffer.from(payload.base64, "base64"));
+    return file;
+  }
+
+  const mime = mimeType.startsWith("image/") ? mimeType : "image/png";
+  const title = EscapeCertificateHtml(filename);
+  const file = path.join(dir, `certificate-${id}.html`);
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8" />
+<title>${title}</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #24262b; }
+  body { display: flex; align-items: center; justify-content: center; }
+  img { display: block; max-width: 100%; max-height: 100vh; }
+</style></head>
+<body><img src="data:${mime};base64,${payload.base64}" alt="${title}" /></body></html>`;
+  await fs.promises.writeFile(file, html, "utf8");
+  return file;
+}
+
+/**
+ * Show the certificate in its own window: one window, reused for the next
+ * certificate, at the place and size the worker left it. Returns
+ * `{ ok: true }` or `{ ok: false, error }`; the caller never waits on it.
+ */
+async function ShowCertificateWindow(payload) {
+  if (!payload || typeof payload.base64 !== "string" || !payload.base64) {
+    return { ok: false, error: "Invalid certificate data." };
+  }
+
+  let file = "";
+  try {
+    file = await WriteCertificateContent(payload);
+  } catch (err) {
+    console.error("[CertificateWindow] Could not prepare the certificate:", err);
+    return { ok: false, error: "Could not prepare the certificate." };
+  }
+
+  let w =
+    certificateWindow && !certificateWindow.isDestroyed()
+      ? certificateWindow
+      : null;
+  let restoreMaximized = false;
+
+  if (!w) {
+    const saved = ReadCertificateWindowState();
+    const bounds = saved
+      ? ClampCertificateBounds(saved.bounds)
+      : DefaultCertificateBounds();
+    restoreMaximized = Boolean(saved && saved.maximized);
+    try {
+      // An ordinary window: no parent, no always-on-top. It also gets a
+      // taskbar entry, so it can be brought back after the portal covered it.
+      w = new BrowserWindow({
+        ...bounds,
+        show: false,
+        minWidth: 320,
+        minHeight: 320,
+        title: String(payload.filename || payload.title || "Certificate"),
+        webPreferences: {
+          sandbox: true,
+          contextIsolation: true,
+          backgroundThrottling: false,
+        },
+      });
+    } catch (err) {
+      console.error("[CertificateWindow] Could not create the window:", err);
+      fs.promises.unlink(file).catch(() => {});
+      return { ok: false, error: "Could not open the certificate window." };
+    }
+    certificateWindow = w;
+    certificateBoundsReady = false;
+    w.on("move", ScheduleCertificateWindowStateSave);
+    w.on("resize", ScheduleCertificateWindowStateSave);
+    w.on("maximize", ScheduleCertificateWindowStateSave);
+    w.on("unmaximize", ScheduleCertificateWindowStateSave);
+    w.on("close", () => SaveCertificateWindowState(w));
+    w.on("closed", () => {
+      if (certificateWindow === w) certificateWindow = null;
+      certificateBoundsReady = false;
+      RemoveCertificateTempFile();
+    });
+  }
+
+  const previous = certificateTempFile;
+  certificateTempFile = file;
+  try {
+    await w.loadFile(file);
+  } catch (err) {
+    certificateTempFile = previous;
+    fs.promises.unlink(file).catch(() => {});
+    console.error("[CertificateWindow] Could not load the certificate:", err);
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+  if (previous && previous !== file) {
+    fs.promises.unlink(previous).catch(() => {});
+  }
+
+  try {
+    w.setTitle(String(payload.filename || payload.title || "Certificate"));
+    if (restoreMaximized) w.maximize();
+    if (w.isMinimized()) w.restore();
+    // Shown without activation: the worker keeps typing in the portal.
+    w.showInactive();
+  } catch (err) {
+    console.error("[CertificateWindow] The window was closed while loading:", err);
+    return { ok: false, error: "The certificate window was closed." };
+  }
+  certificateBoundsReady = true;
+
+  const approxKb = Math.round(((payload.base64.length * 3) / 4) / 1024);
+  console.log(
+    `[CertificateWindow] showing "${payload.filename || "certificate"}" (~${approxKb} KB).`
+  );
+  return { ok: true };
+}
+
+ipcMain.handle("ShowCertificateWindow", async (event, payload) => {
+  try {
+    return await ShowCertificateWindow(payload);
+  } catch (err) {
+    console.error("[CertificateWindow] Failed to show the certificate:", err);
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+
+// A normal window that stayed behind would keep the app alive on its own.
+app.on("before-quit", () => CloseCertificateWindow());

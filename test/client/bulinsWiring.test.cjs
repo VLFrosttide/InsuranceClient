@@ -300,6 +300,74 @@ check("the viewer's existing blue Print is the certificate trigger", () => {
   );
 });
 
+check("the printed certificate stays readable in its own window", () => {
+  const viewerPrint = fnBody(FORM, "printViewerImage");
+  ok(
+    viewerPrint.includes("certificatePicture = ViewerImage.src;"),
+    "the picture that was printed is kept for its window"
+  );
+  ok(
+    viewerPrint.indexOf("certificatePicture = ViewerImage.src;") <
+      viewerPrint.indexOf("closeImageViewer();"),
+    "and captured before the viewer closes"
+  );
+  const setup = fnBody(FORM, "setupCertificateMode");
+  ok(
+    setup.includes(
+      "showCertificateWindow(certificateWindowPayload(certificateChoice, picture))"
+    ),
+    "the certificate step opens the window"
+  );
+  ok(
+    setup.indexOf("if (!started || !started.ok)") <
+      setup.indexOf("showCertificateWindow("),
+    "only after the portal really opened"
+  );
+  const payload = fnBody(FORM, "certificateWindowPayload");
+  ok(
+    payload.includes('t("pickCert.windowTitle")'),
+    "the window title is translated"
+  );
+  ok(
+    payload.includes("certificateChoiceBytes(choice)"),
+    "a PDF certificate uses the bytes already in hand"
+  );
+  const show = fnBody(FORM, "showCertificateWindow");
+  ok(
+    show.includes("window.bridge.ShowCertificateWindow(payload)"),
+    "the page hands the file to the main process"
+  );
+
+  ok(
+    PRELOAD.includes('ipcRenderer.invoke("ShowCertificateWindow", payload)'),
+    "the bridge exposes the certificate window"
+  );
+  ok(
+    MAIN.includes('ipcMain.handle("ShowCertificateWindow"'),
+    "the main process answers it"
+  );
+  const certificateWin = fnBody(MAIN, "ShowCertificateWindow");
+  ok(!certificateWin.includes("parent:"), "the window is not parented");
+  ok(!certificateWin.includes("alwaysOnTop:"), "and is never on top");
+  ok(certificateWin.includes("showInactive()"), "it never takes the keyboard");
+  ok(
+    MAIN.includes('path.join(app.getPath("userData"), "certificate-window.json")'),
+    "its place and size live in the app's profile"
+  );
+  ok(MAIN.includes("getNormalBounds()"), "the saved rect ignores maximization");
+  ok(
+    MAIN.includes("screen.getAllDisplays()"),
+    "a rect from a monitor that is gone is dropped"
+  );
+  const loadAt = MAIN.indexOf('ipcMain.on("LoadPage"');
+  const load = MAIN.slice(loadAt, loadAt + 400);
+  ok(load.includes("CloseCertificateWindow()"), "leaving the form closes it");
+  ok(
+    MAIN.includes('win.on("closed", () => CloseCertificateWindow())'),
+    "it can never keep the app alive"
+  );
+});
+
 check("the form comes back when the portal closes, and deletes the scan on save", () => {
   const watcher = fnBody(FORM, "setupBulinsCloseWatcher");
   ok(

@@ -93,6 +93,14 @@ the card again - an email card cannot be clicked twice, it is already claimed.
   marks it as the certificate (✓) and opens Bulins. The certificate step adds no
   other print button; the panel keeps only "Open without printing" and "Fill it
   in myself".
+* **The certificate stays readable.** The moment the portal opens, the picture
+  the worker printed is shown again in its own ordinary window beside the app -
+  not parented and not always on top, and opened without taking the keyboard -
+  so the vehicle's details can be read from it while they are typed into the
+  portal. One window is reused for the next certificate, it remembers the place
+  and size the worker leaves it at (across restarts too), and it closes by
+  itself when the form page is left (the policy saved, or the form cancelled).
+  A PDF certificate is shown the same way when its bytes are already in hand.
 * **The Desktop watcher is started again** for the new visit, because it stops
   itself once it has the first policy/invoice PDFs (see `ScanDesktopPdfsOnce`).
   The new files are printed/attached exactly like the first visit's.
@@ -218,7 +226,7 @@ after the policy it produced was saved.
 | `src/bulinsFields.js` | the keyword tables, the overlay (bar, panel, completion button, non-Turk tick) and the script typed into the portal |
 | `src/bulinsScrape.js` | one page -> our fields by the portal's own control names, and a visit's pages folded into one record |
 | `src/scans.js` | the folder watcher, OCR, and what a scan gives the form |
-| `src/main.js` | the IPC surface, the walk-in flow print watch and its attachment, the Desktop watcher, the scan queue and the guarded scan deletion |
+| `src/main.js` | the IPC surface, the walk-in flow print watch and its attachment, the Desktop watcher, the scan queue and the guarded scan deletion, the certificate window |
 | `renderer/portalPolicyFacts.js` | the portal's dates/period/vehicle type mapped onto the form's own values |
 | `renderer/WorkPage/WorkPage.js` | who opens the portal, the request lease and its hand-off to the form, the scan prompt, the completed-walk-in hand-off |
 | `renderer/AddInsurance/AddInsurance.js` | the certificate step, the switch back to the portal, the auto-save, the prefill and the save |

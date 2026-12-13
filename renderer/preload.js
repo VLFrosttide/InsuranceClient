@@ -29,6 +29,12 @@ contextBridge.exposeInMainWorld("bridge", {
   OpenImageExternal: (dataUrl) => {
     ipcRenderer.send("OpenImageExternal", dataUrl);
   },
+  // The certificate the worker printed stays readable while Bulins covers the
+  // app: its own window, remembering where the worker last placed it.
+  // payload: { filename, mimeType, base64, title }
+  ShowCertificateWindow: (payload) => {
+    return ipcRenderer.invoke("ShowCertificateWindow", payload);
+  },
   // Open any email attachment (PDF, document, …) with the OS default app.
   // file: { filename, mimeType, base64 }
   OpenAttachmentExternal: (file) => {

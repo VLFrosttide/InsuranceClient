@@ -381,6 +381,9 @@ let bulinsSwitchOpened = false;
 // button has already accepted (it carries the ✓ badge).
 let certificateChoice = null; // { kind: "email"|"request", id, filename, mimeType }
 let certificateConfirmedKey = null;
+// The picture the viewer's blue button printed, kept so the certificate window
+// can show exactly what the worker saw (its rotation included).
+let certificatePicture = "";
 // Set by setupCertificateMode: keeps its status line and blue button in step
 // with the selection, and runs the print + open flow.
 let certificatePanelUpdate = null;
@@ -435,6 +438,8 @@ function selectCertificate(kind, item) {
   };
   // A new choice invalidates the file the blue button accepted before.
   certificateConfirmedKey = null;
+  // A picture kept for the previous choice must never show for this one.
+  certificatePicture = "";
   applyCertificateMarks();
   if (typeof certificatePanelUpdate === "function") certificatePanelUpdate();
 }
@@ -2378,6 +2383,79 @@ function openImageExternal(src) {
   w.document.close();
 }
 
+// ---------------------------------------------------------------------------
+// The certificate's own window
+// ---------------------------------------------------------------------------
+// Bulins covers this whole page with its view, so the picture the worker just
+// printed is no longer on screen while its details are typed into the portal.
+// Main opens it in its own window beside the app (remembering where the worker
+// last put it); this page only hands the bytes over.
+function dataUrlAttachment(dataUrl) {
+  if (typeof dataUrl !== "string") return null;
+  const match = /^data:([^;,]+)?(;base64)?,(.*)$/s.exec(dataUrl);
+  if (!match || !match[2]) return null;
+  return {
+    mimeType: match[1] || "application/octet-stream",
+    base64: match[3],
+  };
+}
+
+// The bytes of the chosen certificate this page already holds: an email
+// attachment is fetched lazily and kept on its entry, a request file on its
+// own cache. A file whose bytes are not here yet gets no window - its tile
+// already opens it outside the app.
+function certificateChoiceBytes(choice) {
+  if (!choice) return null;
+  if (choice.kind === "request") {
+    const base64 = requestDocumentBytes.get(Number(choice.id));
+    return base64
+      ? { filename: choice.filename, mimeType: choice.mimeType, base64 }
+      : null;
+  }
+  const entry = emailAttachmentEntries.get(choice.id);
+  if (!entry || !entry.base64) return null;
+  return {
+    filename: entry.att.filename || choice.filename,
+    mimeType: entry.att.mimeType || choice.mimeType,
+    base64: entry.base64,
+  };
+}
+
+// What the window shows: the picture exactly as the viewer printed it, or the
+// chosen file's bytes (a PDF certificate). Null when there is nothing to show.
+function certificateWindowPayload(choice, printedDataUrl) {
+  if (!choice) return null;
+  const picture = dataUrlAttachment(printedDataUrl);
+  const source = picture
+    ? {
+        filename: choice.filename,
+        mimeType: picture.mimeType || choice.mimeType,
+        base64: picture.base64,
+      }
+    : certificateChoiceBytes(choice);
+  if (!source || !source.base64) return null;
+  return {
+    filename: source.filename || choice.filename || "certificate",
+    mimeType: source.mimeType || choice.mimeType || "image/png",
+    base64: source.base64,
+    title: t("pickCert.windowTitle"),
+  };
+}
+
+// Fire and forget: the reading aid must never hold up or fail the policy.
+function showCertificateWindow(payload) {
+  if (!payload) return;
+  if (
+    !window.bridge ||
+    typeof window.bridge.ShowCertificateWindow !== "function"
+  ) {
+    return;
+  }
+  window.bridge.ShowCertificateWindow(payload).catch((err) => {
+    console.error("[CertificateWindow] Failed to open the certificate:", err);
+  });
+}
+
 // Unrotated source of the picture currently shown in the viewer. Rotations are
 // always rendered from this original so repeated turns never degrade quality.
 let viewerOriginalSrc = "";
@@ -2630,6 +2708,9 @@ async function printViewerImage() {
       selectCertificate(choice.kind, choice.item);
       certificateConfirmedKey = certificateKey(choice.kind, choice.item.id);
       applyCertificateMarks();
+      // This is the picture that was printed - captured before the viewer
+      // closes, so the certificate window shows exactly what the worker saw.
+      certificatePicture = ViewerImage.src;
       closeImageViewer();
       // Bulins opens without printing again - the print above is the copy.
       await certificateOpenHandler();
@@ -4296,6 +4377,12 @@ function setupCertificateMode() {
     // The view is over this page; closing it brings the form back with what the
     // portal produced (see setupBulinsCloseWatcher). The claim/lease stays.
     status.textContent = "";
+    // The certificate stays readable while the portal covers this page: its
+    // details are typed into the site from it. Opened only after the portal
+    // really opened, so a failed visit leaves no stray window behind.
+    const picture = certificatePicture;
+    certificatePicture = "";
+    showCertificateWindow(certificateWindowPayload(certificateChoice, picture));
   };
 
   skipBtn.addEventListener("click", () => {
