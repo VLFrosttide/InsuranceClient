@@ -74,7 +74,8 @@ nothing has to be hunted in a corner:
 ## Switching between the form and the portal
 
 The form's header has a **"Bulins →"** button whenever the portal is available
-(the bridge exposes `BulinsOpen` / `BulinsStart`). It opens the portal over the
+(the bridge exposes `BulinsOpen` / `BulinsStart`) and the Settings tab's Bulins
+switch is on. It opens the portal over the
 form again, for the same email, broker request or walk-in it was opened for, so
 the worker goes back and forth without returning to the dashboard and clicking
 the card again - an email card cannot be clicked twice, it is already claimed.
@@ -88,7 +89,9 @@ the card again - an email card cannot be clicked twice, it is already claimed.
   an email policy - the portal issues new ones - while a broker request keeps the
   numbers the broker sent (his blanc batch). The values remembered from the
   portal's fields for those two are dropped with them, so neither path types an
-  earlier policy's number back in.
+  earlier policy's number back in. A blanc the portal issues from one of the
+  office crossings (Kap Andreevo or Lesovo) is accepted for the three brokers
+  that work on the office's blancs - see `docs/blanc-borrowers.md`.
 * **The portal's result wins over the fields this page filled in itself.** The
   numbers of a policy made in the new visit replace the earlier visit's numbers;
   a value the worker typed on the form is never overwritten. An empty field is
@@ -137,6 +140,26 @@ the card again - an email card cannot be clicked twice, it is already claimed.
   start URL. "Bulins →" on the same form sends the same id, so the portal opens
   the page the worker left instead of starting a second server-side draft. A
   saved/completed policy ends the visit and the next one starts clean.
+
+## Turning the Bulins form off
+
+The **Settings** tab (admins and employees) carries the **Bulins form** switch.
+It is a per-computer setting in `localStorage` (`bulinsWebForm`, kept by
+`renderer/common.js`) and it is read at the moment a flow starts:
+
+* **On (default)** - exactly the flow above: the portal opens, the worker types
+  the policy there, and the form underneath only saves what it produced.
+* **Off** - nothing is ever entered into Bulins: "+ Add insurance", a scan, an
+  email card and a broker request all open the in-app form directly, the form's
+  **"Bulins →"** button stays hidden, and the certificate step is skipped.
+  Saving creates the insurance on our server (and answers the email / approves
+  the request) with the values typed in the form.
+
+The switch is read when the next policy starts, so it never pulls the rug from
+under a portal visit that is already open. Turning it back on restores the
+portal flow for the next form. The in-app form still asks for the policy and
+blanc numbers exactly as before; those are whatever the office hands out when
+the policy is not issued through Bulins.
 
 ## The 12-hour login, suggestions and vehicle defaults
 
@@ -346,8 +369,8 @@ form without saving offers it again. Every step is written to `logs/scans.log`.
 | `src/scans.js` | the folder watcher, OCR, and what a scan gives the form |
 | `src/main.js` | the IPC surface, the walk-in flow print watch and its attachment, the Desktop watcher, the scan queue and the guarded scan deletion, the certificate window |
 | `renderer/portalPolicyFacts.js` | the portal's dates/period/vehicle type mapped onto the form's own values |
-| `renderer/WorkPage/WorkPage.js` | who opens the portal, the request lease and its hand-off to the form, the scan prompt, the completed-walk-in hand-off |
+| `renderer/WorkPage/WorkPage.js` | who opens the portal, the request lease and its hand-off to the form, the scan prompt, the completed-walk-in hand-off, the Settings tab (the Bulins switch) |
 | `renderer/AddInsurance/AddInsurance.js` | the certificate step, the switch back to the portal, the auto-save, the prefill and the save |
 | `renderer/preload.js` | the bridge (`Bulins*`, `Scans*`, `DeleteScanFile`) |
 | `renderer/bulinsViewPreload.js` | the view's bridge (`download`, `complete`, `payment`, `nonTurk`, `onDownloads`, `close`) |
-| `renderer/common.js` | the strings (`pickCert.*`, `bulinsScan.*`, `bulinsField.*`, `scans.*`, `add.autoSave*`) |
+| `renderer/common.js` | the strings (`pickCert.*`, `bulinsScan.*`, `bulinsField.*`, `scans.*`, `add.autoSave*`), the Bulins on/off setting (`isBulinsWebFormEnabled`) and its strings |

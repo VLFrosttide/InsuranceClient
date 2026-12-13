@@ -58,10 +58,86 @@ function fnBody(source, name) {
   }
   throw new Error(`function ${name} is not closed`);
 }
-check("the web form is switched on in the dashboard", () => {
+check("the web form is switched on in the dashboard, and can be turned off", () => {
   ok(
-    BOARD.includes("const USE_BULINS_WEB_FORM = true;"),
-    "the dashboard must have the portal flow enabled"
+    BOARD.includes("function bulinsWebFormEnabled()"),
+    "the dashboard reads the per-computer switch"
+  );
+  ok(
+    COMMON.includes("function isBulinsWebFormEnabled()"),
+    "the setting is shared with the form page"
+  );
+  ok(
+    COMMON.includes('localStorage.getItem(BULINS_WEB_FORM_KEY) !== "0"'),
+    "the portal is on unless the switch says otherwise"
+  );
+  ok(
+    COMMON.includes("function setBulinsWebFormEnabled("),
+    "the switch can be changed"
+  );
+  ok(
+    BOARD.includes('{ key: "nav.settings", load: settingsView }'),
+    "the Settings tab exists for admins and employees"
+  );
+  const defs = BOARD.slice(BOARD.indexOf("const NAV_DEFS = {"));
+  const role1 = defs.slice(0, defs.indexOf("  2: ["));
+  const role2 = defs.slice(defs.indexOf("  2: ["), defs.indexOf("  3: ["));
+  ok(role1.includes('key: "nav.settings"'), "an admin has the Settings tab");
+  ok(role2.includes('key: "nav.settings"'), "an employee has it too");
+  const setup = fnBody(BOARD, "settingsView");
+  ok(
+    setup.includes("checkboxToggle(t(\"settings.bulins\")"),
+    "the Settings tab holds the Bulins switch"
+  );
+  ok(
+    setup.includes("setBulinsWebFormEnabled(toggle.input.checked)"),
+    "flipping it stores the choice"
+  );
+});
+
+check("the switch is translated in both languages", () => {
+  for (const key of [
+    "bulinsToggle.on",
+    "bulinsToggle.off",
+    "bulinsToggle.hint",
+    "bulinsToggle.savedOn",
+    "bulinsToggle.savedOff",
+    "nav.settings",
+    "settings.intro",
+    "settings.bulins",
+    "settings.bulinsHint",
+  ]) {
+    const hits = COMMON.split(`"${key}"`).length - 1;
+    ok(hits >= 2, `${key} must exist in English and Bulgarian`);
+  }
+});
+
+check("switching Bulins off sends every flow to the in-app form", () => {
+  // A walk-in, a scan, an email and a broker request all leave the portal alone
+  // and open the form that saves the insurance itself.
+  ok(
+    fnBody(BOARD, "startWalkInBulins").includes("if (!bulinsWebFormEnabled())"),
+    "the walk-in button falls back to the form"
+  );
+  ok(
+    fnBody(BOARD, "startScannedWalkIn").includes("if (!bulinsWebFormEnabled())"),
+    "a scan opens the form directly"
+  );
+  ok(
+    fnBody(BOARD, "openClaimedEmail").includes("bulinsWebFormEnabled()"),
+    "an email card skips the certificate step"
+  );
+  ok(
+    fnBody(BOARD, "openRequestInForm").includes("!bulinsWebFormEnabled()"),
+    "a broker request skips it too"
+  );
+  ok(
+    fnBody(FORM, "bulinsSwitchAvailable").includes("isBulinsWebFormEnabled()"),
+    "the form hides its way back into the portal"
+  );
+  ok(
+    FORM.includes("isBulinsWebFormEnabled() &&"),
+    "the certificate picker is skipped while the portal is off"
   );
 });
 
@@ -282,8 +358,9 @@ check("a scan opens the walk-in by itself, and a busy portal is retried", () => 
 
 check("the viewer's existing blue Print is the certificate trigger", () => {
   ok(
-    FORM.includes("return wanted && !!(PendingEmail || PendingRequest);"),
-    "requests use the same certificate picker"
+    FORM.includes("isBulinsWebFormEnabled() &&") &&
+      FORM.includes("!!(PendingEmail || PendingRequest)"),
+    "requests use the same certificate picker, while Bulins is switched on"
   );
   const body = fnBody(FORM, "setupCertificateMode");
   ok(body.includes("pickCert.openWithoutPrint"), "the escape hatch exists");

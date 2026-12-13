@@ -108,8 +108,13 @@ async function loadBrokerCodes() {
 // "+ Add insurance" shows the Bulins site in a WebContentsView over the
 // dashboard, and the form underneath only *saves* what the portal produced (it
 // is the save that creates the insurance, answers the email and approves a
-// broker request). Set this to false to fall back to the in-app form alone.
-const USE_BULINS_WEB_FORM = true;
+// broker request). The Settings tab turns it off per computer (see
+// settingsView; common.js keeps the setting in localStorage, so the
+// form page reads the same answer). Off: every flow opens the in-app form
+// directly and saving never enters anything into Bulins.
+function bulinsWebFormEnabled() {
+  return isBulinsWebFormEnabled();
+}
 
 function emailTitle(email) {
   return email.subject || email.from || t("email.noSubject");
@@ -987,7 +992,7 @@ async function openRequestInForm(request) {
     closeModal();
 
     if (
-      !USE_BULINS_WEB_FORM ||
+      !bulinsWebFormEnabled() ||
       !window.bridge ||
       typeof window.bridge.BulinsOpen !== "function"
     ) {
@@ -1921,7 +1926,11 @@ function openClaimedEmail(email) {
   // The email flow keeps this page's form: it prints the chosen certificate and
   // opens the portal over itself, and comes back here to save. The picker is
   // switched on through localStorage so a plain open is never affected.
-  if (USE_BULINS_WEB_FORM && window.bridge && typeof window.bridge.BulinsStart === "function") {
+  if (
+    bulinsWebFormEnabled() &&
+    window.bridge &&
+    typeof window.bridge.BulinsStart === "function"
+  ) {
     try {
       localStorage.setItem("addInsuranceMode", "certificate");
     } catch (err) {
@@ -2123,6 +2132,12 @@ async function loadWalkInPricing() {
 }
 
 async function startWalkInBulins() {
+  // The Settings tab can turn the portal off. The in-app form then
+  // saves the policy itself, so nothing is typed into Bulins at all.
+  if (!bulinsWebFormEnabled()) {
+    window.bridge.LoadNewPage("renderer/AddInsurance/AddInsurance.html");
+    return;
+  }
   let started = null;
   // A new walk-in never inherits the previous one's draft (its numbers would be
   // typed back in and the PDFs could not correct them).
@@ -2309,7 +2324,7 @@ async function startScannedWalkIn(scan) {
   if (!scan || !scan.file) return false;
   if (await bulinsViewIsOpen()) return false;
 
-  if (!USE_BULINS_WEB_FORM) {
+  if (!bulinsWebFormEnabled()) {
     openScannedFormWithoutBulins(scan);
     return true;
   }
@@ -16625,6 +16640,8 @@ const NAV_DEFS = {
     // Hidden for now (SHOW_DIAGNOSTICS_TAB): the tab is defined, but navDefs()
     // leaves it out of the bar.
     { key: "nav.diagnostics", load: adminDiagnostics },
+    // Per-computer preferences (the Bulins portal switch); see settingsView.
+    { key: "nav.settings", load: settingsView },
   ],
   2: [
     { key: "nav.dashboard", load: emailCardsView },
@@ -16636,6 +16653,8 @@ const NAV_DEFS = {
     // on the Current cash screen.
     { key: "nav.currentCash", load: currentCashView },
     { key: "nav.brokers", load: brokersView },
+    // Per-computer preferences (the Bulins portal switch); see settingsView.
+    { key: "nav.settings", load: settingsView },
   ],
   3: [
     { key: "nav.profile", load: clientProfile },
@@ -16685,6 +16704,47 @@ window.__openCurrentCash = function openCurrentCashFromReminder() {
   runLoader(() => currentCashView());
   return true;
 };
+
+// ---------------------------------------------------------------------------
+// Settings (admins and employees)
+// ---------------------------------------------------------------------------
+// Per-computer preferences, starting with the Bulins portal step. The choice is
+// kept in localStorage (common.js), so the AddInsurance page reads exactly the
+// same answer; the form then hides its "Bulins →" button and skips the
+// certificate step. Off means every flow opens the in-app form and the policy is
+// saved without anything being entered into Bulins.
+function settingsView() {
+  const heading = el("div", null, { class: "settings-heading" });
+  heading.appendChild(el("h2", t("nav.settings")));
+  heading.appendChild(el("p", t("settings.intro"), { class: "muted" }));
+
+  const card = el("section", null, { class: "settings-card" });
+  const row = el("div", null, { class: "settings-row" });
+  const toggle = checkboxToggle(t("settings.bulins"), bulinsWebFormEnabled());
+  toggle.classList.add("settings-toggle");
+  toggle.title = t("bulinsToggle.hint");
+  const state = el("span", "", { class: "settings-state" });
+  const syncState = () => {
+    const on = isBulinsWebFormEnabled();
+    toggle.input.checked = on;
+    state.textContent = t(on ? "bulinsToggle.on" : "bulinsToggle.off");
+    state.classList.toggle("is-off", !on);
+  };
+  syncState();
+  toggle.input.addEventListener("change", () => {
+    setBulinsWebFormEnabled(toggle.input.checked);
+    syncState();
+    toast(
+      t(toggle.input.checked ? "bulinsToggle.savedOn" : "bulinsToggle.savedOff"),
+      "success"
+    );
+  });
+  row.append(toggle, state);
+  card.appendChild(row);
+  card.appendChild(el("p", t("settings.bulinsHint"), { class: "muted" }));
+
+  Content.replaceChildren(heading, card);
+}
 
 function renderHeader() {
   HeaderTitle.textContent = t("nav.dashboard");
@@ -16741,7 +16801,7 @@ function renderHeader() {
       }
 
       if (
-        USE_BULINS_WEB_FORM &&
+        bulinsWebFormEnabled() &&
         window.bridge &&
         typeof window.bridge.BulinsOpen === "function"
       ) {

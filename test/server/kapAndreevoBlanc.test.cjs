@@ -1,22 +1,25 @@
 "use strict";
 
-// Node test for the KAP ANDREEVO BLANC EXEMPTION.
+// Node test for the OFFICE BLANC BORROWING EXEMPTION.
 //
 // Three small brokers - codes 3,6 / 1,11 / 1,27 - keep no blanc batches of their
-// own: the blancs they sell are the office's (Kap Andreevo's), handed out at the
-// walk-in border crossing. A policy for one of them may therefore carry a blanc
-// from Kap Andreevo's batches even though it is in none of the broker's own (see
-// canUseKapAndreevoBlanc in the real InsuranceServer/Requests/Brokers.js, loaded
-// here through test/serverPath.cjs).
+// own: the blancs they sell are the office's, handed out at the walk-in border
+// crossings (Kap Andreevo and Lesovo). A policy for one of them may therefore
+// carry a blanc from either crossing's batches even though it is in none of the
+// broker's own (see canUseOfficeBlanc in the real
+// InsuranceServer/Requests/Brokers.js, loaded here through test/serverPath.cjs).
 //
 // The three are named in that file, by CODE, in KAP_ANDREEVO_BLANC_BORROWER_CODES.
 // They used to come from an environment variable that was read while the module
 // loaded - before main.js loads `.env` - so on a server that was not started with
 // `--env-file` the list was empty and the three brokers got the hard "belongs to
-// another broker's blanc batches" error on every Kap Andreevo blanc. There is no
+// another broker's blanc batches" error on every office blanc. There is no
 // environment variable any more, and one test below pins that down.
 //
-// Run with:  node test/server/kapAndreevoBlanc.test.cjs   (or: npm test)
+// The Bulins portal issues the blanc from the account of the crossing the worker
+// is logged in at, so the same lead can arrive with a Kap Andreevo blanc or a
+// Lesovo one. Both crossings are "our office" and both must lend; a blanc held by
+// any OTHER broker is still refused.
 //
 // Run with:  node test/server/kapAndreevoBlanc.test.cjs   (or: npm test)
 
@@ -75,6 +78,7 @@ async function query(sql, params = []) {
           TargetCode: target.Code,
           OwnerId: brokerId,
           OwnerName: (brokerById(brokerId) || {}).Name ?? null,
+          OwnerCode: (brokerById(brokerId) || {}).Code ?? null,
         })),
     ];
   }
@@ -198,7 +202,7 @@ const borrow = (brokerId, blanc) =>
   M.canUseKapAndreevoBlanc(fakeConn, brokerId, blanc);
 
 (async () => {
-  console.log("Kap Andreevo blanc borrowers (3.6 / 1.11 / 1.27)");
+  console.log("Office blanc borrowers (3.6 / 1.11 / 1.27)");
 
   await check("the three listed codes may use the office's blancs", async () => {
     // The fixture stores the codes the way the database does, with a comma.
@@ -206,6 +210,16 @@ const borrow = (brokerId, blanc) =>
     eq(await borrow(8, "1050"), true, "1,11");
     eq(await borrow(22, "1050"), true, "1,27");
     eq(await borrow(35, "5099"), true, "a blanc of the later batch");
+  });
+
+  await check("both office crossings lend their blancs", async () => {
+    // Lesovo (4,2) owns its own batches too, and the Bulins portal can issue a
+    // Lesovo blanc for the same lead when the worker is logged in there.
+    eq(await borrow(35, "3050"), true, "3,6 on a Lesovo blanc");
+    eq(await borrow(8, "3050"), true, "1,11 on a Lesovo blanc");
+    eq(await borrow(22, "3050"), true, "1,27 on a Lesovo blanc");
+    // Lesovo is not a borrower itself (its code is not in the list).
+    eq(await borrow(36, "3050"), false, "Lesovo is not a borrower");
   });
 
   await check("a broker with another code is not exempt", async () => {
@@ -238,7 +252,7 @@ const borrow = (brokerId, blanc) =>
     );
   });
 
-  await check("only Kap Andreevo lends: another broker's blanc is refused", async () => {
+  await check("only the office lends: another broker's blanc is refused", async () => {
     eq(await borrow(8, "2050"), false, "Ahmed's blanc");
     eq(
       await M.findOtherBrokerWithBlanc(fakeConn, 8, "2050"),
@@ -252,9 +266,24 @@ const borrow = (brokerId, blanc) =>
 
   await check("the office is recognised in Cyrillic too", async () => {
     db.brokers.find((b) => b.id === 37).Name = "ГКПП Капитан Андреево";
-    eq(await borrow(8, "1050"), true, "renamed office row");
+    eq(await borrow(8, "1050"), true, "renamed Kap Andreevo row");
     db.brokers.find((b) => b.id === 37).Name = "Kap Andreevo";
     eq(await borrow(8, "1050"), true, "spaced Latin name");
+    db.brokers.find((b) => b.id === 36).Name = "ГКПП Лесово";
+    eq(await borrow(8, "3050"), true, "Cyrillic Lesovo row");
+  });
+
+  await check("the office code identifies the lender even after a rename", async () => {
+    // The code is the stable identifier an admin sees: renaming the row to
+    // something none of the name patterns knows must not switch the exemption
+    // off, because the blanc is still the office's.
+    db.brokers.find((b) => b.id === 37).Name = "New office name";
+    eq(await borrow(8, "1050"), true, "by code 2,10");
+    db.brokers.find((b) => b.id === 36).Name = "Another office name";
+    eq(await borrow(8, "3050"), true, "by code 4,2");
+    // A row that is neither an office name nor an office code does not lend.
+    db.brokers.find((b) => b.id === 2).Name = "Ahmed";
+    eq(await borrow(8, "2050"), false, "a normal broker still refuses");
   });
 
   await check("a blanc the borrower already holds needs no borrowing", async () => {
@@ -282,13 +311,19 @@ const borrow = (brokerId, blanc) =>
     eq(M.isKapAndreevoBlancBorrower(null), false, "no code");
   });
 
-  await check("isKapAndreevoBlancLender names the office and nobody else", async () => {
-    eq(M.isKapAndreevoBlancLender("KapAndreevo"), true, "seeded name");
-    eq(M.isKapAndreevoBlancLender(" Kap Andreevo "), true, "spaced");
-    eq(M.isKapAndreevoBlancLender("ГКПП Капитан Андреево"), true, "Cyrillic");
-    eq(M.isKapAndreevoBlancLender("Lesovo"), false, "Lesovo");
-    eq(M.isKapAndreevoBlancLender("ГКПП Лесово"), false, "Cyrillic Lesovo");
-    eq(M.isKapAndreevoBlancLender(""), false, "empty");
+  await check("isOfficeBlancLender names the office crossings only", async () => {
+    eq(M.isOfficeBlancLender("KapAndreevo"), true, "seeded name");
+    eq(M.isOfficeBlancLender(" Kap Andreevo "), true, "spaced");
+    eq(M.isOfficeBlancLender("ГКПП Капитан Андреево"), true, "Cyrillic");
+    eq(M.isOfficeBlancLender("Kap.andreevo"), true, "dotted Latin form");
+    eq(M.isOfficeBlancLender("Kap. Andreevo"), true, "spaced dotted form");
+    eq(M.isOfficeBlancLender("Lesovo"), true, "Lesovo");
+    eq(M.isOfficeBlancLender("ГКПП Лесово"), true, "Cyrillic Lesovo");
+    eq(M.isOfficeBlancLender("", "2,10"), true, "Kap Andreevo by code");
+    eq(M.isOfficeBlancLender("", "4,2"), true, "Lesovo by code");
+    eq(M.isOfficeBlancLender("Some other broker"), false, "a normal broker");
+    eq(M.isOfficeBlancLender("Some other broker", "1,2"), false, "with a code");
+    eq(M.isOfficeBlancLender(""), false, "empty");
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);

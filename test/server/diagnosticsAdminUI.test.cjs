@@ -77,6 +77,7 @@ const NAV_LOADERS = [
   "workerInsurances",
   "clientProfile",
   "clientInsurances",
+  "settingsView",
 ];
 const navBlock = () => {
   const start = workPage.indexOf("const SHOW_DIAGNOSTICS_TAB");

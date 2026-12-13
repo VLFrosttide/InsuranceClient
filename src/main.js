@@ -2779,8 +2779,9 @@ ipcMain.on("LoadPage", (event, page) => {
 // Bulins can show its border-insurance website in a WebContentsView layered over
 // the main window, in place of the in-app AddInsurance form, and scrape every
 // page the worker visits (see ./bulins.js for the controller + scraper). The
-// renderer switches it on with USE_BULINS_WEB_FORM in
-// renderer/WorkPage/WorkPage.js.
+// renderer decides whether a flow opens it (the dashboard's Bulins on/off
+// switch - see bulinsWebFormEnabled in renderer/WorkPage/WorkPage.js); the
+// handlers below only run when the page asks for them.
 let bulins = null;
 
 // The flow-info window of an email or a broker request: the portal covers the

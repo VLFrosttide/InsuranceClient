@@ -157,6 +157,7 @@ const I18N = {
     "nav.currentCash": "Current cash",
     "nav.reconcile": "Reconcile daily report",
     "nav.diagnostics": "Diagnostics",
+    "nav.settings": "Settings",
     settingsSaved: "Setting saved",
 
     // Admin > Profits. The Bulins prices and the per-policy small profits stay
@@ -1351,6 +1352,20 @@ const I18N = {
     "add.openBulins": "Bulins →",
     "add.openBulinsHint":
       "Open the Bulins form again over this page. What you typed here is typed there, and the policy it makes fills the empty fields.",
+    // The Settings tab's switch that turns the portal step on and off for this
+    // computer (see settingsView in WorkPage.js). While it is off a policy
+    // is saved in the in-app form and never entered into Bulins.
+    "bulinsToggle.on": "Bulins: on",
+    "bulinsToggle.off": "Bulins: off",
+    "bulinsToggle.hint":
+      "On: a policy is typed into the Bulins portal first. Off: the in-app form saves the insurance without entering it into Bulins.",
+    "bulinsToggle.savedOn": "Bulins form is on",
+    "bulinsToggle.savedOff": "Bulins form is off",
+    // The Settings tab (admins and employees), which owns the switch above.
+    "settings.intro": "Preferences for this computer. They are kept on this PC only.",
+    "settings.bulins": "Type policies into the Bulins form",
+    "settings.bulinsHint":
+      "On: a policy is typed into the Bulins portal first, and the app only saves the result. Off: every policy is saved in the app's own form without entering it into Bulins.",
     "add.emailInfo": "Email",
     "add.emailInfoHint":
       "Show the email title and description in its own window, so it stays readable while the Bulins form covers this page.",
@@ -1796,6 +1811,7 @@ const I18N = {
     "nav.currentCash": "Наличен кеш",
     "nav.reconcile": "Дневен отчет",
     "nav.diagnostics": "Диагностика",
+    "nav.settings": "Настройки",
     settingsSaved: "Настройката е запазена",
 
     // Админ > Печалби. Цените на Булинс и малките печалби за полица остават на
@@ -2984,6 +3000,21 @@ const I18N = {
     "add.openBulins": "Bulins →",
     "add.openBulinsHint":
       "Отворете формата на Bulins отново върху тази страница. Въведеното тук се въвежда и там, а създадената полица попълва празните полета.",
+    // Превключвателят в таба „Настройки“, с който стъпката в портала се включва
+    // и изключва за този компютър (виж settingsView в WorkPage.js). Докато е
+    // изключен, полицата се записва във формата на приложението и не се въвежда
+    // в Bulins.
+    "bulinsToggle.on": "Bulins: включен",
+    "bulinsToggle.off": "Bulins: изключен",
+    "bulinsToggle.hint":
+      "Включен: полицата се въвежда първо в портала на Bulins. Изключен: формата в приложението записва застраховката, без да я въвежда в Bulins.",
+    "bulinsToggle.savedOn": "Формата на Bulins е включена",
+    "bulinsToggle.savedOff": "Формата на Bulins е изключена",
+    // Табът „Настройки“ (админи и служители), където е превключвателят горе.
+    "settings.intro": "Настройки за този компютър. Пазят се само на него.",
+    "settings.bulins": "Въвеждай полиците във формата на Bulins",
+    "settings.bulinsHint":
+      "Включено: полицата се въвежда първо в портала на Bulins, а приложението само записва резултата. Изключено: всяка полица се записва във формата на приложението, без да се въвежда в Bulins.",
     "add.emailInfo": "Имейл",
     "add.emailInfoHint":
       "Покажи заглавието и описанието на имейла в отделен прозорец, за да останат четими, докато формата на Bulins покрива тази страница.",
@@ -3661,6 +3692,28 @@ function getRole() {
 }
 function getBranch() {
   return localStorage.getItem("branch") || "";
+}
+
+// The Bulins portal step is switched on or off per computer from the Settings
+// tab (see settingsView in WorkPage.js). Every page reads the same
+// answer from localStorage, so the form follows the dashboard. Off means a
+// policy is saved in the in-app form and never written into Bulins; the default
+// is on, exactly as before the switch existed.
+const BULINS_WEB_FORM_KEY = "bulinsWebForm";
+function isBulinsWebFormEnabled() {
+  try {
+    return localStorage.getItem(BULINS_WEB_FORM_KEY) !== "0";
+  } catch (err) {
+    return true;
+  }
+}
+function setBulinsWebFormEnabled(enabled) {
+  try {
+    localStorage.setItem(BULINS_WEB_FORM_KEY, enabled ? "1" : "0");
+    return true;
+  } catch (err) {
+    return false;
+  }
 }
 
 function getPricingCache() {

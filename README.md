@@ -26,7 +26,7 @@ the `InsuranceServer` API (`https://bulsig.online`).
 | `renderer/` | Renderer process: `LoginPage/`, `WorkPage/` (dashboard), `AddInsurance/` (walk-in form), `AdminInsurance/`, plus the shared classic scripts (`common.js`, `dateField.js`, `diag.js`, `presence.js`, …) and the styles. |
 | `test/` | Node test suite (no test framework). `test/client/` covers the renderer and main-process modules, `test/server/` loads the real `InsuranceServer` files, and the OCR test generates its sample image at runtime (no customer documents are stored). |
 | `tools/` | One-off engineering scripts: the WebSocket prober/diagnostic and the PC 403 diagnostic. |
-| `docs/` | Engineering notes: the Bulins flow (`bulins-flow.md`), form drafts and attachment windows (`form-drafts-and-viewers.md`), mail cards, Gmail quota, annulment workflow, and how the client diagnoses intermittent 403s. |
+| `docs/` | Engineering notes: the Bulins flow (`bulins-flow.md`), the office-blanc borrowing exception (`blanc-borrowers.md`), form drafts and attachment windows (`form-drafts-and-viewers.md`), mail cards, Gmail quota, annulment workflow, and how the client diagnoses intermittent 403s. |
 | `Icons/` | Application icon used by the installer (`frosttide23.ico`). |
 | `dist/` | Build output of `electron-builder` (not committed). |
 

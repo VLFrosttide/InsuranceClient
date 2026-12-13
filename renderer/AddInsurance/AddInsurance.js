@@ -381,8 +381,14 @@ const CERTIFICATE_MODE = (() => {
   }
   // A broker request needs the same first step as an email: the worker reads
   // the broker's files, picks the registration certificate and prints it before
-  // the portal is opened (see openRequestInForm in WorkPage.js).
-  return wanted && !!(PendingEmail || PendingRequest);
+  // the portal is opened (see openRequestInForm in WorkPage.js). While the
+  // Settings tab's Bulins switch is off the picker is skipped too: the form
+  // saves the policy itself and nothing is entered into the portal.
+  return (
+    wanted &&
+    isBulinsWebFormEnabled() &&
+    !!(PendingEmail || PendingRequest)
+  );
 })();
 
 // True while the attachments are the certificate picker. It is switched off
@@ -4018,6 +4024,9 @@ function bulinsHintRows(fields) {
 }
 
 function bulinsSwitchAvailable() {
+  // The Settings tab's Bulins switch turns the portal off for this computer; the
+  // form then shows no way into it and a save never touches Bulins.
+  if (!isBulinsWebFormEnabled()) return false;
   return Boolean(
     window.bridge &&
       (typeof window.bridge.BulinsOpen === "function" ||
