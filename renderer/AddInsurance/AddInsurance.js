@@ -817,15 +817,18 @@ function requestAttachment(entry) {
   pumpAttachmentQueue();
 }
 // Shared click behaviour for an <img> preview: open the picture in the viewer,
-// or externally (Ctrl/Cmd-click). `certificateItem` tells the viewer which
-// attachment is open, so its blue Print button can accept it as the certificate
-// while the picker is active.
+// or externally (Ctrl/Cmd-click). `certificateItem` is the attachment behind the
+// picture: a plain click also chooses it as the certificate, BEFORE the viewer
+// opens, so the viewer's blue Print button always knows what to accept.
 function wireAttachmentImage(img, filename, certificateItem = null) {
   img.addEventListener("click", (e) => {
     if (!img.src) return;
     if (e.ctrlKey || e.metaKey) {
       openImageExternal(img.src);
     } else {
+      if (certificatePicking && certificateItem) {
+        selectCertificate(certificateItem.kind, certificateItem.item);
+      }
       openImageViewer(img.src, filename || "", certificateItem);
     }
   });
@@ -1297,16 +1300,9 @@ function renderEmailAttachment(att, messageId) {
     };
     emailAttachmentEntries.set(att.id, entry);
     wireAttachmentImage(img, att.filename, { kind: "email", item: att });
-    // The attachment is the picker: a plain click chooses it as the
-    // certificate (the viewer still opens; Ctrl/Cmd-click opens it externally
-    // and does not touch the choice).
     if (certificatePicking) {
       wrap.dataset.certificateKey = certificateKey("email", att.id);
       wrap.classList.add("certificate-candidate");
-      img.addEventListener("click", (e) => {
-        if (e.ctrlKey || e.metaKey) return;
-        selectCertificate("email", att);
-      });
     }
     wrap.appendChild(preview);
   } else if (att.id != null) {
@@ -1335,7 +1331,7 @@ function renderEmailAttachment(att, messageId) {
       wrap.dataset.certificateKey = certificateKey("email", att.id);
       wrap.classList.add("certificate-candidate");
       // A non-picture can be the registration certificate too (a PDF scan):
-      // clicking its tile chooses it for the blue button.
+      // clicking its tile chooses it for the panel's blue button.
       tile.addEventListener("click", () => selectCertificate("email", att));
     }
     wrap.appendChild(tile);
@@ -1356,35 +1352,13 @@ function renderEmailAttachment(att, messageId) {
   // disabled until the bytes have actually arrived. Only files with an id can
   // be fetched from the server, so a nameless placeholder gets no button.
   if (entry) {
-    // In certificate mode a picture's own Print button IS the blue choice
-    // button: it marks the picture as the certificate, prints it and opens
-    // Bulins. Every attachment can still be chosen by clicking it and then
-    // using the panel's blue button (a PDF scan included).
-    const certificateAction = certificatePicking && isImageAttachment(att);
-    const printBtn = el(
-      "button",
-      certificateAction ? t("pickCert.printOpenShort") : t("add.printFile"),
-      certificateAction
-        ? {
-            class: "small attachment-print attachment-certificate-print",
-            type: "button",
-            title: t("pickCert.printOpen"),
-          }
-        : {
-            class: "secondary small attachment-print",
-            type: "button",
-            title: t("add.printFile"),
-          }
-    );
+    const printBtn = el("button", t("add.printFile"), {
+      class: "secondary small attachment-print",
+      type: "button",
+      title: t("add.printFile"),
+    });
     printBtn.disabled = true;
     printBtn.addEventListener("click", () => {
-      if (certificateAction) {
-        selectCertificate("email", att);
-        if (typeof certificateOpenHandler === "function") {
-          void certificateOpenHandler({ print: true });
-        }
-        return;
-      }
       if (!entry.base64) return;
       printAttachment({
         filename: entry.att.filename || "attachment",
@@ -1462,12 +1436,6 @@ function requestDocumentRow(request, document) {
       kind: "request",
       item: document,
     });
-    if (certificatePicking) {
-      img.addEventListener("click", (e) => {
-        if (e.ctrlKey || e.metaKey) return;
-        selectCertificate("request", document);
-      });
-    }
     trackCtrlCursor(img);
     item.appendChild(img);
   } else {
@@ -1483,28 +1451,13 @@ function requestDocumentRow(request, document) {
   }
   item.appendChild(name);
 
-  // In certificate mode the request's file button is the blue choice button:
-  // it marks the file, prints it and opens Bulins. Otherwise it is the ordinary
-  // per-file Print.
-  const printBtn = el(
-    "button",
-    certificatePicking ? t("pickCert.printOpenShort") : t("requests.print"),
-    {
-      class: certificatePicking
-        ? "small attachment-certificate-print"
-        : "secondary small",
-      type: "button",
-      title: certificatePicking ? t("pickCert.printOpen") : t("requests.print"),
-    }
-  );
+  // The request's file keeps its ordinary Print button: the certificate is
+  // accepted from the picture viewer's blue button (or the panel's).
+  const printBtn = el("button", t("requests.print"), {
+    class: "secondary small",
+    type: "button",
+  });
   printBtn.addEventListener("click", () => {
-    if (certificatePicking) {
-      selectCertificate("request", document);
-      if (typeof certificateOpenHandler === "function") {
-        void certificateOpenHandler({ print: true });
-      }
-      return;
-    }
     void printRequestDocument(request.id, document);
   });
   item.appendChild(printBtn);
@@ -1912,7 +1865,10 @@ function setupEmailSocket() {
           const img = el("img");
           img.alt = entry.att.filename || t("email.attachment");
           img.src = src;
-          wireAttachmentImage(img, entry.att.filename);
+          wireAttachmentImage(img, entry.att.filename, {
+            kind: "email",
+            item: entry.att,
+          });
           trackCtrlCursor(img);
           const placeholder = entry.wrap
             ? entry.wrap.querySelector("span.muted")
@@ -2629,17 +2585,31 @@ async function printViewerImage() {
   if (viewerPrinting) return;
   viewerPrinting = true;
   try {
-    // Certificate mode: the blue Print button in the viewer accepts the picture
-    // the worker is looking at as the registration certificate, then opens
-    // Bulins - exactly like the attachment's own blue button.
-    if (
-      certificatePicking &&
-      viewerCertificateItem &&
-      typeof certificateOpenHandler === "function"
-    ) {
-      const choice = viewerCertificateItem;
-      closeImageViewer();
+    // Certificate mode: this viewer's blue Print button is THE way to accept
+    // the picture as the registration certificate, print it and open Bulins.
+    // The clicked picture (viewerCertificateItem) wins; if that was lost on an
+    // older preview path, the attachment chosen by the last click is used.
+    if (certificatePicking) {
+      const choice = viewerCertificateItem || certificateChoice;
+      if (!choice) {
+        // Never fall through to a plain print here: that looked like a dead
+        // button because it printed silently and never opened Bulins.
+        toast(t("pickCert.pickFirst"), "info");
+        return;
+      }
+      if (typeof certificateOpenHandler !== "function") {
+        toast(t("serverError"), "error");
+        return;
+      }
       selectCertificate(choice.kind, choice.item);
+      if (!certificateChoice) {
+        toast(t("pickCert.pickFirst"), "info");
+        return;
+      }
+      closeImageViewer();
+      // Say it is working: the certificate handler can wait for the bytes or
+      // for the printer, and the viewer is already gone.
+      toast(t("pickCert.printing"), "info");
       await certificateOpenHandler({ print: true });
       return;
     }

@@ -602,13 +602,6 @@ button.reply-button.reply-empty:hover {
   font-weight: 600;
   line-height: 1.3;
 }
-/* The blue choice button on a candidate (the panel's main button is blue too). */
-.email-attachment .attachment-print.attachment-certificate-print,
-.request-side-files .attachment-certificate-print {
-  padding: 4px 10px;
-  font-size: 12px;
-  font-weight: 600;
-}
 /* Group label when the conversation's attachments come from several emails. */
 .attachment-group-label {
   margin-top: 14px;

@@ -7,10 +7,10 @@ request are created from our own form, which is filled from what the portal
 produced.
 
 ```
-email card        →  click the file + blue Print  ─┐
-"+ Add insurance" (walk-in) ──────────────────────┼→  Bulins site, in a view
-broker request card → click the file + blue Print ┘        │ worker types it
-                                                           ▼
+email card        →  click the file → blue Print in the viewer  ─┐
+"+ Add insurance" (walk-in) ──────────────────────────────────────┼→  Bulins site, in a view
+broker request card → click the file → blue Print in the viewer  ─┘        │ worker types it
+                                                                           ▼
                                 the portal's own "Запиши" page: the policy is
                                 issued and its two PDFs are offered
                                                        │
@@ -88,8 +88,10 @@ the card again - an email card cannot be clicked twice, it is already claimed.
 * **The certificate step is not repeated.** The picker's own buttons print and
   open; once the form is up, the header button goes straight to the portal. The
   claim/lease stays with the page throughout. The picker is the attachment list
-  itself: click the file (it gets an accent outline), then the blue button (the
-  file gets a ✓ badge, is printed, and Bulins opens).
+  itself: clicking a file chooses it (accent outline) and opens it; the blue
+  Print button **in the picture viewer** marks it as the certificate (✓), prints
+  it and opens Bulins. The panel's blue button does the same for the chosen file
+  and stays as the fallback.
 * **The Desktop watcher is started again** for the new visit, because it stops
   itself once it has the first policy/invoice PDFs (see `ScanDesktopPdfsOnce`).
   The new files are printed/attached exactly like the first visit's.

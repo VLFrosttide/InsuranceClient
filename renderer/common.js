@@ -1296,11 +1296,13 @@ const I18N = {
     // that shows what a scan (or a request) typed into the portal.
     "pickCert.title": "Choose the registration certificate",
     "pickCert.hint":
-      "Look at the broker's files and reply if something is wrong. Click the registration certificate to choose it, then press the blue Print button: it marks the file as the certificate, prints it and opens Bulins.",
+      "Look at the broker's files and reply if something is wrong. Click the registration certificate to open it, then press the blue Print button in the viewer: it marks the file as the certificate, prints it and opens Bulins.",
     "pickCert.zoomHint":
       "Click a file to open it: pictures open in the viewer (zoom and print), other files in their own program.",
     "pickCert.selected": "Chosen: {name}",
     "pickCert.chosen": "✓ Certificate",
+    "pickCert.pickFirst":
+      "Click an attachment first, then the blue Print button in its viewer.",
     "pickCert.open": "Open",
     "pickCert.loading": "loading…",
     "pickCert.ready": "ready",
@@ -1312,7 +1314,6 @@ const I18N = {
     "pickCert.notPrinted": "Printing was cancelled. Print the certificate to continue.",
     "pickCert.opening": "Opening Bulins…",
     "pickCert.printOpen": "Print certificate & open Bulins",
-    "pickCert.printOpenShort": "Print & Bulins",
     "pickCert.openWithoutPrint": "Open Bulins without printing",
     "pickCert.fillMyself": "Fill it in myself",
     "bulinsScan.title": "From the scan",
@@ -2907,11 +2908,13 @@ const I18N = {
     // който показва какво е попълнено от скана (или от заявката).
     "pickCert.title": "Изберете свидетелството за регистрация",
     "pickCert.hint":
-      "Прегледайте файловете на брокера и отговорете, ако нещо не е наред. Натиснете свидетелството за регистрация, за да го изберете, и после синия бутон „Принтирай“: той отбелязва файла като свидетелство, принтира го и отваря Bulins.",
+      "Прегледайте файловете на брокера и отговорете, ако нещо не е наред. Натиснете свидетелството за регистрация, за да го отворите, и после синия бутон „Принтирай“ в прегледа: той отбелязва файла като свидетелство, принтира го и отваря Bulins.",
     "pickCert.zoomHint":
       "Натиснете файл, за да го отворите: снимките се отварят във вградения преглед (увеличение и печат), останалите – в своята програма.",
     "pickCert.selected": "Избрано: {name}",
     "pickCert.chosen": "✓ Свидетелство",
+    "pickCert.pickFirst":
+      "Първо натиснете прикачен файл, после синия бутон „Принтирай“ в прегледа.",
     "pickCert.open": "Отвори",
     "pickCert.loading": "зарежда…",
     "pickCert.ready": "готово",
@@ -2923,7 +2926,6 @@ const I18N = {
     "pickCert.notPrinted": "Печатът беше отказан. Принтирайте свидетелството, за да продължите.",
     "pickCert.opening": "Bulins се отваря…",
     "pickCert.printOpen": "Принтирай и отвори Bulins",
-    "pickCert.printOpenShort": "Принтирай и Bulins",
     "pickCert.openWithoutPrint": "Отвори Bulins без печат",
     "pickCert.fillMyself": "Ще го попълня сам",
     "bulinsScan.title": "От скана",

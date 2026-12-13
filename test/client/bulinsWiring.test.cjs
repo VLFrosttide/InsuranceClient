@@ -135,12 +135,19 @@ check("the attachments themselves are the certificate picker", () => {
     "an email attachment is a certificate candidate"
   );
   ok(
-    attachment.includes('selectCertificate("email", att)'),
-    "clicking the attachment chooses it"
+    attachment.includes(
+      'wireAttachmentImage(img, att.filename, { kind: "email", item: att })'
+    ),
+    "clicking the picture hands it to the viewer as the choice"
   );
   ok(
-    attachment.includes("attachment-certificate-print"),
-    "its Print button is the blue choice button"
+    !attachment.includes("attachment-certificate-print"),
+    "there is no extra blue button under the attachment"
+  );
+  const wire = fnBody(FORM, "wireAttachmentImage");
+  ok(
+    wire.includes("selectCertificate(certificateItem.kind, certificateItem.item)"),
+    "the picture click chooses the certificate before the viewer opens"
   );
   const requestFile = fnBody(FORM, "requestDocumentRow");
   ok(
@@ -148,8 +155,16 @@ check("the attachments themselves are the certificate picker", () => {
     "a request file is a certificate candidate"
   );
   ok(
-    requestFile.includes('selectCertificate("request", document)'),
-    "clicking it chooses it"
+    requestFile.includes('kind: "request"'),
+    "a request picture hands its document to the viewer"
+  );
+  ok(
+    !requestFile.includes("attachment-certificate-print"),
+    "there is no extra blue button on a request file"
+  );
+  ok(
+    FORM.includes("wireAttachmentImage(img, entry.att.filename, {"),
+    "a rebuilt preview keeps the certificate choice"
   );
   const setup = fnBody(FORM, "setupCertificateMode");
   ok(!setup.includes('type: "radio"'), "there is no separate radio list");
@@ -160,10 +175,20 @@ check("the attachments themselves are the certificate picker", () => {
     "a request goes back to the portal with its lease and values"
   );
   const viewerPrint = fnBody(FORM, "printViewerImage");
+  ok(viewerPrint.includes("if (certificatePicking)"), "the viewer knows the picker");
   ok(
-    viewerPrint.includes("certificatePicking &&") &&
-      viewerPrint.includes("certificateOpenHandler({ print: true })"),
-    "the viewer's blue Print button also accepts the certificate"
+    viewerPrint.includes("viewerCertificateItem || certificateChoice"),
+    "the viewed or the clicked file is used"
+  );
+  ok(viewerPrint.includes("pickCert.pickFirst"), "a click with no chosen file says so");
+  ok(
+    viewerPrint.indexOf("certificatePicking") <
+      viewerPrint.indexOf("window.bridge.PrintImage"),
+    "the certificate never falls through to a plain print"
+  );
+  ok(
+    viewerPrint.includes("certificateOpenHandler({ print: true })"),
+    "the viewer's blue Print button accepts the certificate and opens Bulins"
   );
 });
 
