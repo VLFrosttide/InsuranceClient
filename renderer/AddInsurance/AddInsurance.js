@@ -420,8 +420,13 @@ function applyCertificateMarks() {
 /** The worker clicked this attachment: it is the certificate being considered. */
 function selectCertificate(kind, item) {
   if (!certificatePicking || !item) return;
-  const id = Number(item.id);
-  if (!Number.isInteger(id) || id <= 0) return;
+  // An email attachment's id is the server's own id and may be a string
+  // ("att-m1-0"), while a request document's is a number. Both are valid; only
+  // an empty id (a nameless placeholder) cannot be chosen.
+  const rawId = item.id;
+  const id =
+    typeof rawId === "number" ? rawId : String(rawId == null ? "" : rawId).trim();
+  if (id === "") return;
   certificateChoice = {
     kind,
     id,
@@ -2590,8 +2595,10 @@ async function printViewerImage() {
     // older preview path, the attachment chosen by the last click is used.
     if (certificatePicking) {
       const choice = viewerCertificateItem || certificateChoice;
-      const choiceId = Number(choice && choice.item && choice.item.id);
-      if (!choice || !Number.isInteger(choiceId) || choiceId <= 0) {
+      const item = choice && choice.item;
+      const hasId =
+        item && item.id != null && String(item.id).trim() !== "";
+      if (!choice || !hasId) {
         toast(t("pickCert.pickFirst"), "info");
         return;
       }

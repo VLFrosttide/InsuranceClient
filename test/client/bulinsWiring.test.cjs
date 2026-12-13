@@ -149,6 +149,16 @@ check("the attachments themselves are the certificate picker", () => {
     wire.includes("selectCertificate(certificateItem.kind, certificateItem.item)"),
     "the picture click chooses the certificate before the viewer opens"
   );
+  const select = fnBody(FORM, "selectCertificate");
+  ok(
+    select.includes('typeof rawId === "number"') &&
+      select.includes('String(rawId == null ? "" : rawId).trim()'),
+    "both numeric request ids and string email ids are accepted"
+  );
+  ok(
+    !select.includes("Number.isInteger"),
+    "a string email attachment id is never rejected"
+  );
   const requestFile = fnBody(FORM, "requestDocumentRow");
   ok(
     requestFile.includes('certificateKey("request", document.id)'),
@@ -184,6 +194,10 @@ check("the attachments themselves are the certificate picker", () => {
     "the viewed or the clicked file is used"
   );
   ok(viewerPrint.includes("pickCert.pickFirst"), "a click with no chosen file says so");
+  ok(
+    !viewerPrint.includes("Number.isInteger"),
+    "the viewer accepts a string attachment id"
+  );
   ok(
     viewerPrint.includes("window.bridge.PrintImage(ViewerImage.src)"),
     "the existing print window is the print path"
