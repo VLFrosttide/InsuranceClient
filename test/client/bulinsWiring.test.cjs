@@ -774,8 +774,8 @@ check("every portal page load is filled, however the worker got there", () => {
   );
   const fill = FIELDS.slice(FIELDS.indexOf("var runFill = function"));
   ok(
-    fill.includes('if (!fieldIsEmpty(item.el) && pair.key !== "Alarm") continue;'),
-    "a field that already holds a real value is never overwritten (the alarm's default is the one exception)"
+    fill.includes('pair.key !== "Alarm"') && fill.includes('pair.key !== "Coupe"'),
+    "a field that already holds a real value is never overwritten (the alarm/Kupe defaults are the exceptions)"
   );
   ok(
     fill.includes("state.fillPasses"),
@@ -897,6 +897,87 @@ check("what the worker types into the portal survives the pages and the form", (
     BULINS.includes('OVERLAY_SCRIPT.replace("__PAYLOAD__", () => JSON.stringify(payload))'),
     "typed text with $ patterns cannot break the payload"
   );
+});
+
+check("the encrypted 12-hour login is wired end to end", () => {
+  ok(VIEW_PRELOAD.includes('ipcRenderer.send("BulinsCredentials"'), "the page reports a manual login");
+  ok(VIEW_PRELOAD.includes('ipcRenderer.send("BulinsAutoLoginStarted"'), "the automatic attempt is reported");
+  ok(MAIN.includes('"BulinsCredentials"'), "main receives the pair");
+  ok(MAIN.includes('"BulinsAutoLoginStarted"'), "main receives the attempt");
+  ok(BULINS.includes("BulinsCredentialStore"), "the encrypted store is used");
+  ok(BULINS.includes("captureCredentials(payload)"), "the manual pair is captured");
+  ok(BULINS.includes("persistPendingCredentials()"), "it is stored only after a logged-in page");
+  ok(BULINS.includes("clearCredentials("), "it can be cleared");
+  ok(BULINS.includes("expireCredentials("), "the window end removes the login");
+  ok(BULINS.includes("credentialStore.expire()"), "only a non-secret expiry marker remains");
+  ok(BULINS.includes("removeAuthCookies()"), "the expired auth cookies are removed");
+  ok(BULINS.includes("+ BULINS_SESSION_MS"), "the 12-hour window starts at the first login");
+  ok(BULINS.includes("keepLoginCookies()"), "the auth cookie is kept for the window");
+  ok(
+    BULINS.includes('partition: "persist:bulins"'),
+    "the portal keeps its own persistent session"
+  );
+  ok(FIELDS.includes("applyAutoLogin"), "the login page can auto-login");
+  ok(FIELDS.includes("data-insurance-autologin"), "an auto-filled pair is marked, not captured again");
+  ok(FIELDS.includes("autoLoginFailed"), "a failed attempt clears the fields");
+  ok(FIELDS.includes("data-insurance-remember"), "the portal's own remember-me is ticked");
+  ok(!BULINS.includes("console.log(pair.password"), "no password is logged");
+  ok(!BULINS.includes("record.password"), "no password is put in a visit record");
+});
+
+check("the name/address history is local and suggested on the portal", () => {
+  ok(VIEW_PRELOAD.includes('ipcRenderer.send("BulinsSuggestValue"'), "the page reports a completed name/address");
+  ok(MAIN.includes('"BulinsSuggestValue"'), "main receives it");
+  ok(BULINS.includes("suggestionsFile"), "a local history file");
+  ok(BULINS.includes("suggestValue(payload)"), "values are added to it");
+  ok(BULINS.includes("suggestionsPayload()"), "it travels to every page");
+  ok(BULINS.includes("rememberRecordSuggestions("), "a saved policy also feeds it");
+  ok(FIELDS.includes("applySuggestionPickers"), "the page draws the suggestions");
+  ok(FIELDS.includes("suggestionKindOf"), "only client names/addresses are used");
+  ok(FIELDS.includes("isLoginField"), "login fields are excluded");
+});
+
+check("the portal's .NET error is logged with its page", () => {
+  ok(BULINS.includes("bulins-errors.log"), "the log file");
+  ok(BULINS.includes("notePortalError("), "the error is recorded");
+  ok(BULINS.includes('wc.on("console-message"'), "console errors are watched");
+  ok(VIEW_PRELOAD.includes('ipcRenderer.send("BulinsPageError"'), "the page reports its own error text");
+  ok(MAIN.includes('"BulinsPageError"'), "main receives it");
+  ok(FIELDS.includes("PAGE_ERROR_PATTERN"), "the page recognises the .NET message");
+  ok(FIELDS.includes("checkPageError"), "the page checks before filling");
+  ok(FIELDS.includes("reportPageError"), "it reports to main");
+  ok(FIELDS.includes("options && options.blur === true"), "a synthetic blur is opt-in only");
+});
+
+check("a resume returns to the same portal page, not the start page", () => {
+  ok(FORM.includes("const BulinsVisitId"), "the form names its visit");
+  ok(FORM.includes("visitId: BulinsVisitId"), "the visit id travels with the portal context");
+  ok(BULINS.includes("const sameVisit = Boolean("), "the controller recognises the same visit");
+  ok(BULINS.includes("this.lastPageUrl"), "it remembers the last page");
+  ok(BULINS.includes("const targetUrl ="), "it chooses the page to load");
+  ok(BULINS.includes("? this.lastPageUrl"), "a same visit reopens that page");
+});
+
+check("the email info window is a remembered read-only window", () => {
+  const html = read("renderer/AddInsurance/AddInsurance.html");
+  ok(html.includes('id="EmailInfoButton"'), "the form has an Email button");
+  ok(PRELOAD.includes('ipcRenderer.invoke("ShowEmailInfoWindow"'), "the bridge exposes it");
+  ok(MAIN.includes('ipcMain.handle("ShowEmailInfoWindow"'), "main answers it");
+  ok(MAIN.includes("email-info-window.json"), "its bounds are remembered");
+  ok(MAIN.includes("getNormalBounds()"), "the restored rect ignores maximization");
+  ok(MAIN.includes("screen.getAllDisplays()"), "a rect from a removed monitor is dropped");
+  ok(MAIN.includes("showInactive()"), "it never takes the keyboard from the portal");
+  ok(MAIN.includes("CloseEmailInfoWindow();"), "leaving the form closes it");
+  ok(MAIN.includes('win.on("closed", () => CloseEmailInfoWindow())'), "the main window closes it too");
+  const menu = fnBody(MAIN, "ShowEmailInfoContextMenu");
+  ok(menu.includes('role: "copy"'), "the menu copies the selected text");
+  ok(!menu.includes("selectAll"), "there is no whole-area select");
+  ok(!menu.includes("copyTitle"), "there is no title copy");
+  ok(!menu.includes("copyBody"), "there is no body copy");
+  ok(FORM.includes("function emailInfoPayload"), "the form builds the email title/description");
+  ok(FORM.includes("function showEmailInfoWindow"), "it opens the window");
+  ok(FORM.includes("function setupEmailInfoButton"), "the header button is wired");
+  ok(COMMON.includes('"add.emailInfo"'), "the button is translated");
 });
 
 console.log(`\nbulinsWiring: ${passed} passed, ${failed} failed`);

@@ -1347,6 +1347,9 @@ const I18N = {
     "add.openBulins": "Bulins →",
     "add.openBulinsHint":
       "Open the Bulins form again over this page. What you typed here is typed there, and the policy it makes fills the empty fields.",
+    "add.emailInfo": "Email",
+    "add.emailInfoHint":
+      "Show the email title and description in its own window, so it stays readable while the Bulins form covers this page.",
     "bulinsField.engineNumber": "Engine number",
     "bulinsField.modelYear": "Model year",
     "bulinsField.registrationDate": "First registration",
@@ -2971,6 +2974,9 @@ const I18N = {
     "add.openBulins": "Bulins →",
     "add.openBulinsHint":
       "Отворете формата на Bulins отново върху тази страница. Въведеното тук се въвежда и там, а създадената полица попълва празните полета.",
+    "add.emailInfo": "Имейл",
+    "add.emailInfoHint":
+      "Покажи заглавието и описанието на имейла в отделен прозорец, за да останат четими, докато формата на Bulins покрива тази страница.",
     "bulinsField.engineNumber": "Номер на двигател",
     "bulinsField.modelYear": "Година на модела",
     "bulinsField.registrationDate": "Първа регистрация",

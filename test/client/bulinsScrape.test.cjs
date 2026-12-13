@@ -122,8 +122,14 @@ const CLIENT_PAGE = {
 };
 
 (async () => {
-  const { extractInsuranceRecord, mergeVisitRecords, isPolicyPdfName, durationFromPeriod } =
-    await import(pathToFileURL(path.join(ROOT, "src", "bulinsScrape.js")).href);
+  const {
+    extractInsuranceRecord,
+    mergeVisitRecords,
+    mergeRememberedInputs,
+    recordKeyForControlName,
+    isPolicyPdfName,
+    durationFromPeriod,
+  } = await import(pathToFileURL(path.join(ROOT, "src", "bulinsScrape.js")).href);
 
   await check("the plate comes from vehicle.dkn, never from a DK date", () => {
     const record = extractInsuranceRecord(VEHICLE_PAGE);
@@ -276,6 +282,118 @@ const CLIENT_PAGE = {
     ok(isPolicyPdfName("BG_02_FI26170121.pdf"), "policy without a space");
     ok(!isPolicyPdfName("7786912d-c345-4815-868c-c46dd5644016.pdf"), "invoice");
     ok(!isPolicyPdfName(""), "empty");
+  });
+
+  await check("the control names are matched without regard to case", () => {
+    eq(recordKeyForControlName("vehicle.dkn"), "CarNumber");
+    eq(recordKeyForControlName("Vehicle.DKN"), "CarNumber");
+    eq(recordKeyForControlName("border.ClientFullName"), "ClientName");
+    eq(recordKeyForControlName("unknown.control"), "");
+  });
+
+  await check("a plate typed on VehicleStep reaches the visit record", () => {
+    // Every real VehicleStep snapshot is taken before the worker types, so the
+    // snapshot has an empty plate. The remembered worker edit is the only copy.
+    const page = extractInsuranceRecord({
+      ...VEHICLE_PAGE,
+      inputs: VEHICLE_PAGE.inputs.map((input) =>
+        input.name === "vehicle.dkn" ? { ...input, value: "" } : input
+      ),
+    });
+    eq(page.CarNumber, undefined, "the load-time snapshot has no plate");
+    const merged = mergeRememberedInputs(page, [
+      {
+        key: "n:vehicle.dkn",
+        name: "vehicle.dkn",
+        tag: "input",
+        type: "text",
+        value: "34UK252",
+        target: "CarNumber",
+      },
+    ]);
+    eq(merged.CarNumber, "34UK252", "the worker's plate is used");
+  });
+
+  await check("names, addresses and selects come from the remembered values", () => {
+    const merged = mergeRememberedInputs({}, [
+      {
+        name: "border.ClientFullName",
+        tag: "input",
+        type: "text",
+        value: "AHMET YILMAZ",
+        target: "OwnerName",
+      },
+      {
+        name: "border.ClientAddress",
+        tag: "input",
+        type: "text",
+        value: "İZMİT",
+        target: "OwnerAddress",
+      },
+      {
+        name: "vehicle.vehiclehp.id",
+        tag: "select",
+        type: "select-one",
+        value: "5",
+        selectedText: "Otomobil",
+        target: "VehicleKind",
+      },
+      {
+        name: "vehicle.dkn",
+        tag: "input",
+        type: "text",
+        value: "34UK252",
+        target: "CarNumber",
+      },
+    ]);
+    eq(merged.ClientName, "AHMET YILMAZ", "client name");
+    eq(merged.ClientAddress, "İZMİT", "client address");
+    eq(merged.VehicleKind, "Otomobil", "the visible select text");
+    eq(merged.Otomobil, "Otomobil", "the form's name for it");
+    eq(merged.CarNumber, "34UK252", "the plate");
+  });
+
+  await check("a cleared field removes its stale page value", () => {
+    const merged = mergeRememberedInputs({ CarNumber: "34OLD" }, [
+      {
+        name: "vehicle.dkn",
+        tag: "input",
+        type: "text",
+        value: "",
+        cleared: true,
+        target: "CarNumber",
+      },
+    ]);
+    ok(!("CarNumber" in merged), "the cleared plate is gone");
+  });
+
+  await check("a remembered period becomes the form duration", () => {
+    const merged = mergeRememberedInputs({}, [
+      {
+        name: "border.ValidityMonths",
+        tag: "select",
+        type: "select-one",
+        value: "3",
+        selectedText: "3 AY",
+        target: "ValidityMonths",
+      },
+    ]);
+    eq(merged.ValidityMonths, "3", "the raw value");
+    eq(merged.Duration, "3 месеца", "the form option");
+  });
+
+  await check("a remembered contract date fills the start date", () => {
+    const merged = mergeRememberedInputs({}, [
+      {
+        name: "contract.ContractBegin",
+        tag: "input",
+        type: "text",
+        value: "19.11.2026",
+        target: "StartDate",
+      },
+    ]);
+    eq(merged.ContractBegin, "19.11.2026");
+    eq(merged.StartDate, "19.11.2026");
   });
 
   await check("a broken page never throws", () => {

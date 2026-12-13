@@ -126,9 +126,62 @@ the card again - an email card cannot be clicked twice, it is already claimed.
 * **The Desktop watcher is started again** for the new visit, because it stops
   itself once it has the first policy/invoice PDFs (see `ScanDesktopPdfsOnce`).
   The new files are printed/attached exactly like the first visit's.
-* **A visit starts on the portal's first page.** The controller loads the start
-  URL on every open and keeps only the newest visit's record, so an abandoned
-  visit cannot hand the form an older policy's numbers.
+* **A new visit starts on the portal's first page; a resume returns to its
+  page.** A new email, request or walk-in gets its own visit id and loads the
+  start URL. "Bulins →" on the same form sends the same id, so the portal opens
+  the page the worker left instead of starting a second server-side draft. A
+  saved/completed policy ends the visit and the next one starts clean.
+
+## The 12-hour login, suggestions and vehicle defaults
+
+* **The login is kept for 12 hours from the first manual login.** The login
+  page's **"Запомни ме"** is ticked automatically. The credentials the worker
+  submits are sent to the main process, kept in memory until the portal
+  accepts them, then encrypted with Electron `safeStorage` in
+  `%APPDATA%/…/bulins-credentials.json`. On the login page the stored pair is
+  filled and submitted once. The portal's auth cookie (`IMSAuthCookie`, normally
+  about an hour) and any session cookie are re-set to `firstLoginAt + 12h` on
+  every page load and flushed to disk. An automatic login never extends the
+  window. At 12 hours the encrypted pair is deleted (only the non-secret window
+  start is kept, so a long-lived portal cookie cannot quietly sign the worker
+  back in), the auth cookies are removed, auto-login is refused and the worker
+  must enter the credentials again. A manual login within the window starts a
+  new 12-hour window. Passwords are never written to the scrape files,
+  diagnostics or logs.
+* **Client names and addresses are suggested from this PC's history.** A
+  completed edit on `border.ClientFullName` / `border.ClientAddress` (and an
+  owner name where one exists) is stored in
+  `%APPDATA%/…/bulins-suggestions.json`, newest first, case-insensitively
+  deduplicated and capped. The fields show a small dropdown on focus/click and
+  filter while the worker types; a saved policy also feeds the history. Login
+  fields are excluded. Nothing is uploaded to the server.
+* **Купе defaults to Седан and Брой места to 5.** Both are only filled while
+  the portal still shows its untouched value (Купе's `- няма -` or an empty
+  seats field); a worker, scan or request value always wins. Seats stays a free
+  text field and gets a 4–10 dropdown on click; two digits are allowed so `10`
+  can be typed.
+* **The worker's own edits reach the form.** Page snapshots are taken when the
+  document has loaded, before the plate/name/address are typed. The visit
+  record therefore also folds in the remembered worker edits
+  (`mergeRememberedInputs`), so a plate typed on VehicleStep is not lost when
+  the worker finishes on the saved page. A completed field edit also triggers
+  one extra page read, which captures values the portal filled in itself.
+* **A portal error is recorded.** The portal's .NET
+  `Object reference not set to an instance of an object` page/alert is written
+  to `%APPDATA%/…/bulins-errors.log` with its URL, page title and a short
+  excerpt. Our fill/defaults/navigation leave such a page untouched. Synthetic
+  `blur` events are no longer sent by the fill pass, and the fixed page arrows
+  are only shown when the document is ready and are debounced, so a partial
+  postback is less likely. The 12-hour session removes the most likely cause:
+  a postback after the portal's one-hour session has silently expired.
+* **The email has its own read-only window.** An email flow opens its title and
+  latest description in an ordinary window beside the app (no parent, not
+  always-on-top, shown without taking the keyboard), so it stays readable while
+  the portal covers the form. The window remembers its place and size in
+  `%APPDATA%/…/email-info-window.json`; its right-click menu offers **Copy of
+  the selected text only** (disabled with no selection) and nothing that copies
+  the whole area. The form header's **Email** button reopens it. It closes when
+  the form page is left.
 
 ## The rules
 
@@ -245,8 +298,12 @@ after the policy it produced was saved.
 | File | Role |
 | --- | --- |
 | `src/bulins.js` | the view: open/close, the saved page, downloads, completion, the injected bar and the fill pass |
-| `src/bulinsFields.js` | the keyword tables, the overlay (bar, panel, completion button, non-Turk tick) and the script typed into the portal |
-| `src/bulinsScrape.js` | one page -> our fields by the portal's own control names, and a visit's pages folded into one record |
+| `src/bulinsFields.js` | the keyword tables, the overlay (bar, panel, completion button, non-Turk tick, suggestions/seats dropdowns, auto-login, error watcher) and the script typed into the portal |
+| `src/bulinsScrape.js` | one page -> our fields by the portal's own control names, the remembered worker edits, and a visit's pages folded into one record |
+| `src/bulinsSession.js` | the 12-hour window and the auth-cookie re-write |
+| `src/bulinsCredentials.js` | the encrypted, 12-hour login store |
+| `src/bulinsSuggestions.js` | the local name/address history |
+| `src/emailInfoHtml.js` | the read-only email-info window page |
 | `src/scans.js` | the folder watcher, OCR, and what a scan gives the form |
 | `src/main.js` | the IPC surface, the walk-in flow print watch and its attachment, the Desktop watcher, the scan queue and the guarded scan deletion, the certificate window |
 | `renderer/portalPolicyFacts.js` | the portal's dates/period/vehicle type mapped onto the form's own values |

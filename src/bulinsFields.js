@@ -92,13 +92,57 @@ export function isPortalSavedUrl(url) {
 // always wins (see the injected script below).
 export const DEFAULT_COUNTRY = "Турция";
 
+// The vehicle form's own defaults. The portal opens Купе on "- няма -" and
+// leaves seats empty; the office writes almost every border policy for a sedan
+// with five seats, so those are typed in only while the fields are still
+// untouched. Any value from a scan, a request or the worker wins.
+export const DEFAULT_COUPE = "Седан";
+export const DEFAULT_SEATS = "5";
+export const SEAT_CHOICES = [4, 5, 6, 7, 8, 9, 10];
+
+function suggestionList(value) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of value) {
+    const text = String(item == null ? "" : item)
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 200);
+    if (text.length < 2) continue;
+    const key = text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(text);
+    if (out.length >= 200) break;
+  }
+  return out;
+}
+
 // Everything the injected script needs, as plain JSON. Exported so the payload
 // shape can be checked without Electron.
 export function overlayPayload(
   context = {},
-  { fill = false, ready = true, issued = false, downloads = null, remembered = [] } = {}
+  {
+    fill = false,
+    ready = true,
+    issued = false,
+    downloads = null,
+    remembered = [],
+    suggestions = null,
+    autoLogin = null,
+    autoLoginFailed = false,
+  } = {}
 ) {
   const source = context && typeof context === "object" ? context : {};
+  const saved = suggestions && typeof suggestions === "object" ? suggestions : {};
+  const login =
+    autoLogin && autoLogin.username && autoLogin.password
+      ? {
+          username: String(autoLogin.username).slice(0, 200),
+          password: String(autoLogin.password).slice(0, 500),
+        }
+      : null;
   return {
     // "email" | "walkin" | "request": a broker request opens with its info
     // panel collapsed, the other flows with it on show (see the script).
@@ -129,9 +173,24 @@ export function overlayPayload(
     },
     // The office's own non-Turk tick, kept for the whole visit.
     nonTurk: source.nonTurk === true,
+    // Client names/addresses the worker entered before (this PC only). The
+    // script offers them in a small dropdown, but never forces a value.
+    suggestions: {
+      names: suggestionList(saved.names),
+      addresses: suggestionList(saved.addresses),
+    },
+    // A stored login from the 12-hour window, used only on the portal's login
+    // page. It is never written into the scrape or the remembered values.
+    autoLogin: login,
+    autoLoginFailed: Boolean(autoLoginFailed),
     // The values the page should never be left without, applied only where
     // the field is still empty.
-    defaults: { country: DEFAULT_COUNTRY },
+    defaults: {
+      country: DEFAULT_COUNTRY,
+      coupe: DEFAULT_COUPE,
+      seats: DEFAULT_SEATS,
+      seatChoices: SEAT_CHOICES,
+    },
     labels: {
       ...DEFAULT_LABELS,
       ...(source.labels && typeof source.labels === "object" ? source.labels : {}),
@@ -241,8 +300,16 @@ export const OVERLAY_SCRIPT = String.raw`
       return true;
     };
 
-    var notify = function (el) {
-      ["input", "change", "blur"].forEach(function (name) {
+    // Our own fill tells the page the value changed, but does NOT fake a blur:
+    // portal fields often bind validation/AJAX to blur, and running that on a
+    // half-filled form was one way to provoke the portal's server-side
+    // "Object reference not set" error. The worker's real blur still fires.
+    var notify = function (el, options) {
+      var events =
+        options && options.blur === true
+          ? ["input", "change", "blur"]
+          : ["input", "change"];
+      events.forEach(function (name) {
         try {
           el.dispatchEvent(new Event(name, { bubbles: true }));
         } catch (e) {}
@@ -340,7 +407,12 @@ export const OVERLAY_SCRIPT = String.raw`
     // (a cut VIN is worse than an empty one).
     var setValue = function (el, value, key) {
       var max = Number(el.maxLength);
-      if (Number.isFinite(max) && max > 0 && value.length > max) return false;
+      // Seats may be a one-character field on the portal, but the office also
+      // writes 10 seats; that value is still typed, and the field's own
+      // maxLength is raised by applyVehicleDefaults.
+      if (Number.isFinite(max) && max > 0 && value.length > max && key !== "Seats") {
+        return false;
+      }
       if (el.tagName === "SELECT") {
         var options = el.options || [];
         var candidates = valueCandidates(value, key);
@@ -421,6 +493,20 @@ export const OVERLAY_SCRIPT = String.raw`
       return "l:" + labelOf(el).slice(0, 160) + "|" + tag + "|" + type;
     };
 
+    // The portal's login fields are never remembered, suggested or scraped as
+    // client data. A password must not live in the visit's value map either.
+    var isLoginField = function (el) {
+      if (!el) return false;
+      var type = String(el.type || "").toLowerCase();
+      if (type === "password") return true;
+      var name = String(el.name || "") + " " + String(el.id || "");
+      if (/username|user[_ -]?name|password|passwd|rememberme|remember[_ -]?me/i.test(name)) {
+        return true;
+      }
+      var text = labelOf(el);
+      return /потребител|парола|password|şifre|sifre|remember me|запомни ме/i.test(text);
+    };
+
     var rememberable = function (el) {
       if (!el || el.disabled || el.readOnly) return false;
       var tag = String(el.tagName || "").toUpperCase();
@@ -438,6 +524,7 @@ export const OVERLAY_SCRIPT = String.raw`
       if (el.getAttribute && el.getAttribute("data-insurance-declared") === "1") {
         return false;
       }
+      if (isLoginField(el)) return false;
       return true;
     };
 
@@ -620,9 +707,13 @@ export const OVERLAY_SCRIPT = String.raw`
         } catch (e) {}
       }
     };
-    var queueRemember = function (el) {
+    var queueRemember = function (el, changed) {
       var entry = rememberedEntry(el);
       if (!entry) return;
+      // The main process scrapes the page once after a completed edit (a
+      // change, not every keystroke), so a value the portal filled in itself
+      // after the edit is captured too.
+      entry.changed = changed === true;
       rememberQueue[entry.key] = entry;
       if (rememberTimer) clearTimeout(rememberTimer);
       rememberTimer = setTimeout(flushRemembered, 120);
@@ -631,12 +722,284 @@ export const OVERLAY_SCRIPT = String.raw`
       if (!event || event.isTrusted !== true) return;
       var el = event.target;
       if (!el) return;
-      queueRemember(el);
+      // A trusted edit of a login field means its auto-filled/remembered state
+      // is no longer valid; it must be captured as the worker's own login if
+      // the form is submitted.
+      if (isLoginField(el)) {
+        try {
+          el.setAttribute("data-insurance-worker-edited", "1");
+          el.removeAttribute("data-insurance-autologin");
+        } catch (e) {}
+        // A retyped pair after a failed submit may be sent again.
+        state.credentialsSent = false;
+        return;
+      }
+      try {
+        el.setAttribute("data-insurance-worker-edited", "1");
+      } catch (e) {}
+      queueRemember(el, event.type === "change");
+      if (event.type === "change") {
+        reportSuggestionValue(el);
+        // The vehicle type can enable Купе/места after a change; give the page
+        // a moment to draw them, then run the defaults again.
+        setTimeout(function () {
+          if (shadow.__insuranceSync) shadow.__insuranceSync();
+        }, 250);
+      }
     };
     if (document.addEventListener) {
       document.addEventListener("input", onWorkerEdit, true);
       document.addEventListener("change", onWorkerEdit, true);
     }
+
+    // ------------------------------------------------------------------
+    // Client name / address suggestions and the seats/vehicle dropdowns.
+    //
+    // The app's own lookup filters use a visible autocomplete instead of a
+    // native <datalist> (which is easy to miss). The portal gets the same small
+    // dropdown, drawn in the overlay's shadow root so its CSS cannot leak into
+    // the portal. It opens on focus/click, filters while typing, and never
+    // replaces free text unless the worker clicks an option.
+    // ------------------------------------------------------------------
+    var suggestionKindOf = function (el) {
+      if (!el || isLoginField(el)) return "";
+      var target = rememberTarget(el);
+      var name = String(el.name || "");
+      if (target === "OwnerName" || /clientfullname/i.test(name)) return "names";
+      if (target === "OwnerAddress" || /clientaddress/i.test(name)) return "addresses";
+      return "";
+    };
+
+    var reportSuggestionValue = function (el) {
+      var kind = suggestionKindOf(el);
+      if (!kind) return;
+      var value = String(el.value || "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 200);
+      if (value.length < 2) return;
+      if (
+        window.bulinsBridge &&
+        typeof window.bulinsBridge.suggest === "function"
+      ) {
+        try {
+          window.bulinsBridge.suggest({ kind: kind, value: value });
+        } catch (e) {}
+      }
+    };
+
+    // A value chosen from our dropdown is the worker's own input, even though
+    // the event we dispatch is not trusted. Keep it for the next page and in
+    // the name/address history.
+    var reportWorkerPick = function (el) {
+      try {
+        el.setAttribute("data-insurance-worker-edited", "1");
+      } catch (e) {}
+      var entry = rememberedEntry(el);
+      if (
+        entry &&
+        window.bulinsBridge &&
+        typeof window.bulinsBridge.remember === "function"
+      ) {
+        try {
+          entry.changed = true;
+          window.bulinsBridge.remember([entry]);
+        } catch (e) {}
+      }
+      reportSuggestionValue(el);
+    };
+
+    var flushSuggestions = function () {
+      var nodes = document.querySelectorAll("input, textarea");
+      for (var i = 0; i < nodes.length; i += 1) {
+        var el = nodes[i];
+        if (!el || isLoginField(el)) continue;
+        if (
+          el.getAttribute &&
+          el.getAttribute("data-insurance-worker-edited") === "1"
+        ) {
+          reportSuggestionValue(el);
+        }
+      }
+    };
+
+    var pickerSeq = 0;
+    var pickerClosers = shadow.__insurancePickers || [];
+    shadow.__insurancePickers = pickerClosers;
+
+    // One small dropdown per field. getItems(query) returns [{ value }].
+    var attachPicker = function (input, getItems, onPick) {
+      if (!input || String(input.tagName || "").toUpperCase() !== "INPUT") {
+        return null;
+      }
+      if (typeof getItems !== "function") return null;
+      if (input.__insurancePicker) {
+        input.__insurancePicker.refresh();
+        return input.__insurancePicker;
+      }
+
+      var menu = document.createElement("div");
+      menu.id = "__insurance_picker_" + (++pickerSeq) + "__";
+      menu.style.cssText =
+        "position:fixed;z-index:2147483647;display:none;max-height:220px;" +
+        "overflow:auto;background:#1e222a;border:1px solid #3a4250;" +
+        "border-radius:6px;box-shadow:0 6px 22px rgba(0,0,0,.45);" +
+        "font:13px system-ui,-apple-system,Segoe UI,sans-serif;color:#e8ecf3;" +
+        "padding:3px 0;";
+      shadow.appendChild(menu);
+
+      var items = [];
+      var active = -1;
+      var close = function () {
+        menu.style.display = "none";
+        menu.__insuranceOpen = false;
+      };
+      var highlight = function (index) {
+        if (!items.length) return;
+        active = (index + items.length) % items.length;
+        for (var i = 0; i < menu.children.length; i += 1) {
+          var child = menu.children[i];
+          if (child && child.style) {
+            child.style.background = i === active ? "#2d3441" : "transparent";
+          }
+        }
+      };
+      var pick = function (index) {
+        var item = items[index];
+        if (!item) return;
+        input.value = String(item.value);
+        notify(input);
+        if (typeof onPick === "function") onPick(item, index);
+        close();
+      };
+      var position = function () {
+        var rect = input.getBoundingClientRect
+          ? input.getBoundingClientRect()
+          : null;
+        if (!rect) return;
+        var viewportWidth =
+          window.innerWidth ||
+          (document.documentElement && document.documentElement.clientWidth) ||
+          1024;
+        var viewportHeight = window.innerHeight || 800;
+        var width = Math.max(160, Math.min(Math.round(rect.width || 0), 440));
+        var left = Math.max(
+          4,
+          Math.min(Math.round(rect.left || 0), viewportWidth - width - 4)
+        );
+        var top = Math.round(rect.bottom || 0) + 4;
+        var maxHeight = 220;
+        if (top + maxHeight > viewportHeight) {
+          top = Math.max(4, Math.round(rect.top || 0) - maxHeight - 4);
+        }
+        menu.style.left = left + "px";
+        menu.style.width = width + "px";
+        menu.style.top = top + "px";
+      };
+      var render = function (filterByValue) {
+        // On focus/click the full list is offered (so a field already holding
+        // "5" still shows 4-10); typing filters it.
+        var query =
+          filterByValue === false ? "" : String(input.value || "").trim();
+        items = (getItems(query) || [])
+          .filter(function (item) {
+            return item && String(item.value || "") !== "";
+          })
+          .slice(0, 20);
+        if (!items.length) {
+          close();
+          return;
+        }
+        while (menu.firstChild) menu.removeChild(menu.firstChild);
+        for (var i = 0; i < items.length; i += 1) {
+          (function (index) {
+            var item = items[index];
+            var row = document.createElement("div");
+            row.textContent = String(item.value);
+            row.style.cssText =
+              "padding:6px 10px;cursor:pointer;white-space:nowrap;" +
+              "overflow:hidden;text-overflow:ellipsis;";
+            row.addEventListener("mousedown", function (event) {
+              // Keep the focus in the input; otherwise its blur would close
+              // the menu before the click is handled.
+              if (event && event.preventDefault) event.preventDefault();
+              pick(index);
+            });
+            row.addEventListener("mouseenter", function () {
+              highlight(index);
+            });
+            menu.appendChild(row);
+          })(i);
+        }
+        active = -1;
+        menu.style.display = "block";
+        menu.__insuranceOpen = true;
+        position();
+      };
+
+      input.addEventListener("focus", function () {
+        render(false);
+      });
+      input.addEventListener("click", function () {
+        render(false);
+      });
+      input.addEventListener("input", function () {
+        render(true);
+      });
+      input.addEventListener("blur", function () {
+        setTimeout(close, 150);
+      });
+      input.addEventListener("keydown", function (event) {
+        if (!event || menu.style.display === "none") return;
+        if (event.key === "ArrowDown") {
+          if (event.preventDefault) event.preventDefault();
+          highlight(active + 1);
+        } else if (event.key === "ArrowUp") {
+          if (event.preventDefault) event.preventDefault();
+          highlight(active - 1);
+        } else if (event.key === "Enter" && active >= 0) {
+          if (event.preventDefault) event.preventDefault();
+          if (event.stopImmediatePropagation) event.stopImmediatePropagation();
+          pick(active);
+        } else if (event.key === "Escape") {
+          if (event.preventDefault) event.preventDefault();
+          close();
+        }
+      });
+
+      input.__insurancePicker = {
+        refresh: function () {
+          render(false);
+        },
+        close: close,
+      };
+      pickerClosers.push(close);
+      if (window.addEventListener) {
+        window.addEventListener("scroll", close, true);
+        window.addEventListener("resize", close);
+      }
+      return input.__insurancePicker;
+    };
+
+    var seatPickerItems = function () {
+      return function (query) {
+        var choices =
+          PAYLOAD.defaults && Array.isArray(PAYLOAD.defaults.seatChoices)
+            ? PAYLOAD.defaults.seatChoices
+            : [4, 5, 6, 7, 8, 9, 10];
+        var q = norm(query);
+        return choices
+          .map(function (value) {
+            return String(value);
+          })
+          .filter(function (value) {
+            return !q || value.indexOf(q) !== -1;
+          })
+          .map(function (value) {
+            return { value: value };
+          });
+      };
+    };
 
     // A word match that ignores "feedback" matching "back", "nextstep" matching
     // "next" and the like. Turkish and Cyrillic letters count as letters.
@@ -757,9 +1120,16 @@ export const OVERLAY_SCRIPT = String.raw`
     };
 
     var activateNav = function (dir) {
-      // Report the last keystroke before the page goes: its own input event may
-      // still be waiting for the batch timer.
+      if (state.navBusy) return;
+      if (portalHasError()) return;
+      // Report the last keystroke/value before the page goes: its own input
+      // event may still be waiting for the batch timer.
+      state.navBusy = true;
+      setTimeout(function () {
+        state.navBusy = false;
+      }, 1200);
       flushRemembered();
+      flushSuggestions();
       var target = findNavTarget(dir);
       if (target) clickEl(target);
     };
@@ -899,6 +1269,85 @@ export const OVERLAY_SCRIPT = String.raw`
       }
     };
 
+    // ------------------------------------------------------------------
+    // The portal's own error page. "Object reference not set to an instance of
+    // an object" is a server-side .NET NullReferenceException; once it is on
+    // the page we stop touching fields/navigation and report it to main so its
+    // URL and step are written to bulins-errors.log.
+    // ------------------------------------------------------------------
+    var PAGE_ERROR_PATTERN =
+      /object reference not set|not set to an instance of an object|nullreferenceexception|изключение/i;
+
+    var pageErrorText = function () {
+      try {
+        var text = document.body
+          ? String(document.body.innerText || document.body.textContent || "")
+          : "";
+        var match = PAGE_ERROR_PATTERN.exec(text);
+        if (!match) return "";
+        return text.slice(Math.max(0, match.index - 80), match.index + 320).trim();
+      } catch (e) {
+        return "";
+      }
+    };
+
+    var reportPageError = function (text) {
+      if (!text || state.pageErrorReported) return;
+      state.pageErrorReported = true;
+      if (
+        window.bulinsBridge &&
+        typeof window.bulinsBridge.pageError === "function"
+      ) {
+        try {
+          window.bulinsBridge.pageError({
+            url: (typeof location !== "undefined" && location.href) || "",
+            title: document.title || "",
+            text: String(text).slice(0, 400),
+          });
+        } catch (e) {}
+      }
+    };
+
+    var checkPageError = function () {
+      var text = pageErrorText();
+      if (!text) return false;
+      reportPageError(text);
+      return true;
+    };
+
+    var portalHasError = function () {
+      return Boolean(pageErrorText());
+    };
+
+    // Report a JS exception/alert too; the .NET message is often shown in a
+    // modal or an alert that never reaches the body text.
+    if (typeof window.alert === "function" && !window.__insuranceAlertWrapped) {
+      window.__insuranceAlertWrapped = true;
+      var originalAlert = window.alert;
+      window.alert = function (message) {
+        var text = String(message == null ? "" : message);
+        if (PAGE_ERROR_PATTERN.test(text)) reportPageError(text);
+        return originalAlert.apply(window, arguments);
+      };
+    }
+    if (window.addEventListener) {
+      window.addEventListener("error", function (event) {
+        var text = String(
+          (event && event.message) ||
+            (event && event.error && event.error.message) ||
+            ""
+        );
+        if (text) reportPageError(text);
+      });
+      window.addEventListener("unhandledrejection", function (event) {
+        var reason = event && event.reason;
+        var text = String(
+          (reason && reason.message) || reason || ""
+        );
+        if (text) reportPageError(text);
+      });
+    }
+
     // Longest keyword first: "model yılı" must claim its input before the
     // shorter "model" does, and "tescil tarihi" before "tescil".
     var pairs = [];
@@ -924,8 +1373,369 @@ export const OVERLAY_SCRIPT = String.raw`
       });
     };
 
+    var findByNameOrTarget = function (name, target) {
+      try {
+        var byName = document.querySelector('[name="' + name + '"]');
+        if (byName) return byName;
+      } catch (e) {}
+      var nodes = document.querySelectorAll("input, select, textarea");
+      for (var i = 0; i < nodes.length; i += 1) {
+        var el = nodes[i];
+        if (!fillable(el) || !visible(el)) continue;
+        if (rememberTarget(el) === target) return el;
+      }
+      return null;
+    };
+
+    var choiceIs = function (el, wanted) {
+      if (!el || el.tagName !== "SELECT") return false;
+      var option = selectedOption(el);
+      if (!option) return false;
+      var want = norm(wanted);
+      if (!want) return false;
+      return (
+        norm(option.value) === want ||
+        norm(option.text) === want ||
+        bareChoiceText(option.text) === want
+      );
+    };
+
+    // The portal's neutral "nothing chosen" choice on Купе: value 0 with the
+    // text "- няма -". It is not a real answer, even though fieldIsEmpty()
+    // treats "няма" as one (it is a real choice on other selects).
+    var neutralChoice = function (el) {
+      if (!el) return true;
+      if (el.tagName !== "SELECT") return !String(el.value || "").trim();
+      if (fieldIsEmpty(el)) return true;
+      var option = selectedOption(el);
+      if (!option) return true;
+      var value = norm(option.value);
+      var text = bareChoiceText(option.text);
+      return (
+        (value === "0" || value === "-" || value === "") &&
+        (text === "няма" || text === "none" || text === "no" || text === "нет")
+      );
+    };
+
+    var latestRememberedForTarget = function (target) {
+      var found = null;
+      (PAYLOAD.remembered || []).forEach(function (entry) {
+        if (entry && entry.target === target) found = entry;
+      });
+      return found;
+    };
+
+    var applyVehicleDefaults = function () {
+      if (portalHasError()) return;
+
+      // Купе: the portal opens on "- няма -". A value from the worker, a scan
+      // or a request always wins; otherwise the office's usual "Седан" is
+      // chosen. A remembered worker choice is applied here because
+      // applyRemembered() does not call a neutral select "empty".
+      var coupe = findByNameOrTarget("vehicle.coupe.id", "Coupe");
+      if (coupe && coupe.tagName === "SELECT") {
+        var rememberedCoupe = latestRememberedForTarget("Coupe");
+        if (rememberedCoupe && rememberedCoupe.cleared === true) {
+          // The worker cleared it deliberately: leave the neutral choice.
+        } else {
+          var desired = rememberedCoupe
+            ? String(rememberedCoupe.selectedText || rememberedCoupe.value || "")
+            : "";
+          if (desired) {
+            if (neutralChoice(coupe) && !choiceIs(coupe, desired)) {
+              setValue(coupe, desired, "Coupe");
+            }
+          } else if (
+            !(PAYLOAD.fields && PAYLOAD.fields.Coupe && !state.filled.Coupe)
+          ) {
+            var aliases = [
+              (PAYLOAD.defaults && PAYLOAD.defaults.coupe) || "Седан",
+              "Седан",
+              "Sedan",
+            ];
+            for (var c = 0; c < aliases.length; c += 1) {
+              if (!aliases[c] || choiceIs(coupe, aliases[c])) break;
+              if (neutralChoice(coupe) && setValue(coupe, aliases[c], "Coupe")) {
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      // Брой места: a free text field that opens a 4-10 dropdown. The value is
+      // still typed freely; the list only makes the common choices one click
+      // away. "5" is entered only while the field is empty and untouched.
+      var seats = findByNameOrTarget("vehicle.seats", "Seats");
+      if (seats && String(seats.tagName || "").toUpperCase() === "INPUT") {
+        var max = Number(seats.maxLength);
+        if (Number.isFinite(max) && max > 0 && max < 2) {
+          try {
+            seats.maxLength = 2;
+          } catch (e) {}
+        }
+        var seatPick = function () {
+          reportWorkerPick(seats);
+        };
+        attachPicker(seats, seatPickerItems(), seatPick);
+        var rememberedSeats = latestRememberedForTarget("Seats");
+        if (rememberedSeats && rememberedSeats.cleared === true) return;
+        if (!fieldIsEmpty(seats)) return;
+        if (PAYLOAD.fields && PAYLOAD.fields.Seats && !state.filled.Seats) {
+          return;
+        }
+        var wantedSeat = rememberedSeats
+          ? String(rememberedSeats.value || "")
+          : "";
+        if (!wantedSeat) {
+          wantedSeat = String(
+            (PAYLOAD.defaults && PAYLOAD.defaults.seats) || "5"
+          );
+        }
+        if (wantedSeat) setValue(seats, wantedSeat, "Seats");
+        attachPicker(seats, seatPickerItems(), seatPick);
+      }
+    };
+
+    var applySuggestionPickers = function () {
+      if (portalHasError()) return;
+      var saved = PAYLOAD.suggestions || {};
+      var nodes = document.querySelectorAll("input, textarea");
+      for (var i = 0; i < nodes.length; i += 1) {
+        var el = nodes[i];
+        if (!el || !fillable(el) || !visible(el)) continue;
+        if (String(el.tagName || "").toUpperCase() !== "INPUT") continue;
+        var kind = suggestionKindOf(el);
+        if (!kind) continue;
+        var values = Array.isArray(saved[kind]) ? saved[kind] : [];
+        if (!values.length) continue;
+        (function (input, list) {
+          attachPicker(
+            input,
+            function (query) {
+              var q = norm(query);
+              return list
+                .filter(function (value) {
+                  return !q || norm(value).indexOf(q) !== -1;
+                })
+                .map(function (value) {
+                  return { value: value };
+                });
+            },
+            function () {
+              reportWorkerPick(input);
+            }
+          );
+        })(el, values);
+      }
+    };
+
+    var applyRememberMe = function () {
+      if (portalHasError()) return;
+      var words = ["запомни ме", "remember me", "beni hatırla", "beni hatirla"];
+      var nodes = document.querySelectorAll("input");
+      for (var i = 0; i < nodes.length; i += 1) {
+        var el = nodes[i];
+        if (String(el.type || "").toLowerCase() !== "checkbox") continue;
+        if (el.disabled || !visible(el)) continue;
+        if (el.getAttribute("data-insurance-remember") === "1") continue;
+        var text = nearLabel(el);
+        var hit = /rememberme/i.test(
+          String(el.name || "") + " " + String(el.id || "")
+        );
+        for (var w = 0; w < words.length && !hit; w += 1) {
+          if (text.indexOf(words[w]) !== -1) hit = true;
+        }
+        if (!hit) continue;
+        if (!el.checked) {
+          clickEl(el);
+          if (!el.checked) {
+            try {
+              el.checked = true;
+              notify(el);
+            } catch (e) {}
+          }
+        }
+        try {
+          el.setAttribute("data-insurance-remember", "1");
+        } catch (e) {}
+      }
+    };
+
+    var findLoginInput = function (kind) {
+      var nodes = document.querySelectorAll("input");
+      for (var i = 0; i < nodes.length; i += 1) {
+        var el = nodes[i];
+        var type = String(el.type || "").toLowerCase();
+        var name = String(el.name || "").toLowerCase();
+        var id = String(el.id || "").toLowerCase();
+        if (kind === "password" && type === "password") return el;
+        if (
+          kind === "username" &&
+          type !== "password" &&
+          (name === "username" || id === "username" || name === "user" || id === "user")
+        ) {
+          return el;
+        }
+      }
+      return null;
+    };
+
+    var findLoginSubmit = function () {
+      var nodes = document.querySelectorAll("input, button");
+      for (var i = 0; i < nodes.length; i += 1) {
+        var el = nodes[i];
+        var type = String(el.type || "").toLowerCase();
+        if (type !== "submit" && type !== "image") continue;
+        var text = norm(String(el.value || "") + " " + String(el.innerText || ""));
+        if (
+          !text ||
+          text.indexOf("вход") !== -1 ||
+          text.indexOf("login") !== -1 ||
+          text.indexOf("giriş") !== -1 ||
+          text.indexOf("giris") !== -1
+        ) {
+          return el;
+        }
+      }
+      return null;
+    };
+
+    var clearAutoLoginFields = function () {
+      ["username", "password"].forEach(function (kind) {
+        var el = findLoginInput(kind);
+        if (!el) return;
+        try {
+          el.removeAttribute("data-insurance-autologin");
+          if (el.value) {
+            el.value = "";
+            notify(el);
+          }
+        } catch (e) {}
+      });
+    };
+
+    var applyAutoLogin = function () {
+      if (!PAYLOAD.autoLogin) return;
+      if (state.autoLoginStarted) return;
+      var user = findLoginInput("username");
+      var pass = findLoginInput("password");
+      if (!user || !pass) return;
+      // Never overwrite something the worker has already typed.
+      if (
+        (user.getAttribute && user.getAttribute("data-insurance-worker-edited") === "1") ||
+        (pass.getAttribute && pass.getAttribute("data-insurance-worker-edited") === "1")
+      ) {
+        return;
+      }
+      var submit = findLoginSubmit();
+      if (!submit) return;
+      state.autoLoginStarted = true;
+      try {
+        user.value = String(PAYLOAD.autoLogin.username || "");
+        pass.value = String(PAYLOAD.autoLogin.password || "");
+        user.setAttribute("data-insurance-autologin", "1");
+        pass.setAttribute("data-insurance-autologin", "1");
+        notify(user);
+        notify(pass);
+        applyRememberMe();
+        if (
+          window.bulinsBridge &&
+          typeof window.bulinsBridge.autoLoginStarted === "function"
+        ) {
+          try {
+            window.bulinsBridge.autoLoginStarted();
+          } catch (e) {}
+        }
+      } catch (e) {
+        return;
+      }
+      // Let the page settle (and React/ASP.NET handlers bind) before the click.
+      setTimeout(function () {
+        try {
+          // The worker started typing while the page settled: their submit is
+          // the one to use, not a click over their hands.
+          var userNow = findLoginInput("username");
+          var passNow = findLoginInput("password");
+          if (
+            (userNow &&
+              userNow.getAttribute &&
+              userNow.getAttribute("data-insurance-worker-edited") === "1") ||
+            (passNow &&
+              passNow.getAttribute &&
+              passNow.getAttribute("data-insurance-worker-edited") === "1")
+          ) {
+            return;
+          }
+          if (!submit.disabled) clickEl(submit);
+        } catch (e) {}
+      }, 450);
+    };
+
+    var loginCredentials = function () {
+      var user = findLoginInput("username");
+      var pass = findLoginInput("password");
+      if (!user || !pass) return null;
+      var username = String(user.value || "").trim();
+      var password = String(pass.value || "");
+      if (!username || !password) return null;
+      // A pair our own auto-login filled is not a new manual login.
+      var autoUser =
+        user.getAttribute && user.getAttribute("data-insurance-autologin") === "1";
+      var autoPass =
+        pass.getAttribute && pass.getAttribute("data-insurance-autologin") === "1";
+      if (autoUser && autoPass) return null;
+      return { username: username, password: password };
+    };
+
+    var captureLoginCredentials = function () {
+      if (state.credentialsSent) return;
+      var payload = loginCredentials();
+      if (!payload) return;
+      state.credentialsSent = true;
+      if (
+        window.bulinsBridge &&
+        typeof window.bulinsBridge.credentials === "function"
+      ) {
+        try {
+          window.bulinsBridge.credentials(payload);
+        } catch (e) {}
+      }
+    };
+
+    var isSubmitControl = function (el) {
+      if (!el) return false;
+      var type = String(el.type || "").toLowerCase();
+      if (type === "submit" || type === "image") return true;
+      var text = norm(String(el.value || "") + " " + String(el.innerText || ""));
+      return /вход|login|giriş|giris/.test(text);
+    };
+
+    if (document.addEventListener) {
+      document.addEventListener(
+        "submit",
+        function (event) {
+          if (!event || event.isTrusted !== true) return;
+          // A submit may come from the button or from Enter in a field; the
+          // login inputs themselves decide whether a pair can be captured.
+          captureLoginCredentials();
+        },
+        true
+      );
+      document.addEventListener(
+        "click",
+        function (event) {
+          if (!event || event.isTrusted !== true) return;
+          if (isSubmitControl(event.target)) captureLoginCredentials();
+        },
+        true
+      );
+    }
+    if (PAYLOAD.autoLoginFailed) clearAutoLoginFields();
+
     var runFill = function (isRetry) {
       if (!PAYLOAD.fields) return;
+      if (portalHasError()) return;
       if (!isRetry) {
         // A fresh fill (the load pass, or "Fill again") starts a new sequence.
         state.fillPasses = 0;
@@ -965,7 +1775,16 @@ export const OVERLAY_SCRIPT = String.raw`
           //
           // The alarm is the exception: the portal opens it on "Да", so an
           // empty-check would never let a "Не" from the request through.
-          if (!fieldIsEmpty(item.el) && pair.key !== "Alarm") continue;
+          // The alarm and Купе are the two selects whose portal default is a
+          // real-looking value ("Да" / "- няма -"), so a request/scan value may
+          // replace it.
+          if (
+            !fieldIsEmpty(item.el) &&
+            pair.key !== "Alarm" &&
+            pair.key !== "Coupe"
+          ) {
+            continue;
+          }
           // Where a select sat before we change it (its "choose..." option),
           // so "Clear filled" can put it back there.
           var previousIndex = Number(item.el.selectedIndex);
@@ -1069,6 +1888,8 @@ export const OVERLAY_SCRIPT = String.raw`
         "cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.35);";
       back.addEventListener("click", function () {
         try {
+          flushRemembered();
+          flushSuggestions();
           if (window.bulinsBridge && window.bulinsBridge.close) window.bulinsBridge.close();
         } catch (e) {}
       });
@@ -1258,8 +2079,11 @@ export const OVERLAY_SCRIPT = String.raw`
       shadow.appendChild(nav);
 
       var syncNav = function () {
-        var prev = findNavTarget("prev");
-        var next = findNavTarget("next");
+        // A page that is still building (dom-ready) or one showing the portal's
+        // error must not offer a click that could send a partial postback.
+        var allowed = PAYLOAD.ready === true && !portalHasError() && !state.navBusy;
+        var prev = allowed ? findNavTarget("prev") : null;
+        var next = allowed ? findNavTarget("next") : null;
         prevBtn.style.display = prev ? "inline-flex" : "none";
         nextBtn.style.display = next ? "inline-flex" : "none";
         nav.style.display = prev || next ? "inline-flex" : "none";
@@ -1544,23 +2368,40 @@ export const OVERLAY_SCRIPT = String.raw`
 
     // What the worker typed on an earlier page comes first: it is newer than
     // the form's copy for the same field, and runFill only touches what is
-    // still empty afterwards.
-    if (PAYLOAD.ready) applyRemembered();
-    if (PAYLOAD.fill) {
-      runFill();
-    } else {
-      refreshRows();
+    // still empty afterwards. A page showing the portal's .NET error is left
+    // completely alone.
+    if (PAYLOAD.ready && !checkPageError()) {
+      applyRemembered();
+      applyAutoLogin();
+      applyRememberMe();
+      if (PAYLOAD.fill) {
+        runFill();
+      } else {
+        refreshRows();
+      }
+      applyVehicleDefaults();
+      applySuggestionPickers();
+      if (PAYLOAD.autoLoginFailed) clearAutoLoginFields();
+    } else if (!PAYLOAD.ready) {
+      if (PAYLOAD.fill) runFill();
+      else refreshRows();
     }
 
     // Defaults run on every load (an email flow carries no fields to type, so
     // they cannot hang off the fill pass) and again shortly after, for pages
     // that draw their controls after the document is ready.
     var syncAll = function () {
+      if (checkPageError()) return;
       if (PAYLOAD.ready) {
         // A page that draws its inputs late still gets the worker's values.
         applyRemembered();
+        applyAutoLogin();
         applyDeclaration();
         applyCountryDefault();
+        applyRememberMe();
+        applyVehicleDefaults();
+        applySuggestionPickers();
+        if (PAYLOAD.autoLoginFailed) clearAutoLoginFields();
       }
       // The client page may be drawn a moment after the document is ready: the
       // non-Turk tick belongs to it, so try again with the same passes the
@@ -1599,12 +2440,23 @@ export const OVERLAY_SCRIPT = String.raw`
     // reports the last keystroke before it goes. A page restored from the
     // browser's cache has no fresh injection, so its values are put back here.
     if (window.addEventListener) {
-      window.addEventListener("pagehide", flushRemembered);
-      window.addEventListener("beforeunload", flushRemembered);
+      window.addEventListener("pagehide", function () {
+        flushRemembered();
+        flushSuggestions();
+      });
+      window.addEventListener("beforeunload", function () {
+        flushRemembered();
+        flushSuggestions();
+      });
       window.addEventListener("pageshow", function (event) {
+        state.navBusy = false;
         if (!event || event.persisted !== true) return;
+        if (checkPageError()) return;
         applyRemembered();
+        applyAutoLogin();
         if (PAYLOAD.fill) runFill();
+        applyVehicleDefaults();
+        applySuggestionPickers();
       });
     }
 

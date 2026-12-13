@@ -8,7 +8,7 @@
 // fields, tables and body text - and persisted so it can later be turned into
 // an insurance record for our server.
 
-import { app, WebContentsView } from "electron";
+import { app, safeStorage, WebContentsView } from "electron";
 import path from "path";
 import fs from "fs";
 import {
@@ -19,8 +19,25 @@ import {
 import {
   extractInsuranceRecord,
   mergeVisitRecords,
+  mergeRememberedInputs,
   isPolicyPdfName,
 } from "./bulinsScrape.js";
+import {
+  BULINS_SESSION_MS,
+  isBulinsAuthCookie,
+  isBulinsLoginUrl,
+  isBulinsPageUrl,
+  sessionCookieSetDetails,
+  sessionExpiresAt,
+} from "./bulinsSession.js";
+import { BulinsCredentialStore } from "./bulinsCredentials.js";
+import {
+  addSuggestion as addSuggestionToList,
+  emptySuggestionStore,
+  normalizeSuggestionValue,
+  sanitizeSuggestionStore,
+  suggestionKindForTarget,
+} from "./bulinsSuggestions.js";
 
 export const BULINS_START_URL =
   "https://online.bulins.bg/ims/tpl/BorderClientStep.isc?instype=border";
@@ -141,6 +158,46 @@ export class BulinsController {
     this.dataDir = path.join(app.getPath("userData"), "bulins-scrapes");
     this.lastSnapshots = [];
     this.overlayUrls = new Set();
+    // The page the visit is on, so "Bulins →" can return to the same step
+    // instead of starting a second server-side draft.
+    this.visitId = "";
+    this.lastPageUrl = "";
+    // Errors the portal itself shows (the .NET "Object reference..." page) are
+    // written here, with the URL, so the next occurrence can be traced.
+    this.errorLogPath = path.join(app.getPath("userData"), "bulins-errors.log");
+    this.reportedPageErrors = new Set();
+    // Client names/addresses the worker entered before (this PC only).
+    this.suggestionsFile = path.join(
+      app.getPath("userData"),
+      "bulins-suggestions.json"
+    );
+    this.suggestions = this.loadSuggestions();
+    // The encrypted Bulins login, valid for 12 hours from the first manual
+    // login. safeStorage is wired here; without it no password is stored.
+    this.credentialStore = new BulinsCredentialStore({
+      file: path.join(app.getPath("userData"), "bulins-credentials.json"),
+      seal: (text) => {
+        if (!safeStorage.isEncryptionAvailable()) {
+          throw new Error("safeStorage is not available");
+        }
+        return safeStorage.encryptString(String(text)).toString("base64");
+      },
+      unseal: (payload) =>
+        safeStorage.decryptString(Buffer.from(String(payload), "base64")),
+    });
+    this.pendingCredentials = null;
+    this.pendingCredentialTimer = null;
+    this.autoLoginAttempts = 0;
+    this.autoLoginFailed = false;
+    this.credentialExpiryTimer = null;
+    this.scrapeTimer = null;
+    // A manual login submitted in this run, before it is stored.
+    this.pendingLoginStartedAt = 0;
+    // A login that was never captured still gets one 12-hour window per run.
+    this.sessionFallbackStartedAt = 0;
+    // The window start whose auth cookies were already removed, so the removal
+    // is not repeated/logged on every page load.
+    this.authCookiesClearedFor = 0;
 
     // The visit's own end: issued (the portal saved the policy), completed
     // (the worker pressed "Mark as completed" with both PDFs in hand) and the
@@ -187,7 +244,12 @@ export class BulinsController {
   lastRecord() {
     for (let i = this.lastSnapshots.length - 1; i >= 0; i -= 1) {
       const record = this.lastSnapshots[i] && this.lastSnapshots[i].record;
-      if (record && Object.keys(record).length) return record;
+      if (record && Object.keys(record).length) {
+        return mergeRememberedInputs(
+          { ...record },
+          this.rememberedList()
+        );
+      }
     }
     return {};
   }
@@ -195,10 +257,16 @@ export class BulinsController {
   // Every page of the visit folded into one record: the vehicle type comes
   // from VehicleStep and the contract dates from BorderStep, so the newest
   // record alone would lose half of what the app needs.
+  //
+  // A page snapshot is taken when the document finishes loading - BEFORE the
+  // worker types the plate/name/address. The remembered worker edits are the
+  // only copy of those values, so they are folded in here (and win over the
+  // load-time snapshot).
   visitRecord() {
-    return mergeVisitRecords(
+    const record = mergeVisitRecords(
       this.lastSnapshots.map((entry) => entry && entry.record)
     );
+    return mergeRememberedInputs(record, this.rememberedList());
   }
 
   // Which of the two PDFs of this visit are already downloaded. A file the
@@ -275,11 +343,18 @@ export class BulinsController {
    */
   rememberInputs(list) {
     if (!Array.isArray(list)) return { ok: false };
+    let sawChange = false;
     for (const raw of list.slice(0, 400)) {
       if (!raw || typeof raw !== "object") continue;
       const key = String(raw.key || "").trim().slice(0, 300);
       if (!key) continue;
       const type = String(raw.type || "").slice(0, 20);
+      // Login credentials are never portal answers: the password must not sit
+      // in the remembered-value map or be typed back into a page.
+      if (/^(username|password|rememberme)$/i.test(String(raw.name || ""))) {
+        continue;
+      }
+      if (type === "password") continue;
       const record = {
         key,
         name: String(raw.name || "").slice(0, 200),
@@ -314,12 +389,25 @@ export class BulinsController {
       // The worker's own edit in the portal is newer than the form's value for
       // that target (see the suppression in open()).
       if (record.target) this.formSuppressed.delete(record.target);
+      // A completed edit also feeds the local name/address history (the page
+      // reports it itself too; this is the belt-and-braces path).
+      if (raw.changed === true) {
+        sawChange = true;
+        const kind = suggestionKindForTarget(record.target, record.name);
+        if (kind && record.value) {
+          this.suggestValue({ kind, value: record.value });
+        }
+      }
     }
     while (this.rememberedInputs.size > 200) {
       const oldest = this.rememberedInputs.keys().next().value;
       if (oldest === undefined) break;
       this.rememberedInputs.delete(oldest);
     }
+    // A completed field edit is a good moment to read the page once more, so
+    // values the portal itself filled in after the edit (a plate from a chosen
+    // vehicle, for example) are captured too.
+    if (sawChange) this.scheduleScrape();
     return { ok: true, count: this.rememberedInputs.size };
   }
 
@@ -331,6 +419,353 @@ export class BulinsController {
       out.push(entry);
     }
     return out;
+  }
+
+  // -------------------------------------------------------------------------
+  // Client name/address history (this PC only)
+  // -------------------------------------------------------------------------
+  loadSuggestions() {
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.suggestionsFile, "utf8"));
+      return sanitizeSuggestionStore(raw);
+    } catch (err) {
+      if (err && err.code !== "ENOENT" && !(err instanceof SyntaxError)) {
+        console.error("[Bulins] Could not read the name/address history:", err);
+      }
+      return emptySuggestionStore();
+    }
+  }
+
+  saveSuggestions() {
+    try {
+      fs.writeFileSync(
+        this.suggestionsFile,
+        JSON.stringify({ version: 1, ...this.suggestions }, null, 2),
+        "utf8"
+      );
+    } catch (err) {
+      console.error("[Bulins] Could not save the name/address history:", err);
+    }
+  }
+
+  suggestionsPayload() {
+    return {
+      names: this.suggestions.names.slice(),
+      addresses: this.suggestions.addresses.slice(),
+    };
+  }
+
+  addSuggestion(kind, value) {
+    if (kind !== "names" && kind !== "addresses") return false;
+    const cleaned = normalizeSuggestionValue(value);
+    if (!cleaned) return false;
+    this.suggestions[kind] = addSuggestionToList(
+      this.suggestions[kind],
+      cleaned
+    );
+    return true;
+  }
+
+  /** Values chosen on the portal's login page are not client names. */
+  suggestValue(payload) {
+    if (!payload || typeof payload !== "object") return { ok: false };
+    const kind =
+      payload.kind === "addresses"
+        ? "addresses"
+        : payload.kind === "names"
+          ? "names"
+          : "";
+    const value = normalizeSuggestionValue(payload.value);
+    if (!kind || !value) return { ok: false };
+    this.addSuggestion(kind, value);
+    this.saveSuggestions();
+    return { ok: true };
+  }
+
+  /** A closed visit's client name/address also becomes a suggestion. */
+  rememberRecordSuggestions(record) {
+    if (!record || typeof record !== "object") return;
+    const name = normalizeSuggestionValue(
+      record.ClientName || record.OwnerName || ""
+    );
+    const address = normalizeSuggestionValue(
+      record.ClientAddress || record.OwnerAddress || ""
+    );
+    let changed = false;
+    if (name && this.addSuggestion("names", name)) changed = true;
+    if (address && this.addSuggestion("addresses", address)) changed = true;
+    if (changed) this.saveSuggestions();
+  }
+
+  // -------------------------------------------------------------------------
+  // The encrypted 12-hour Bulins login
+  // -------------------------------------------------------------------------
+  credentials() {
+    const pair = this.credentialStore.get();
+    if (pair) {
+      this.scheduleCredentialExpiry();
+      return pair;
+    }
+    return null;
+  }
+
+  firstLoginAt() {
+    return this.credentialStore.firstLoginAt();
+  }
+
+  /** A manual login submit; it is stored only after the portal accepts it. */
+  captureCredentials(payload) {
+    if (!payload || typeof payload !== "object") return { ok: false };
+    const username = String(
+      payload.username == null ? "" : payload.username
+    ).trim();
+    const password = String(payload.password == null ? "" : payload.password);
+    if (!username || !password) return { ok: false };
+    this.pendingCredentials = { username, password };
+    this.pendingLoginStartedAt = Date.now();
+    this.sessionFallbackStartedAt = 0;
+    this.authCookiesClearedFor = 0;
+    if (this.pendingCredentialTimer) clearTimeout(this.pendingCredentialTimer);
+    // A submit that never reaches a logged-in page must not keep the password
+    // in memory forever.
+    this.pendingCredentialTimer = setTimeout(() => {
+      this.pendingCredentials = null;
+      this.pendingCredentialTimer = null;
+    }, 120000);
+    this.log("[Bulins]", "manual login submitted; waiting for the session.");
+    return { ok: true };
+  }
+
+  async hasAuthCookie() {
+    const wc = this.view && this.view.webContents;
+    if (!wc || wc.isDestroyed()) return false;
+    try {
+      const cookies = await wc.session.cookies.get({});
+      return cookies.some((cookie) => isBulinsAuthCookie(cookie));
+    } catch (err) {
+      console.error("[Bulins] Could not read the login cookies:", err);
+      return false;
+    }
+  }
+
+  async persistPendingCredentials() {
+    if (!this.pendingCredentials) return;
+    if (!(await this.hasAuthCookie())) return;
+    const pair = this.pendingCredentials;
+    this.pendingCredentials = null;
+    if (this.pendingCredentialTimer) {
+      clearTimeout(this.pendingCredentialTimer);
+      this.pendingCredentialTimer = null;
+    }
+    if (this.credentialStore.save(pair.username, pair.password)) {
+      this.pendingLoginStartedAt = 0;
+      this.sessionFallbackStartedAt = 0;
+      this.authCookiesClearedFor = 0;
+      this.scheduleCredentialExpiry();
+      this.log("[Bulins]", "the login is stored for 12 hours.");
+    } else {
+      // Without encryption the pair is not written anywhere.
+      this.pendingLoginStartedAt = 0;
+      this.log(
+        "[Bulins]",
+        "the login could not be stored; it stays memory-only."
+      );
+    }
+  }
+
+  noteAutoLoginStarted() {
+    this.autoLoginAttempts += 1;
+    this.log("[Bulins]", "automatic login submitted.");
+    return { ok: true };
+  }
+
+  clearCredentials(reason) {
+    this.credentialStore.clear();
+    this.pendingCredentials = null;
+    this.pendingLoginStartedAt = 0;
+    this.sessionFallbackStartedAt = 0;
+    this.authCookiesClearedFor = 0;
+    this.autoLoginAttempts = 0;
+    if (this.pendingCredentialTimer) {
+      clearTimeout(this.pendingCredentialTimer);
+      this.pendingCredentialTimer = null;
+    }
+    if (this.credentialExpiryTimer) {
+      clearTimeout(this.credentialExpiryTimer);
+      this.credentialExpiryTimer = null;
+    }
+    this.log("[Bulins]", reason || "the stored login was cleared.");
+  }
+
+  /**
+   * The 12-hour window ended: remove the encrypted pair (keeping only the
+   * non-secret window start) and take the portal's auth cookies out of the
+   * session, so a long-lived cookie cannot quietly sign the worker back in.
+   */
+  async expireCredentials(reason) {
+    const first = this.firstLoginAt();
+    if (
+      this.authCookiesClearedFor === -1 ||
+      (first && this.authCookiesClearedFor === first)
+    ) {
+      return;
+    }
+    this.authCookiesClearedFor = first || -1;
+    this.credentialStore.expire();
+    this.pendingCredentials = null;
+    this.pendingLoginStartedAt = 0;
+    this.sessionFallbackStartedAt = 0;
+    this.autoLoginAttempts = 0;
+    if (this.pendingCredentialTimer) {
+      clearTimeout(this.pendingCredentialTimer);
+      this.pendingCredentialTimer = null;
+    }
+    if (this.credentialExpiryTimer) {
+      clearTimeout(this.credentialExpiryTimer);
+      this.credentialExpiryTimer = null;
+    }
+    await this.removeAuthCookies();
+    this.log("[Bulins]", reason || "the 12-hour login window has ended.");
+  }
+
+  async removeAuthCookies() {
+    const wc = this.view && this.view.webContents;
+    if (!wc || wc.isDestroyed()) return 0;
+    let removed = 0;
+    try {
+      const cookies = await wc.session.cookies.get({});
+      for (const cookie of cookies) {
+        if (!isBulinsAuthCookie(cookie)) continue;
+        const details = sessionCookieSetDetails(cookie, Date.now() + 60000);
+        if (!details) continue;
+        try {
+          await wc.session.cookies.remove(details.url, cookie.name);
+          removed += 1;
+        } catch (err) {
+          console.error(
+            `[Bulins] Could not remove the expired login cookie "${cookie.name}":`,
+            err
+          );
+        }
+      }
+      if (removed) await wc.session.cookies.flushStore();
+    } catch (err) {
+      console.error("[Bulins] Could not remove the expired login cookies:", err);
+    }
+    return removed;
+  }
+
+  scheduleCredentialExpiry() {
+    if (this.credentialExpiryTimer) {
+      clearTimeout(this.credentialExpiryTimer);
+      this.credentialExpiryTimer = null;
+    }
+    const first = this.firstLoginAt();
+    if (!first) return;
+    const end = first + BULINS_SESSION_MS;
+    const delay = end - Date.now();
+    if (delay <= 0) {
+      void this.expireCredentials("the 12-hour login window has ended.");
+      return;
+    }
+    this.credentialExpiryTimer = setTimeout(() => {
+      void this.expireCredentials("the 12-hour login window has ended.");
+    }, delay);
+  }
+
+  /**
+   * The portal's own auth cookie expires about an hour after login. Re-set it
+   * (and any session-only cookie) to the end of the 12-hour window so the
+   * worker is asked to log in only after that.
+   */
+  async keepLoginCookies() {
+    const wc = this.view && this.view.webContents;
+    if (!wc || wc.isDestroyed()) return 0;
+    const pair = this.credentials();
+    let first = pair ? pair.firstLoginAt : this.firstLoginAt();
+    if (this.pendingCredentials) {
+      // A manual login that has not reached the logged-in page yet still
+      // starts its window at the submit moment.
+      first = this.pendingLoginStartedAt || Date.now();
+    }
+    if (!first) {
+      // No stored login was ever captured (e.g. encryption unavailable): one
+      // 12-hour window per app run, never a forever-renewed one.
+      if (!this.sessionFallbackStartedAt) {
+        this.sessionFallbackStartedAt = Date.now();
+      }
+      first = this.sessionFallbackStartedAt;
+    }
+    const expiresAt = sessionExpiresAt(first, Date.now());
+    if (!expiresAt) {
+      await this.expireCredentials("the 12-hour login window has ended.");
+      return 0;
+    }
+    let changed = 0;
+    try {
+      const cookies = await wc.session.cookies.get({});
+      for (const cookie of cookies) {
+        if (!isBulinsAuthCookie(cookie)) continue;
+        // Already at the right expiry: leave it alone so every page load does
+        // not write the same cookie (and log) again.
+        const currentExpiry = Number(cookie.expirationDate) * 1000;
+        if (
+          cookie.session !== true &&
+          Number.isFinite(currentExpiry) &&
+          Math.abs(currentExpiry - expiresAt) < 1000
+        ) {
+          continue;
+        }
+        const details = sessionCookieSetDetails(cookie, expiresAt);
+        if (!details) continue;
+        try {
+          await wc.session.cookies.set(details);
+          changed += 1;
+        } catch (err) {
+          console.error(
+            `[Bulins] Could not keep the login cookie "${cookie.name}":`,
+            err
+          );
+        }
+      }
+      if (changed) {
+        try {
+          await wc.session.cookies.flushStore();
+        } catch (err) {
+          console.error("[Bulins] Could not flush the login cookies:", err);
+        }
+      }
+    } catch (err) {
+      console.error("[Bulins] Could not refresh the login cookies:", err);
+    }
+    if (changed) {
+      this.log(
+        "[Bulins]",
+        `kept the login for 12 hours (${changed} cookie(s)).`
+      );
+    }
+    return changed;
+  }
+
+  handleLoginState(url) {
+    if (isBulinsLoginUrl(url)) {
+      // The login form is loading. If an automatic attempt was just submitted
+      // and we are back here, the stored pair is not accepted.
+      if (this.autoLoginAttempts > 0) {
+        this.autoLoginFailed = true;
+        this.clearCredentials(
+          "the automatic login failed; credentials cleared."
+        );
+        // A failed auto-login must not leave an old auth cookie behind.
+        void this.removeAuthCookies();
+      }
+      return;
+    }
+    if (isBulinsPageUrl(url)) {
+      this.autoLoginAttempts = 0;
+      this.autoLoginFailed = false;
+      void this.persistPendingCredentials();
+    }
   }
 
   // The worker pressed "Mark as completed". Only a visit where the portal
@@ -610,11 +1045,18 @@ export class BulinsController {
     // to retype what the app already knows. A corrected value is non-empty and
     // is never overwritten (see the injected script in ./bulinsFields.js).
     wc.on("did-finish-load", () => {
+      const url = wc.getURL();
+      if (isBulinsPageUrl(url)) this.lastPageUrl = url;
       // The portal's "policy saved" page is the start of the end of the visit:
       // it starts the walk-in print watch and draws the completion button.
-      this.handleSavedPage(wc.getURL());
-      this.injectOverlay({ fill: this.hasFillValues(), ready: true });
-      this.scrape();
+      this.handleSavedPage(url);
+      this.handleLoginState(url);
+      void this.keepLoginCookies();
+      // The page is scraped AFTER the overlay has typed the remembered values
+      // back in, so a plate/name that was typed on an earlier page is part of
+      // this snapshot too.
+      const overlay = this.injectOverlay({ fill: this.hasFillValues(), ready: true });
+      void overlay.then(() => this.scrape());
     });
     wc.on("dom-ready", () => {
       // Belt-and-braces: make sure the bar exists even on pages that never
@@ -624,11 +1066,19 @@ export class BulinsController {
       this.injectOverlay({ fill: false, ready: false });
     });
     wc.on("did-navigate", (_event, url) => {
+      if (isBulinsPageUrl(url)) this.lastPageUrl = url;
       // The save confirmation is a navigation of its own: detect it before the
       // page finishes loading, so the Desktop watch starts before the two
       // downloads it is waiting for.
       this.handleSavedPage(url);
+      this.handleLoginState(url);
+      void this.keepLoginCookies();
       this.log("[Bulins]", `navigated to ${url}`);
+    });
+    wc.on("console-message", (_event, level, message, line, sourceId) => {
+      // Only the portal's own error text is interesting; the full console is
+      // not echoed (it could contain personal data).
+      this.handleConsoleMessage(message, sourceId || String(line || ""));
     });
     wc.on("did-fail-load", (_event, errorCode, errorDescription, url) => {
       console.error(
@@ -698,6 +1148,18 @@ export class BulinsController {
     // worker edits one of them in the portal (see rememberInputs); a brand-new
     // visit starts with nothing remembered.
     const resumed = this.context.resume === true;
+    const visitId = String(this.context.visitId || "");
+    const sameVisit = Boolean(resumed && visitId && visitId === this.visitId);
+    if (!sameVisit) this.visitId = visitId;
+    if (this.scrapeTimer) {
+      clearTimeout(this.scrapeTimer);
+      this.scrapeTimer = null;
+    }
+    this.autoLoginAttempts = 0;
+    this.autoLoginFailed = false;
+    // Loads a stored login (clearing it if the 12-hour window has ended) and
+    // schedules its deletion at the end of the window.
+    this.credentials();
     if (resumed) {
       const fields =
         this.context.fields && typeof this.context.fields === "object"
@@ -721,17 +1183,22 @@ export class BulinsController {
 
     // A new visit: a record from the previous one (the worker went back to the
     // portal from the form) must not come back if this visit produced none -
-    // and neither may the previous visit's end state or downloads.
-    this.lastSnapshots = [];
-    this.issued = false;
-    this.completed = false;
-    this.issuedAt = 0;
-    this.nonTurk = this.context.nonTurk;
-    this.downloads = new Map();
-    this.requestedUrls = new Set();
-    this.seenUrls = new Set();
-    this.retriedUrls = new Set();
-    this.publishedDownloads = { policy: false, invoice: false };
+    // and neither may the previous visit's end state or downloads. A real
+    // resume (same visit id) keeps the current page and its end state, so the
+    // portal's server-side draft is not abandoned by reloading the start page.
+    if (!sameVisit) {
+      this.lastSnapshots = [];
+      this.issued = false;
+      this.completed = false;
+      this.issuedAt = 0;
+      this.nonTurk = this.context.nonTurk;
+      this.downloads = new Map();
+      this.requestedUrls = new Set();
+      this.seenUrls = new Set();
+      this.retriedUrls = new Set();
+      this.publishedDownloads = { policy: false, invoice: false };
+      this.lastPageUrl = "";
+    }
 
     const view = this.ensureView();
     if (!this.isOpen) {
@@ -744,8 +1211,15 @@ export class BulinsController {
     }
 
     this.layout();
-    view.webContents.loadURL(BULINS_START_URL).catch((err) => {
-      console.error("[Bulins] failed to open the start page:", err);
+    const targetUrl =
+      sameVisit &&
+      this.lastPageUrl &&
+      isBulinsPageUrl(this.lastPageUrl) &&
+      !isBulinsLoginUrl(this.lastPageUrl)
+        ? this.lastPageUrl
+        : BULINS_START_URL;
+    view.webContents.loadURL(targetUrl).catch((err) => {
+      console.error("[Bulins] failed to open the portal page:", err);
     });
     view.webContents.focus();
     console.log(`[Bulins] opened in ${this.context.mode || "walkin"} mode`);
@@ -754,6 +1228,10 @@ export class BulinsController {
 
   close(reason) {
     if (!this.isOpen) return;
+    if (this.scrapeTimer) {
+      clearTimeout(this.scrapeTimer);
+      this.scrapeTimer = null;
+    }
     const win = this.getWindow();
     this.isOpen = false;
     if (win && !win.isDestroyed()) {
@@ -772,6 +1250,8 @@ export class BulinsController {
     context.issued = this.issued;
     context.completed = this.completed;
     context.nonTurk = this.nonTurk;
+    // The client name/address of this policy become local suggestions too.
+    this.rememberRecordSuggestions(context.record);
     this.context = null;
     this.log(
       "[Bulins]",
@@ -779,10 +1259,13 @@ export class BulinsController {
     );
     this.onClosed(context);
     // A saved/completed policy ends this visit for good: the next open is a new
-    // customer and must not inherit the remembered portal values.
+    // customer and must not inherit the remembered portal values or resume the
+    // saved page.
     if (this.issued || this.completed) {
       this.rememberedInputs.clear();
       this.formSuppressed.clear();
+      this.visitId = "";
+      this.lastPageUrl = "";
     }
   }
 
@@ -832,7 +1315,22 @@ export class BulinsController {
   // them.
   injectOverlay({ fill = false, ready = false } = {}) {
     const wc = this.view && this.view.webContents;
-    if (!wc || wc.isDestroyed()) return;
+    if (!wc || wc.isDestroyed()) return Promise.resolve();
+
+    // A stored login is offered only on the portal's login page, and only once
+    // per page load. The page reports back when it actually submits it.
+    let autoLogin = null;
+    if (
+      ready &&
+      isBulinsLoginUrl(wc.getURL()) &&
+      !this.autoLoginFailed &&
+      this.autoLoginAttempts < 1
+    ) {
+      const pair = this.credentials();
+      if (pair) {
+        autoLogin = { username: pair.username, password: pair.password };
+      }
+    }
 
     const payload = overlayPayload(this.context || {}, {
       fill,
@@ -840,13 +1338,86 @@ export class BulinsController {
       issued: this.issued,
       downloads: this.downloadSummary(),
       remembered: this.rememberedList(),
+      suggestions: this.suggestionsPayload(),
+      autoLogin,
+      autoLoginFailed: this.autoLoginFailed,
     });
-    wc.executeJavaScript(
-      // A replacer function, not a replacement string: the payload now carries
-      // text the worker typed, and "$&"-like sequences in it must stay literal.
-      OVERLAY_SCRIPT.replace("__PAYLOAD__", () => JSON.stringify(payload)),
-      true
-    ).catch(() => {});
+    return wc
+      .executeJavaScript(
+        // A replacer function, not a replacement string: the payload now carries
+        // text the worker typed, and "$&"-like sequences in it must stay literal.
+        OVERLAY_SCRIPT.replace("__PAYLOAD__", () => JSON.stringify(payload)),
+        true
+      )
+      .catch(() => {});
+  }
+
+  // A completed field edit schedules one extra read of the page. It is debounced
+  // so typing does not write a snapshot per keystroke.
+  scheduleScrape() {
+    if (!this.isOpen) return;
+    if (this.scrapeTimer) return;
+    this.scrapeTimer = setTimeout(() => {
+      this.scrapeTimer = null;
+      if (!this.isOpen) return;
+      void this.scrape().catch(() => {});
+    }, 300);
+  }
+
+  /**
+   * The portal's own server error page. There is no fix for a .NET
+   * NullReferenceException from here, but the URL/step/timestamp in
+   * bulins-errors.log is what makes the next occurrence traceable.
+   */
+  notePortalError(source, url, text, title = "") {
+    const raw = String(text || "");
+    const match = /object reference not set|not set to an instance of an object|nullreferenceexception|изключение/i.exec(
+      raw
+    );
+    if (!match) return false;
+    const excerpt = raw
+      .slice(Math.max(0, match.index - 80), match.index + 320)
+      .replace(/\s+/g, " ")
+      .trim();
+    const pageUrl = String(url || "");
+    const key = `${pageUrl}|${excerpt.slice(0, 120)}`;
+    if (this.reportedPageErrors.has(key)) return false;
+    this.reportedPageErrors.add(key);
+    const line = JSON.stringify({
+      at: new Date().toISOString(),
+      source: String(source || "page"),
+      url: pageUrl,
+      title: String(title || ""),
+      text: excerpt,
+    });
+    try {
+      fs.appendFileSync(this.errorLogPath, `${line}\n`, "utf8");
+    } catch (err) {
+      console.error("[Bulins] Could not write the portal error log:", err);
+    }
+    console.error(`[Bulins] portal error (${source || "page"}) on ${pageUrl}: ${excerpt}`);
+    return true;
+  }
+
+  notePageError(payload) {
+    if (!payload || typeof payload !== "object") return { ok: false };
+    this.notePortalError(
+      "page",
+      payload.url,
+      payload.text,
+      payload.title
+    );
+    return { ok: true };
+  }
+
+  handleConsoleMessage(message, sourceId) {
+    const text = String(message || "");
+    if (!/object reference|not set to an instance|nullreference|изключение/i.test(text)) {
+      return;
+    }
+    const wc = this.view && this.view.webContents;
+    const url = wc && !wc.isDestroyed() ? wc.getURL() : "";
+    this.notePortalError("console", url, `${text} (${sourceId || ""})`);
   }
 
   async scrape() {
@@ -861,6 +1432,15 @@ export class BulinsController {
       return null;
     }
     if (!snapshot || typeof snapshot !== "object") return null;
+
+    // A portal page that shows its .NET NullReferenceException is recorded with
+    // its URL before anything else; the raw page is still not kept.
+    this.notePortalError(
+      "page",
+      snapshot.url,
+      snapshot.bodyText,
+      snapshot.title
+    );
 
     const record = extractInsuranceRecord(snapshot);
     // Only the mapped fields and the page's identity are kept. The raw snapshot

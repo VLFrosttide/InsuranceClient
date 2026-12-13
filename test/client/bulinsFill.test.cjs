@@ -68,6 +68,15 @@ function fakePage() {
         child.parentNode = this;
         return child;
       },
+      get firstChild() {
+        return this.children[0] || null;
+      },
+      removeChild(child) {
+        const index = this.children.indexOf(child);
+        if (index >= 0) this.children.splice(index, 1);
+        child.parentNode = null;
+        return child;
+      },
       insertBefore(child, before) {
         const index = before ? this.children.indexOf(before) : -1;
         if (index >= 0) this.children.splice(index, 0, child);
@@ -638,6 +647,9 @@ function fakePage() {
     );
     next.click();
     eq(nextTarget.clicked, true, "next activates the portal's next control");
+    // A second navigation click is ignored for a moment, so a double click
+    // cannot send two postbacks. Wait for that lock to pass.
+    await new Promise((resolve) => setTimeout(resolve, 1250));
     prev.click();
     eq(prevTarget.clicked, true, "prev activates the portal's previous control");
   });
@@ -1072,6 +1084,289 @@ function fakePage() {
       )
     );
     eq(alarm.checked, true, "the tick the worker made on the earlier page is back");
+  });
+
+  await check("Купе defaults to Седан, but a request/worker value wins", async () => {
+    const page = fakePage();
+    const coupe = page.makeInput("КУПЕ:", {
+      tag: "select",
+      name: "vehicle.coupe.id",
+      value: "0",
+      options: [
+        { value: "0", text: "- няма -" },
+        { value: "1", text: "Седан" },
+        { value: "2", text: "Хечбек" },
+      ],
+    });
+    runOverlay(page, overlayPayload({ mode: "walkin" }, { fill: false, ready: true }));
+    eq(coupe.value, "1", "the neutral Купе select becomes Седан");
+
+    const request = fakePage();
+    const requestedCoupe = request.makeInput("КУПЕ:", {
+      tag: "select",
+      name: "vehicle.coupe.id",
+      value: "0",
+      options: [
+        { value: "0", text: "- няма -" },
+        { value: "1", text: "Седан" },
+        { value: "2", text: "Хечбек" },
+      ],
+    });
+    runOverlay(
+      request,
+      overlayPayload({ fields: { Coupe: "Хечбек" } }, { fill: true, ready: true })
+    );
+    eq(requestedCoupe.value, "2", "the request's Хечбек replaces the default");
+
+    const remembered = fakePage();
+    const rememberedCoupe = remembered.makeInput("КУПЕ:", {
+      tag: "select",
+      name: "vehicle.coupe.id",
+      value: "0",
+      options: [
+        { value: "0", text: "- няма -" },
+        { value: "1", text: "Седан" },
+        { value: "2", text: "Хечбек" },
+      ],
+    });
+    runOverlay(
+      remembered,
+      overlayPayload(
+        {},
+        {
+          fill: false,
+          ready: true,
+          remembered: [
+            {
+              name: "vehicle.coupe.id",
+              tag: "select",
+              type: "select-one",
+              value: "2",
+              selectedText: "Хечбек",
+              target: "Coupe",
+            },
+          ],
+        }
+      )
+    );
+    eq(rememberedCoupe.value, "2", "the worker's earlier choice is put back");
+  });
+
+  await check("seats default to 5 and the 4-10 dropdown is one click away", async () => {
+    const page = fakePage();
+    const seats = page.makeInput("БРОЙ МЕСТА:", {
+      name: "vehicle.seats",
+      maxLength: 1,
+    });
+    runOverlay(page, overlayPayload({ mode: "walkin" }, { fill: false, ready: true }));
+    eq(seats.value, "5", "the default number of seats");
+    eq(seats.maxLength, 2, "two digits are allowed so 10 can be typed");
+
+    seats.click();
+    const menu = page.document.getElementById("__insurance_picker_1__");
+    ok(menu, "the seat dropdown exists");
+    eq(
+      menu.children.map((child) => child.textContent),
+      ["4", "5", "6", "7", "8", "9", "10"],
+      "the choices are 4 to 10"
+    );
+    eq(menu.style.display, "block", "clicking the field opens it");
+
+    const seven = menu.children.find((child) => child.textContent === "7");
+    ok(seven, "the 7 option");
+    seven.dispatchEvent({ type: "mousedown", target: seven });
+    eq(seats.value, "7", "clicking 7 chooses it");
+
+    // The input stays free: a number that is not in the list is kept.
+    seats.value = "12";
+    seats.dispatchEvent({ type: "input", target: seats });
+    eq(seats.value, "12", "a typed number is never rewritten");
+  });
+
+  await check("a worker-cleared seats field stays empty", async () => {
+    const page = fakePage();
+    const seats = page.makeInput("БРОЙ МЕСТА:", { name: "vehicle.seats" });
+    runOverlay(
+      page,
+      overlayPayload(
+        {},
+        {
+          fill: false,
+          ready: true,
+          remembered: [
+            {
+              name: "vehicle.seats",
+              tag: "input",
+              type: "text",
+              value: "",
+              cleared: true,
+              target: "Seats",
+            },
+          ],
+        }
+      )
+    );
+    eq(seats.value, "", "the 5 default does not come back");
+  });
+
+  await check("our fill never fakes a blur", async () => {
+    const page = fakePage();
+    const plate = page.makeInput("PLAKA", { name: "vehicle.dkn" });
+    let blurs = 0;
+    plate.addEventListener("blur", () => {
+      blurs += 1;
+    });
+    runOverlay(
+      page,
+      overlayPayload({ fields: { CarNumber: "34TEST123" } }, { fill: true, ready: true })
+    );
+    eq(plate.value, "34TEST123", "the value is typed");
+    eq(blurs, 0, "no synthetic blur is sent to the portal");
+  });
+
+  await check("the portal's .NET error is reported and leaves the page alone", async () => {
+    const page = fakePage();
+    const errors = [];
+    page.sandbox.window.bulinsBridge = {
+      pageError: (payload) => errors.push(payload),
+    };
+    page.document.body.textContent =
+      "Server Error: Object reference not set to an instance of an object.";
+    const plate = page.makeInput("PLAKA", { name: "vehicle.dkn" });
+    runOverlay(
+      page,
+      overlayPayload({ fields: { CarNumber: "34TEST123" } }, { fill: true, ready: true })
+    );
+    eq(errors.length, 1, "the error is reported once");
+    ok(String(errors[0].text).includes("Object reference"), "with its text");
+    eq(plate.value, "", "a broken page is not filled");
+  });
+
+  await check("saved names and addresses are offered on click and filter while typing", async () => {
+    const page = fakePage();
+    const name = page.makeInput("İSİM", { name: "border.ClientFullName" });
+    const address = page.makeInput("ADRES", { name: "border.ClientAddress" });
+    runOverlay(
+      page,
+      overlayPayload(
+        {},
+        {
+          fill: false,
+          ready: true,
+          suggestions: {
+            names: ["AHMET YILMAZ", "MEHMET"],
+            addresses: ["İZMİT", "SOFIA 1"],
+          },
+        }
+      )
+    );
+
+    name.click();
+    const nameMenu = page.document.getElementById("__insurance_picker_1__");
+    ok(nameMenu, "the name dropdown exists");
+    eq(
+      nameMenu.children.map((child) => child.textContent),
+      ["AHMET YILMAZ", "MEHMET"],
+      "the saved names"
+    );
+    name.value = "MEH";
+    name.dispatchEvent({ type: "input", target: name });
+    eq(
+      nameMenu.children.map((child) => child.textContent),
+      ["MEHMET"],
+      "typing filters the names"
+    );
+    nameMenu.children[0].dispatchEvent({ type: "mousedown", target: nameMenu.children[0] });
+    eq(name.value, "MEHMET", "clicking a suggestion fills the field");
+
+    address.click();
+    const addressMenu = page.document.getElementById("__insurance_picker_2__");
+    ok(addressMenu, "the address dropdown exists");
+    eq(
+      addressMenu.children.map((child) => child.textContent),
+      ["İZMİT", "SOFIA 1"],
+      "the saved addresses"
+    );
+  });
+
+  await check("the login page ticks Запомни ме", async () => {
+    const page = fakePage();
+    const remember = page.makeInput("Запомни ме", {
+      type: "checkbox",
+      name: "rememberMe",
+      value: "true",
+    });
+    runOverlay(page, overlayPayload({ mode: "email" }, { fill: false, ready: true }));
+    eq(remember.checked, true, "the portal's own remembered session is requested");
+  });
+
+  await check("auto-login fills the login form, submits once, and is not captured as manual", async () => {
+    const page = fakePage();
+    const calls = { started: 0, credentials: [] };
+    page.sandbox.window.bulinsBridge = {
+      credentials: (payload) => calls.credentials.push(payload),
+      autoLoginStarted: () => {
+        calls.started += 1;
+      },
+    };
+    const user = page.makeInput("Потребителско име:", {
+      name: "username",
+      value: "",
+    });
+    const pass = page.makeInput("Парола:", {
+      type: "password",
+      name: "password",
+      value: "",
+    });
+    const remember = page.makeInput("Запомни ме", {
+      type: "checkbox",
+      name: "rememberMe",
+      value: "true",
+    });
+    const submit = page.makeInput("", {
+      type: "submit",
+      value: "Вход",
+    });
+    runOverlay(
+      page,
+      overlayPayload(
+        {},
+        { fill: false, ready: true, autoLogin: { username: "office", password: "secret" } }
+      )
+    );
+    eq(user.value, "office", "the username is filled");
+    eq(pass.value, "secret", "the password is filled");
+    eq(remember.checked, true, "remember me is ticked");
+    eq(calls.started, 1, "the attempt is reported to main");
+    await new Promise((resolve) => setTimeout(resolve, 520));
+    eq(submit.clicked, true, "the portal's own submit button is clicked");
+
+    // The auto-filled pair is not a manual login.
+    page.document.dispatch("submit", submit, true);
+    eq(calls.credentials.length, 0, "auto-filled credentials are not captured again");
+  });
+
+  await check("a manual login submit is reported once", async () => {
+    const page = fakePage();
+    const calls = [];
+    page.sandbox.window.bulinsBridge = {
+      credentials: (payload) => calls.push(payload),
+    };
+    const user = page.makeInput("Потребителско име:", {
+      name: "username",
+      value: "office",
+    });
+    const pass = page.makeInput("Парола:", {
+      type: "password",
+      name: "password",
+      value: "secret",
+    });
+    const submit = page.makeInput("", { type: "submit", value: "Вход" });
+    runOverlay(page, overlayPayload({}, { fill: false, ready: true }));
+    page.document.dispatch("submit", submit, true);
+    page.document.dispatch("submit", submit, true);
+    eq(calls.length, 1, "one pair, one report");
+    eq(calls[0], { username: "office", password: "secret" });
   });
 
   console.log(`\nbulinsFill: ${passed} passed, ${failed} failed`);

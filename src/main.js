@@ -27,6 +27,7 @@ import { Outbox } from "./outbox.js";
 import { BulinsController } from "./bulins.js";
 import { ScanWatcher, ensureOcrLanguages, SCAN_EXTENSIONS } from "./scans.js";
 import { pdfFields, policyPdfName } from "./pdfFields.js";
+import { emailInfoWindowHtml } from "./emailInfoHtml.js";
 import {
   desktopPdfAlreadyHandled,
   desktopPdfBelongsToForm,
@@ -126,7 +127,8 @@ const CreateWindow = () => {
   GuardWindowClose(win);
   // A normal certificate window would otherwise outlive the app's own window.
   win.on("closed", () => CloseCertificateWindow());
-  // The same for the attachment windows opened from the form.
+  // The same for the email-info and attachment windows opened from the form.
+  win.on("closed", () => CloseEmailInfoWindow());
   win.on("closed", () => CloseAttachmentWindows());
 
   // Keep the release number visible in the title bar even after a page sets
@@ -2584,6 +2586,7 @@ ipcMain.on("LoadPage", (event, page) => {
   // certificate's reason to be on screen. The attachment windows opened from
   // the form belong to the same page and go with it.
   CloseCertificateWindow();
+  CloseEmailInfoWindow();
   CloseAttachmentWindows();
   win.loadFile(page);
 });
@@ -2631,6 +2634,19 @@ const SetupBulins = () => {
   ipcMain.on("BulinsRememberInputs", (event, list) =>
     bulins.rememberInputs(list)
   );
+  // A completed client name/address edit, kept on this PC for the next visit.
+  ipcMain.on("BulinsSuggestValue", (event, payload) =>
+    bulins.suggestValue(payload)
+  );
+  // The manual login pair, kept in memory until the portal accepts it.
+  ipcMain.on("BulinsCredentials", (event, payload) =>
+    bulins.captureCredentials(payload)
+  );
+  // The automatic login submitted the form; a return to the login page means
+  // the stored pair is no longer accepted.
+  ipcMain.on("BulinsAutoLoginStarted", () => bulins.noteAutoLoginStarted());
+  // The portal's own .NET error, written to bulins-errors.log.
+  ipcMain.on("BulinsPageError", (event, payload) => bulins.notePageError(payload));
   // A "ФАЙЛ ЗА ПРИНТИРАНЕ" link on the saved page: downloaded through the
   // session's manager, straight to the Desktop.
   ipcMain.on("BulinsViewDownload", (event, url) => bulins.download(url));
@@ -3580,6 +3596,285 @@ ipcMain.handle("ShowCertificateWindow", async (event, payload) => {
     return await ShowCertificateWindow(payload);
   } catch (err) {
     console.error("[CertificateWindow] Failed to show the certificate:", err);
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Email info window (the email title + latest description)
+// ---------------------------------------------------------------------------
+// The Bulins view covers the form, so the email the worker is answering would
+// be out of sight. A small ordinary window shows its title and latest
+// description: no parent, no always-on-top, placed where the worker left it.
+const EmailInfoWindowStateFile = () =>
+  path.join(app.getPath("userData"), "email-info-window.json");
+
+let emailInfoWindow = null;
+let emailInfoTempFile = "";
+let emailInfoBoundsReady = false;
+let emailInfoBoundsTimer = null;
+let emailInfoLang = "bg";
+
+function ReadEmailInfoWindowState() {
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(EmailInfoWindowStateFile(), "utf8"));
+  } catch (err) {
+    if (err && err.code !== "ENOENT") {
+      console.error("[EmailInfoWindow] Could not read the saved window state:", err);
+    }
+    return null;
+  }
+  if (!raw || typeof raw !== "object") return null;
+  const bounds = {
+    x: Number(raw.x),
+    y: Number(raw.y),
+    width: Number(raw.width),
+    height: Number(raw.height),
+  };
+  if (![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite)) {
+    return null;
+  }
+  if (bounds.width < 320 || bounds.height < 240) return null;
+  const visible = screen.getAllDisplays().some((display) => {
+    const area = display.workArea;
+    return (
+      bounds.x < area.x + area.width &&
+      bounds.x + bounds.width > area.x &&
+      bounds.y < area.y + area.height &&
+      bounds.y + bounds.height > area.y
+    );
+  });
+  if (!visible) return null;
+  return { bounds, maximized: raw.maximized === true };
+}
+
+function ClampEmailInfoBounds(bounds) {
+  const area = screen.getDisplayMatching(bounds).workArea;
+  const width = Math.max(320, Math.min(Math.round(bounds.width), area.width));
+  const height = Math.max(240, Math.min(Math.round(bounds.height), area.height));
+  return {
+    x: Math.max(area.x, Math.min(Math.round(bounds.x), area.x + area.width - width)),
+    y: Math.max(area.y, Math.min(Math.round(bounds.y), area.y + area.height - height)),
+    width,
+    height,
+  };
+}
+
+/** The first email window opens on the LEFT of the app (the certificate uses
+ * the right), so the two can be read together. */
+function DefaultEmailInfoBounds() {
+  const base = win && !win.isDestroyed() ? win.getBounds() : null;
+  const area = screen.getDisplayMatching(
+    base || screen.getPrimaryDisplay().bounds
+  ).workArea;
+  const width = Math.min(560, Math.max(360, Math.round(area.width * 0.3)));
+  const height = Math.max(
+    240,
+    Math.min(area.height - 24, (base ? base.height : area.height) - 24)
+  );
+
+  let x = base ? base.x - width - 12 : area.x + 12;
+  if (x < area.x + 12) {
+    // No room on the left: use the right side but offset from the certificate.
+    x = base ? base.x + base.width + 12 : area.x + area.width - width - 12;
+  }
+  x = Math.max(area.x + 12, Math.min(x, area.x + area.width - width - 12));
+
+  let y = base ? base.y : area.y + 12;
+  y = Math.max(area.y + 12, Math.min(y, area.y + area.height - height - 12));
+  return { x: Math.round(x), y: Math.round(y), width, height };
+}
+
+function SaveEmailInfoWindowState(target) {
+  const w = target && !target.isDestroyed() ? target : emailInfoWindow;
+  if (!w || w.isDestroyed()) return;
+  let state;
+  try {
+    const bounds = w.getNormalBounds();
+    state = {
+      x: Math.round(bounds.x),
+      y: Math.round(bounds.y),
+      width: Math.round(bounds.width),
+      height: Math.round(bounds.height),
+      maximized: w.isMaximized(),
+    };
+  } catch (err) {
+    console.error("[EmailInfoWindow] Could not read the window bounds:", err);
+    return;
+  }
+  try {
+    fs.writeFileSync(
+      EmailInfoWindowStateFile(),
+      JSON.stringify(state, null, 2),
+      "utf8"
+    );
+  } catch (err) {
+    console.error("[EmailInfoWindow] Could not save the window state:", err);
+  }
+}
+
+function ScheduleEmailInfoWindowStateSave() {
+  if (!emailInfoBoundsReady) return;
+  if (emailInfoBoundsTimer) clearTimeout(emailInfoBoundsTimer);
+  emailInfoBoundsTimer = setTimeout(() => {
+    emailInfoBoundsTimer = null;
+    SaveEmailInfoWindowState();
+  }, 500);
+}
+
+function RemoveEmailInfoTempFile() {
+  const file = emailInfoTempFile;
+  emailInfoTempFile = "";
+  if (!file) return;
+  fs.promises.unlink(file).catch((err) => {
+    if (err && err.code !== "ENOENT") {
+      console.error("[EmailInfoWindow] Could not remove the temp file:", err);
+    }
+  });
+}
+
+function CloseEmailInfoWindow() {
+  if (emailInfoBoundsTimer) {
+    clearTimeout(emailInfoBoundsTimer);
+    emailInfoBoundsTimer = null;
+  }
+  const w = emailInfoWindow;
+  emailInfoWindow = null;
+  emailInfoBoundsReady = false;
+  if (w && !w.isDestroyed()) {
+    SaveEmailInfoWindowState(w);
+    try {
+      w.destroy();
+    } catch (err) {
+      console.error("[EmailInfoWindow] Could not close the window:", err);
+    }
+  }
+  RemoveEmailInfoTempFile();
+}
+
+// The right-click menu of the read-only window: ONLY the selected text can be
+// copied. There is deliberately no "Copy title/body" or "select all" item.
+function ShowEmailInfoContextMenu(targetWin, params) {
+  if (!targetWin || targetWin.isDestroyed()) return;
+  const labels = CONTEXT_MENU_LABELS[emailInfoLang] || CONTEXT_MENU_LABELS.bg;
+  const hasSelection = Boolean(
+    params && params.selectionText && String(params.selectionText).trim()
+  );
+  const menu = Menu.buildFromTemplate([
+    {
+      label: labels.copy,
+      role: "copy",
+      accelerator: "CmdOrCtrl+C",
+      enabled: hasSelection,
+    },
+  ]);
+  menu.popup({
+    window: targetWin,
+    x: params && Number.isFinite(params.x) ? params.x : undefined,
+    y: params && Number.isFinite(params.y) ? params.y : undefined,
+  });
+}
+
+async function ShowEmailInfoWindow(payload) {
+  const source = payload && typeof payload === "object" ? payload : {};
+  const title = String(source.title || "Email").slice(0, 500);
+  const body = String(source.body || "").slice(0, 200000);
+  emailInfoLang = source.lang === "en" ? "en" : "bg";
+
+  let file = "";
+  try {
+    const dir = path.join(app.getPath("temp"), "insurance-email-info");
+    await fs.promises.mkdir(dir, { recursive: true });
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    file = path.join(dir, `email-${id}.html`);
+    await fs.promises.writeFile(
+      file,
+      emailInfoWindowHtml({ ...source, title, body }),
+      "utf8"
+    );
+  } catch (err) {
+    console.error("[EmailInfoWindow] Could not prepare the email page:", err);
+    return { ok: false, error: "Could not prepare the email page." };
+  }
+
+  let w =
+    emailInfoWindow && !emailInfoWindow.isDestroyed() ? emailInfoWindow : null;
+  let restoreMaximized = false;
+  if (!w) {
+    const saved = ReadEmailInfoWindowState();
+    const bounds = saved
+      ? ClampEmailInfoBounds(saved.bounds)
+      : DefaultEmailInfoBounds();
+    restoreMaximized = Boolean(saved && saved.maximized);
+    try {
+      w = new BrowserWindow({
+        ...bounds,
+        show: false,
+        minWidth: 320,
+        minHeight: 240,
+        title,
+        webPreferences: {
+          sandbox: true,
+          contextIsolation: true,
+          backgroundThrottling: false,
+        },
+      });
+    } catch (err) {
+      console.error("[EmailInfoWindow] Could not create the window:", err);
+      fs.promises.unlink(file).catch(() => {});
+      return { ok: false, error: "Could not open the email window." };
+    }
+    emailInfoWindow = w;
+    emailInfoBoundsReady = false;
+    w.webContents.on("context-menu", (_event, params) =>
+      ShowEmailInfoContextMenu(w, params)
+    );
+    w.on("move", ScheduleEmailInfoWindowStateSave);
+    w.on("resize", ScheduleEmailInfoWindowStateSave);
+    w.on("maximize", ScheduleEmailInfoWindowStateSave);
+    w.on("unmaximize", ScheduleEmailInfoWindowStateSave);
+    w.on("close", () => SaveEmailInfoWindowState(w));
+    w.on("closed", () => {
+      if (emailInfoWindow === w) emailInfoWindow = null;
+      emailInfoBoundsReady = false;
+      RemoveEmailInfoTempFile();
+    });
+  }
+
+  const previous = emailInfoTempFile;
+  emailInfoTempFile = file;
+  try {
+    await w.loadFile(file);
+  } catch (err) {
+    emailInfoTempFile = previous;
+    fs.promises.unlink(file).catch(() => {});
+    console.error("[EmailInfoWindow] Could not load the email page:", err);
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+  if (previous && previous !== file) {
+    fs.promises.unlink(previous).catch(() => {});
+  }
+
+  try {
+    w.setTitle(title);
+    if (restoreMaximized) w.maximize();
+    if (w.isMinimized()) w.restore();
+    // Shown without activation: the worker keeps typing in the portal.
+    w.showInactive();
+  } catch (err) {
+    console.error("[EmailInfoWindow] The window was closed while loading:", err);
+    return { ok: false, error: "The email window was closed." };
+  }
+  emailInfoBoundsReady = true;
+  return { ok: true };
+}
+
+ipcMain.handle("ShowEmailInfoWindow", async (event, payload) => {
+  try {
+    return await ShowEmailInfoWindow(payload);
+  } catch (err) {
+    console.error("[EmailInfoWindow] Failed to show the email:", err);
     return { ok: false, error: String((err && err.message) || err) };
   }
 });

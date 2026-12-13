@@ -35,6 +35,12 @@ contextBridge.exposeInMainWorld("bridge", {
   ShowCertificateWindow: (payload) => {
     return ipcRenderer.invoke("ShowCertificateWindow", payload);
   },
+  // The email title + latest description in its own read-only window, shown
+  // while the Bulins view covers the form. The window remembers its place and
+  // size (see ShowEmailInfoWindow in main.js).
+  ShowEmailInfoWindow: (payload) => {
+    return ipcRenderer.invoke("ShowEmailInfoWindow", payload);
+  },
   // The right-click menu of an attachment: open it in its own window and/or
   // print it. Resolves the chosen action: "openWindow" (the page then opens
   // and prints), "openWindowAndPrint", "openExternal", or null (dismissed).

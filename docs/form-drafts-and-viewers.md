@@ -91,4 +91,21 @@ matching empty controls on every later page. See `docs/bulins-flow.md`.
   until the worker edits that field in the portal. Portal-only values (client
   name, address, passport, ...) always come back.
 - The memory is cleared when a new visit starts and when the policy is issued or
-  completed; it is never written to disk.
+  completed; the remembered input *values* are never written to disk.
+
+## Other local Bulins files
+
+These are separate from `rememberedInputs` and live in the app's `userData`
+profile (nothing is uploaded to the server):
+
+| File | What it holds | Lifetime |
+| --- | --- | --- |
+| `bulins-credentials.json` | The Bulins username/password, encrypted with Electron `safeStorage` | Starts at the **first manual login**; the encrypted pair is deleted at `firstLoginAt + 12h` (a non-secret window-start marker remains so a long-lived cookie cannot sign back in), or at once when an automatic login is rejected |
+| `bulins-suggestions.json` | Client names/addresses typed on the portal, newest first | Kept until the profile is deleted; capped and never uploaded |
+| `bulins-errors.log` | A JSON line for the portal's own .NET `Object reference...` page/alert (time, URL, title, excerpt) | Append-only diagnosis file |
+| `email-info-window.json` | The email-info window's place and size | Restored on the next email |
+| `bulins-scrapes/*.json` | The mapped fields of every visited page (no raw page, no price) | Bounded history |
+
+The **email-info window** is read-only and selectable. Its right-click menu has
+one item, **Copy**, enabled only when text is selected; it never copies the
+whole title/body for you.

@@ -275,3 +275,87 @@ export function mergeVisitRecords(records) {
   }
   return merged;
 }
+
+/**
+ * The portal's control name -> our field, case-insensitively. The names are
+ * stable across the portal's pages but have shown different capitalisation, so
+ * `vehicle.DKN` must reach the plate just like `vehicle.dkn`.
+ */
+export function recordKeyForControlName(name) {
+  const raw = String(name || "").trim();
+  if (!raw) return "";
+  if (EXACT_NAMES[raw]) return EXACT_NAMES[raw];
+  const lower = raw.toLowerCase();
+  for (const [controlName, key] of Object.entries(EXACT_NAMES)) {
+    if (controlName.toLowerCase() === lower) return key;
+  }
+  return "";
+}
+
+function rememberedValue(entry) {
+  if (!entry) return "";
+  const type = String(entry.type || "").toLowerCase();
+  const tag = String(entry.tag || "").toLowerCase();
+  if (type === "checkbox" || type === "radio") {
+    if (entry.checked !== true) return "";
+    return String(entry.selectedText || entry.value || "").trim();
+  }
+  if (tag === "select") {
+    // The period control's VALUE can be the number of months ("1") while its
+    // visible text is the option label ("1 AY"); every other select is read as
+    // the worker sees it.
+    if (entry.target === "ValidityMonths" || entry.key === "n:border.ValidityMonths") {
+      return String(entry.value || entry.selectedText || "").trim();
+    }
+    return String(entry.selectedText || entry.value || "").trim();
+  }
+  return String(entry.value || "").trim();
+}
+
+/**
+ * The values the worker typed straight into the portal are newer than a page
+ * snapshot taken before they typed. This folds them into the visit record, so
+ * a plate entered on VehicleStep is not lost when the worker finishes on the
+ * saved page.
+ *
+ * `entries` is BulinsController.rememberedList(): [{ name, id, tag, type,
+ * value, selectedText, target, cleared, checked }]. A cleared field is removed
+ * from the record instead of leaving the load-time value behind.
+ */
+export function mergeRememberedInputs(record, entries) {
+  const merged = record && typeof record === "object" ? record : {};
+  let directStartDate = false;
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (!entry || typeof entry !== "object") continue;
+    const key = recordKeyForControlName(entry.name) || String(entry.target || "");
+    if (!key) continue;
+    if (entry.cleared === true) {
+      delete merged[key];
+      if (key === "StartDate") directStartDate = true;
+      continue;
+    }
+    const value = rememberedValue(entry);
+    if (!value) continue;
+    merged[key] = value;
+    if (key === "StartDate") directStartDate = true;
+    if (key === "ValidityMonths") {
+      const duration =
+        durationFromPeriod(entry.selectedText) || durationFromPeriod(value);
+      if (duration) merged.Duration = duration;
+    }
+  }
+
+  // The same aliases the page scrape applies, so a date/vehicle type typed into
+  // the portal reaches the form's own field names.
+  if (merged.ContractBegin && !directStartDate) {
+    merged.StartDate = merged.ContractBegin;
+  }
+  if (merged.ValidityMonths && !merged.Duration) {
+    const duration = durationFromPeriod(merged.ValidityMonths);
+    if (duration) merged.Duration = duration;
+  }
+  if (merged.VehicleKind && !merged.Otomobil) {
+    merged.Otomobil = merged.VehicleKind;
+  }
+  return merged;
+}

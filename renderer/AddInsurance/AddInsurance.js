@@ -13,6 +13,7 @@ const ClearButton = document.getElementById("ClearButton");
 const BackButton = document.getElementById("BackButton");
 const LangButton = document.getElementById("LangButton");
 const BulinsButton = document.getElementById("BulinsButton");
+const EmailInfoButton = document.getElementById("EmailInfoButton");
 const DisplayMsg = document.getElementById("DisplayMsg");
 const EmailSide = document.getElementById("EmailSide");
 const EmailSideTitle = document.getElementById("EmailSideTitle");
@@ -156,6 +157,27 @@ if (PendingRequest) PendingEmail = null;
 const OpenedFromEmail = !!PendingEmail;
 // Same for a broker request (BrokerClient).
 const OpenedFromRequest = !!PendingRequest;
+
+// The portal visit this form belongs to. Returning to Bulins with the same id
+// reopens the page the worker left, instead of starting a second server-side
+// draft; a different email/request/walk-in is a different visit. A dashboard
+// walk-in/scan stores its id before opening the portal; the form takes it here
+// (and removes it so a later insurance never reuses it).
+const WalkInVisitId = (() => {
+  try {
+    const raw = localStorage.getItem("bulinsVisitId");
+    localStorage.removeItem("bulinsVisitId");
+    return raw || "";
+  } catch (err) {
+    return "";
+  }
+})();
+const BulinsVisitId = OpenedFromRequest
+  ? `request:${PendingRequest && PendingRequest.id != null ? PendingRequest.id : "request"}`
+  : OpenedFromEmail
+    ? `email:${PendingEmail && PendingEmail.messageId ? PendingEmail.messageId : "email"}`
+    : WalkInVisitId ||
+      `walkin:${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
 // The walk-in auto-save: set by the dashboard when the worker pressed "Mark as
 // completed" on the portal's saved page with both PDFs downloaded. This page
@@ -920,6 +942,58 @@ function maybeOpenEmailAttachmentMenu(entry) {
 
 function emailSubject(email) {
   return email.subject || email.from || t("email.noSubject");
+}
+
+// The email's own window: its title and the latest description, readable while
+// the Bulins view covers this page. One window is reused and remembers where
+// the worker placed it (see ShowEmailInfoWindow in main.js).
+function emailInfoPayload() {
+  if (!PendingEmail) return null;
+  let latest = null;
+  try {
+    const thread = emailThreadInfo(PendingEmail);
+    latest = thread && thread.segments ? thread.segments[0] : null;
+  } catch (err) {
+    latest = null;
+  }
+  const body =
+    (latest && latest.text) || PendingEmail.body || "";
+  return {
+    title: emailSubject(PendingEmail),
+    from: PendingEmail.from || (latest && latest.from) || "",
+    date: formatConversationDate(PendingEmail.date || (latest && latest.date) || ""),
+    body,
+    lang: getLang(),
+    labels: {
+      from: t("email.from"),
+      date: t("email.date"),
+      empty: t("email.emptyBody"),
+    },
+  };
+}
+
+function showEmailInfoWindow() {
+  if (!OpenedFromEmail || !PendingEmail) return;
+  if (!window.bridge || typeof window.bridge.ShowEmailInfoWindow !== "function") {
+    return;
+  }
+  const payload = emailInfoPayload();
+  if (!payload) return;
+  window.bridge.ShowEmailInfoWindow(payload).catch((err) => {
+    console.warn("Could not open the email info window:", err);
+  });
+}
+
+function setupEmailInfoButton() {
+  if (!EmailInfoButton) return;
+  if (!OpenedFromEmail || !PendingEmail) {
+    EmailInfoButton.hidden = true;
+    return;
+  }
+  EmailInfoButton.hidden = false;
+  // Assignment, not addEventListener: the side panel re-renders on a language
+  // change and must not stack a second click handler.
+  EmailInfoButton.onclick = () => showEmailInfoWindow();
 }
 
 function clearPendingEmail() {
@@ -2005,9 +2079,11 @@ function renderEmailSide() {
     // the broker sends after the request was opened shows up where an email's
     // replies would.
     renderConversationHistory();
+    setupEmailInfoButton();
     return;
   }
   if (!PendingEmail || !EmailSide || !EmailSideBody || !EmailSideTitle) {
+    setupEmailInfoButton();
     return;
   }
 
@@ -2080,6 +2156,11 @@ function renderEmailSide() {
   // The gallery was just rebuilt (a language change): restore the certificate
   // marks from the stored choice.
   applyCertificateMarks();
+
+  // The email's own window is shown automatically (and updated when the side
+  // panel re-renders, e.g. a language change).
+  setupEmailInfoButton();
+  if (OpenedFromEmail && PendingEmail) showEmailInfoWindow();
 }
 
 function requestEmailAttachments() {
@@ -3861,6 +3942,11 @@ function bulinsSwitchContext() {
   const context = {
     mode,
     fields,
+    // Which form/insurance this portal visit belongs to. The same id reopens
+    // the page the worker left; a different one starts at the first page.
+    visitId: BulinsVisitId,
+    // The office's own non-Turk tick survives going back to the portal.
+    nonTurk: Boolean(NonTurkInput && NonTurkInput.checked),
     // The same visit continues: the portal values the worker typed before (and
     // the ones only the portal knows) stay usable when this form comes back
     // (see BulinsController.rememberInputs).
@@ -4769,6 +4855,8 @@ function setupCertificateMode() {
         // not come back to them (only the policy/invoice PDFs do).
         started = await window.bridge.BulinsStart({
           mode: "email",
+          visitId: BulinsVisitId,
+          nonTurk: Boolean(NonTurkInput && NonTurkInput.checked),
           // The certificate step starts the visit over this same form page;
           // what was typed in the portal before stays usable.
           resume: true,

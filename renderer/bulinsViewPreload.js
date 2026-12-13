@@ -16,6 +16,16 @@ contextBridge.exposeInMainWorld("bulinsBridge", {
   // rest of the visit, so going to the next page (or back to the form and into
   // the portal again) does not lose it. Only the worker's own edits are sent.
   remember: (values) => ipcRenderer.send("BulinsRememberInputs", values),
+  // A completed client name/address edit feeds the local suggestion history.
+  suggest: (payload) => ipcRenderer.send("BulinsSuggestValue", payload),
+  // The credentials the worker submitted on the login page. Main keeps them in
+  // memory until the portal accepts the login, then stores them encrypted.
+  credentials: (payload) => ipcRenderer.send("BulinsCredentials", payload),
+  // The automatic login really clicked the portal's submit button; a return to
+  // the login page after this means the stored pair was rejected.
+  autoLoginStarted: () => ipcRenderer.send("BulinsAutoLoginStarted"),
+  // The portal's own .NET error page/alert, written to bulins-errors.log.
+  pageError: (payload) => ipcRenderer.send("BulinsPageError", payload),
   // Live "which of the two PDFs are here" state for the completion button.
   onDownloads: (callback) => {
     const listener = (event, state) => callback(state);

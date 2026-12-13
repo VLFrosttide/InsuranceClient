@@ -20,6 +20,19 @@
         </button>
         <h1 data-i18n="add.title">Add Insurance</h1>
         <div class="spacer"></div>
+        <!-- The email itself in its own window, so it can be read while the
+             Bulins view covers this page (see showEmailInfoWindow). -->
+        <button
+          id="EmailInfoButton"
+          class="secondary"
+          type="button"
+          data-i18n="add.emailInfo"
+          data-i18n-title="add.emailInfoHint"
+          title="Show the email in its own window"
+          hidden
+        >
+          Email
+        </button>
         <!-- Shown once this page can open the portal (see setupBulinsSwitch):
              the way back to the Bulins form without going via the dashboard. -->
         <button

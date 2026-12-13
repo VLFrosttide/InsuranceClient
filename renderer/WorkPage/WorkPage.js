@@ -2069,14 +2069,33 @@ function releaseBulinsRequestClaim() {
 
 // A plain walk-in: the portal opens over the dashboard and the form that saves
 // the policy opens when it closes.
+// The portal visit id of a dashboard-started walk-in. The form that opens after
+// the portal reads it, so "Bulins →" returns to the same page instead of
+// starting a second draft.
+function newWalkInVisitId() {
+  return `walkin:${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function storeWalkInVisitId() {
+  const id = newWalkInVisitId();
+  try {
+    localStorage.setItem("bulinsVisitId", id);
+  } catch (err) {
+    console.error("[Bulins] Failed to store the walk-in visit id:", err);
+  }
+  return id;
+}
+
 async function startWalkInBulins() {
   let started = null;
   // Set before the call: the view can be closed the moment it opens, and the
   // close event is what hands the flow to the form (setupBulinsHandlers).
   bulinsOpenedWalkIn = true;
+  const visitId = storeWalkInVisitId();
   try {
     started = await window.bridge.BulinsOpen({
       mode: "walkin",
+      visitId,
       labels: bulinsLabels(),
     });
   } catch (err) {
@@ -2249,10 +2268,12 @@ async function startScannedWalkIn(scan) {
   // Set before the call: the view can be closed the moment it opens, and the
   // close event is what hands the flow to the form (setupBulinsHandlers).
   bulinsOpenedWalkIn = true;
+  const visitId = storeWalkInVisitId();
   let started = null;
   try {
     started = await window.bridge.BulinsOpen({
       mode: "walkin",
+      visitId,
       source: "scan",
       fields: scan.fields || {},
       suspicious: scan.suspicious || [],
