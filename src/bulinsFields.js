@@ -2,10 +2,13 @@
 // What the app types into the Bulins form, and the script that does it.
 //
 // Besides the values we hold, the script keeps the page usable: the
-// declaration is ticked and the country defaults to Турция while the field is
-// still empty, the back button sits where our own form puts it, and the
-// portal's own page arrows get fixed copies so the worker never has to scroll
-// to the bottom of the form to move on.
+// declaration and the ГГО Бонус box are ticked, the country defaults to
+// Турция and the vehicle form's usual answers (colour, purpose, the
+// registration certificate number, vehicle kind, doors, alarm, immobilizer,
+// coupe and seats) are typed while their fields are still untouched, the back
+// button sits where our own form puts it, and the portal's own page arrows get
+// fixed copies so the worker never has to scroll to the bottom of the form to
+// move on.
 //
 // Kept free of Electron (and of any other import) so the keyword tables and the
 // injected script can be checked with plain Node (see
@@ -33,6 +36,12 @@ export const FILL_TARGETS = [
   ["ModelYear", ["model yili", "model yılı", "model year", "year", "година"]],
   ["Colour", ["renk", "colour", "color", "цвят"]],
   ["RegistrationDate", ["tescil tarihi", "ilk tescil", "registration date", "first registration", "дата на регистрация"]],
+  // The registration certificate's number. "Свидетелство" is unique: the plate
+  // ("регистрационен номер") and the first-registration date ("дата на
+  // регистрация") never carry it.
+  ["RegistrationNumber", ["номер на свидетелство", "свидетелство за регистрация", "registration certificate"]],
+  // The policy's purpose ("Лични нужди"), the first page's own select.
+  ["Purpose", ["предназначение", "purpose"]],
   ["VehicleClass", ["araç sınıfı", "arac sinifi", "sınıf", "sinif", "vehicle class"]],
   ["Fuel", ["yakit", "yakıt", "fuel", "гориво"]],
   ["EngineCapacity", ["motor hacmi", "hacim", "engine capacity", "cm3", "обем на двигателя"]],
@@ -43,6 +52,7 @@ export const FILL_TARGETS = [
   ["Seats", ["брой места", "seats", "koltuk"]],
   ["Doors", ["брой врати", "doors", "kapi", "kapı"]],
   ["Alarm", ["аларма", "alarm"]],
+  ["Immobilizer", ["имобилайзер", "immobilizer", "immobiliser"]],
   ["OwnerName", ["ad soyad", "adi soyadi", "adı soyadı", "isim", "sahibi", "owner", "име", "собственик"]],
   ["OwnerAddress", ["adres", "address", "адрес"]],
   ["PolicyNumber", ["poliçe", "police", "policy", "полица"]],
@@ -108,6 +118,24 @@ export const DEFAULT_COUNTRY = "Турция";
 export const DEFAULT_COUPE = "Седан";
 export const DEFAULT_SEATS = "5";
 export const SEAT_CHOICES = [4, 5, 6, 7, 8, 9, 10];
+
+// The rest of the vehicle form's usual answers, so the worker does not have to
+// clear past the portal's empty/neutral choice for every policy. Same rule as
+// above: only an untouched field is filled, and a scan, a request, the worker
+// or this visit's remembered edits always win (see applyValueDefault below).
+// "Лек автомобил до 120 Kw" is the portal's own option text; the plural form
+// the office sometimes writes is kept as an alias.
+export const DEFAULT_COLOUR = "Бял";
+export const DEFAULT_PURPOSE = "Лични нужди";
+export const DEFAULT_REGISTRATION_NUMBER = "0000000";
+export const DEFAULT_VEHICLE_KIND = "Лек автомобил до 120 Kw";
+export const DEFAULT_VEHICLE_KIND_ALIASES = [
+  DEFAULT_VEHICLE_KIND,
+  "Леки автомобили до 120 Kw",
+];
+export const DEFAULT_DOORS = "5";
+export const DEFAULT_ALARM = "Да";
+export const DEFAULT_IMMOBILIZER = "Да";
 
 function suggestionList(value) {
   if (!Array.isArray(value)) return [];
@@ -227,6 +255,15 @@ export function overlayPayload(
       coupe: DEFAULT_COUPE,
       seats: DEFAULT_SEATS,
       seatChoices: SEAT_CHOICES,
+      // The rest of the vehicle form's usual answers (see the constants above).
+      colour: DEFAULT_COLOUR,
+      purpose: DEFAULT_PURPOSE,
+      registrationNumber: DEFAULT_REGISTRATION_NUMBER,
+      vehicleKind: DEFAULT_VEHICLE_KIND,
+      vehicleKindAliases: DEFAULT_VEHICLE_KIND_ALIASES,
+      doors: DEFAULT_DOORS,
+      alarm: DEFAULT_ALARM,
+      immobilizer: DEFAULT_IMMOBILIZER,
       // The blank series last used at this branch (see ./bulinsSeries.js).
       series: String(series == null ? "" : series).slice(0, 40),
     },
@@ -1289,6 +1326,43 @@ export const OVERLAY_SCRIPT = String.raw`
       }
     };
 
+    // The office sells the policy with the ГГО Бонус box ticked. Like the
+    // declaration, it is marked once handled, so a worker who unticks it is
+    // never fought on the next sync.
+    var GGO_BONUS_WORDS = ["гго бонус", "гго", "ggo bonus", "ggo"];
+
+    var applyGgoBonus = function () {
+      var nodes = document.querySelectorAll("input");
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        if (String(el.type || "").toLowerCase() !== "checkbox") continue;
+        if (el.disabled) continue;
+        if (el.getAttribute("data-insurance-ggo") === "1") continue;
+        var text = nearLabel(el);
+        var hit = false;
+        for (var w = 0; w < GGO_BONUS_WORDS.length; w++) {
+          if (text.indexOf(GGO_BONUS_WORDS[w]) !== -1) {
+            hit = true;
+            break;
+          }
+        }
+        if (!hit) continue;
+        if (!el.checked) {
+          clickEl(el);
+          if (!el.checked) {
+            try {
+              el.checked = true;
+              notify(el);
+            } catch (e) {}
+          }
+        }
+        try {
+          el.setAttribute("data-insurance-ggo", "1");
+        } catch (e) {}
+        state.ggo = true;
+      }
+    };
+
     var COUNTRY_WORDS = ["ülke", "ulke", "country", "държава", "страна"];
     var COUNTRY_NAMES = [
       "türkiye",
@@ -1480,10 +1554,14 @@ export const OVERLAY_SCRIPT = String.raw`
     };
 
     var findByNameOrTarget = function (name, target) {
-      try {
-        var byName = document.querySelector('[name="' + name + '"]');
-        if (byName) return byName;
-      } catch (e) {}
+      // Not every portal field has a known name (the colour select, for one):
+      // an empty name falls straight through to the keyword table.
+      if (name) {
+        try {
+          var byName = document.querySelector('[name="' + name + '"]');
+          if (byName) return byName;
+        } catch (e) {}
+      }
       var nodes = document.querySelectorAll("input, select, textarea");
       for (var i = 0; i < nodes.length; i += 1) {
         var el = nodes[i];
@@ -1531,6 +1609,52 @@ export const OVERLAY_SCRIPT = String.raw`
       return found;
     };
 
+    // One untouched field's office default. Only the portal's empty/neutral
+    // choice is replaced; a value the form is about to type (runFill), a scan,
+    // a request, the worker's own value or this visit's remembered edit always
+    // wins, and a field the worker cleared stays empty. The default may be one
+    // value or a list of aliases (the vehicle kind has two valid wordings).
+    var applyValueDefault = function (name, target, fallback) {
+      var el = findByNameOrTarget(name, target);
+      if (!el || !fillable(el) || !visible(el)) return;
+      if (
+        el.getAttribute &&
+        el.getAttribute("data-insurance-worker-cleared") === "1"
+      ) {
+        return;
+      }
+      var remembered = latestRememberedForTarget(target);
+      if (remembered && remembered.cleared === true) return;
+      // The form's own value is still to be typed (runFill retries on pages
+      // that draw their controls late): do not steal the field from it.
+      if (PAYLOAD.fields && PAYLOAD.fields[target] && !state.filled[target]) {
+        return;
+      }
+      var aliases = Array.isArray(fallback) ? fallback : [fallback];
+      var isSelect = el.tagName === "SELECT";
+      if (isSelect) {
+        // A remembered choice is applied here because applyRemembered() does
+        // not call a neutral select "empty".
+        if (remembered) {
+          var desired = String(
+            remembered.selectedText || remembered.value || ""
+          );
+          if (desired && neutralChoice(el) && !choiceIs(el, desired)) {
+            if (setValue(el, desired, target)) return;
+          }
+        }
+        if (!(fieldIsEmpty(el) || neutralChoice(el))) return;
+      } else if (!fieldIsEmpty(el)) {
+        return;
+      }
+      for (var i = 0; i < aliases.length; i += 1) {
+        var wanted = String(aliases[i] == null ? "" : aliases[i]);
+        if (!wanted) continue;
+        if (isSelect && choiceIs(el, wanted)) return;
+        if (setValue(el, wanted, target)) return;
+      }
+    };
+
     var applyVehicleDefaults = function () {
       if (portalHasError()) return;
 
@@ -1568,6 +1692,30 @@ export const OVERLAY_SCRIPT = String.raw`
           }
         }
       }
+
+      // The rest of the form's usual answers. Colour, purpose, the registration
+      // certificate number, the vehicle kind, doors, alarm and immobilizer are
+      // typed only where the portal still shows nothing chosen; a request's or
+      // a scan's value (runFill) and the worker's own value always win.
+      var defaults = PAYLOAD.defaults || {};
+      applyValueDefault("", "Colour", defaults.colour || "Бял");
+      applyValueDefault("", "Purpose", defaults.purpose || "Лични нужди");
+      applyValueDefault(
+        "vehicle.RegistrationNumber",
+        "RegistrationNumber",
+        defaults.registrationNumber || "0000000"
+      );
+      applyValueDefault(
+        "vehicle.vehiclehp.id",
+        "VehicleKind",
+        Array.isArray(defaults.vehicleKindAliases) &&
+          defaults.vehicleKindAliases.length
+          ? defaults.vehicleKindAliases
+          : [defaults.vehicleKind || "Лек автомобил до 120 Kw"]
+      );
+      applyValueDefault("", "Doors", defaults.doors || "5");
+      applyValueDefault("", "Alarm", defaults.alarm || "Да");
+      applyValueDefault("", "Immobilizer", defaults.immobilizer || "Да");
 
       // Брой места: a free text field that opens a 4-10 dropdown. The value is
       // still typed freely; the list only makes the common choices one click
@@ -2675,6 +2823,7 @@ export const OVERLAY_SCRIPT = String.raw`
         applyRemembered();
         applyAutoLogin();
         applyDeclaration();
+        applyGgoBonus();
         applyCountryDefault();
         applySeriesDefault();
         applyRememberMe();

@@ -162,11 +162,16 @@ the card again - an email card cannot be clicked twice, it is already claimed.
   starts typing (focusing or clicking the field alone shows nothing) and
   filter as more is typed; a saved policy also feeds the history. Login
   fields are excluded. Nothing is uploaded to the server.
-* **Купе defaults to Седан and Брой места to 5.** Both are only filled while
-  the portal still shows its untouched value (Купе's `- няма -` or an empty
-  seats field); a worker, scan or request value always wins. Seats stays a free
-  text field and gets a 4–10 dropdown on click; two digits are allowed so `10`
-  can be typed.
+* **The office's usual vehicle answers are filled in.** Купе defaults to
+  Седан, Брой места to 5, Цвят to Бял, Предназначение to Лични нужди, Номер на
+  свидетелство за регистрация на МПС to `0000000`, Вид МПС to `Лек автомобил
+  до 120 Kw`, Брой врати to 5, Аларма and Имобилайзер to Да, and the ГГО Бонус
+  box is ticked. Each is only filled while the portal still shows its untouched
+  value (Купе's `- няма -`, an empty field, or a `--- изберете ---`/`- няма -`
+  select); a worker, scan or request value always wins, and a field the worker
+  cleared stays empty. The ГГО tick is remembered for the visit, so unticking
+  it by hand is never undone. Seats stays a free text field and gets a 4–10
+  dropdown on click; two digits are allowed so `10` can be typed.
 * **The worker's own edits reach the form.** Page snapshots are taken when the
   document has loaded, before the plate/name/address are typed. The visit
   record therefore also folds in the remembered worker edits
@@ -248,12 +253,12 @@ the card again - an email card cannot be clicked twice, it is already claimed.
   outlined in orange: an outline, never a filled background.
 * **Nothing opens over the worker's work.** A scan that arrives while a form is
   open waits in the main process and is offered afterwards with a question.
-* **The page is kept usable.** The declaration is ticked when its page opens,
-  and the country defaults to Турция only while that field is still empty: a
-  value from the scan, the request or the worker always wins, and unticking or
-  rewriting either by hand is never undone. Fixed ←/→ buttons at the bottom
-  right click the portal's own arrows, so moving between pages never means
-  scrolling to the bottom of the form.
+* **The page is kept usable.** The declaration and the ГГО Бонус box are ticked
+  when their page opens, and the country defaults to Турция only while that
+  field is still empty: a value from the scan, the request or the worker always
+  wins, and unticking or rewriting either by hand is never undone. Fixed ←/→
+  buttons at the bottom right click the portal's own arrows, so moving between
+  pages never means scrolling to the bottom of the form.
 * **The info panel is a walk-in's, and it folds.** A walk-in started with
   **"+ Add insurance"** keeps the panel in the page, folded - "Show info" opens
   it. A walk-in started from a **scan** opens it shown, because the values just

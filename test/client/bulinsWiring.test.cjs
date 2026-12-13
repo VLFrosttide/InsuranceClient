@@ -855,6 +855,9 @@ check("the info panel is a walk-in's, folded unless the scan started it", () => 
   ok(BULINS.includes("publishPanelState()"), "it pushes the marks after every fill");
   ok(BULINS.includes("overlayAction(kind)"), "the window's buttons reach the page");
   ok(FIELDS.includes("applyDeclaration"), "the declaration is handled");
+  ok(FIELDS.includes("applyGgoBonus"), "the ГГО Бонус box is ticked");
+  ok(FIELDS.includes("applyValueDefault"), "the usual vehicle answers are defaulted");
+  ok(FIELDS.includes("DEFAULT_DOORS"), "the doors default is declared");
   ok(FIELDS.includes("applyCountryDefault"), "the country default is handled");
   ok(FIELDS.includes("if (PAYLOAD.ready)"), "the defaults wait for the finished document");
   ok(

@@ -326,6 +326,21 @@ function fakePage() {
     eq(payload.fill, false, "no fill");
   });
 
+  await check("the office's usual vehicle answers travel with the payload", async () => {
+    const defaults = overlayPayload().defaults;
+    eq(defaults.colour, "Бял", "the colour default");
+    eq(defaults.purpose, "Лични нужди", "the purpose default");
+    eq(defaults.registrationNumber, "0000000", "the certificate number");
+    eq(defaults.vehicleKind, "Лек автомобил до 120 Kw", "the vehicle kind");
+    ok(
+      defaults.vehicleKindAliases.includes("Леки автомобили до 120 Kw"),
+      "the plural wording is accepted too"
+    );
+    eq(defaults.doors, "5", "the doors default");
+    eq(defaults.alarm, "Да", "the alarm default");
+    eq(defaults.immobilizer, "Да", "the immobilizer default");
+  });
+
   await check("the injected script parses with a payload in place", async () => {
     const script = OVERLAY_SCRIPT.replace(
       "__PAYLOAD__",
@@ -1247,6 +1262,181 @@ function fakePage() {
       )
     );
     eq(seats.value, "", "the 5 default does not come back");
+  });
+
+  await check("the office's usual vehicle answers fill an untouched form", async () => {
+    const page = fakePage();
+    const colour = page.makeInput("ЦВЯТ:", {
+      tag: "select",
+      value: "",
+      options: [
+        { value: "", text: "--- изберете ---" },
+        { value: "3", text: "БЯЛ" },
+        { value: "115", text: "ЧЕРЕН - ПЕРЛА" },
+      ],
+    });
+    const purpose = page.makeInput("ПРЕДНАЗНАЧЕНИЕ:", {
+      tag: "select",
+      value: "0",
+      options: [
+        { value: "0", text: "--- изберете ---" },
+        { value: "1", text: "Лични нужди" },
+        { value: "2", text: "Търговски" },
+      ],
+    });
+    const registration = page.makeInput(
+      "НОМЕР НА СВИДЕТЕЛСТВО ЗА РЕГИСТРАЦИЯ НА МПС:",
+      { name: "vehicle.RegistrationNumber" }
+    );
+    const kind = page.makeInput("ВИД МПС:", {
+      tag: "select",
+      name: "vehicle.vehiclehp.id",
+      value: "0",
+      options: [
+        { value: "0", text: "--- изберете ---" },
+        { value: "1", text: "Лек автомобил до 120 Kw" },
+        { value: "2", text: "Лек автомобил над 120 Kw" },
+      ],
+    });
+    const doors = page.makeInput("БРОЙ ВРАТИ:");
+    const alarm = page.makeInput("АЛАРМА:", {
+      tag: "select",
+      value: "1",
+      options: [
+        { value: "0", text: "--- изберете ---" },
+        { value: "1", text: "Да" },
+        { value: "2", text: "Не" },
+      ],
+    });
+    const immobilizer = page.makeInput("ИМОБИЛАЙЗЕР:", {
+      tag: "select",
+      value: "0",
+      options: [
+        { value: "0", text: "--- изберете ---" },
+        { value: "1", text: "Да" },
+        { value: "2", text: "Не" },
+      ],
+    });
+    const ggo = page.makeInput("ГГО Бонус", { type: "checkbox" });
+
+    runOverlay(page, overlayPayload({ mode: "walkin" }, { fill: false, ready: true }));
+
+    eq(colour.value, "3", "the colour defaults to Бял");
+    eq(purpose.value, "1", "the purpose defaults to Лични нужди");
+    eq(registration.value, "0000000", "the certificate number gets its placeholder");
+    eq(kind.value, "1", "the vehicle kind defaults to the 120 Kw car");
+    eq(doors.value, "5", "the doors default to 5");
+    eq(alarm.value, "1", "the portal's Да alarm is left as it is");
+    eq(immobilizer.value, "1", "the immobilizer defaults to Да");
+    eq(ggo.checked, true, "the ГГО Бонус box is ticked");
+  });
+
+  await check("a request's answers win over the office defaults", async () => {
+    const page = fakePage();
+    const colour = page.makeInput("ЦВЯТ:", {
+      tag: "select",
+      value: "",
+      options: [
+        { value: "", text: "--- изберете ---" },
+        { value: "3", text: "БЯЛ" },
+        { value: "115", text: "ЧЕРЕН" },
+      ],
+    });
+    const kind = page.makeInput("ВИД МПС:", {
+      tag: "select",
+      name: "vehicle.vehiclehp.id",
+      value: "0",
+      options: [
+        { value: "0", text: "--- изберете ---" },
+        { value: "1", text: "Лек автомобил до 120 Kw" },
+        { value: "2", text: "Лек автомобил над 120 Kw" },
+      ],
+    });
+    const doors = page.makeInput("БРОЙ ВРАТИ:");
+    const alarm = page.makeInput("АЛАРМА:", {
+      tag: "select",
+      value: "1",
+      options: [
+        { value: "0", text: "--- изберете ---" },
+        { value: "1", text: "Да" },
+        { value: "2", text: "Не" },
+      ],
+    });
+
+    runOverlay(
+      page,
+      overlayPayload(
+        {
+          fields: {
+            Colour: "ЧЕРЕН",
+            VehicleKind: "Лек автомобил над 120 Kw",
+            Doors: "2",
+            Alarm: "Не",
+          },
+        },
+        { fill: true, ready: true }
+      )
+    );
+
+    eq(colour.value, "115", "the request's colour");
+    eq(kind.value, "2", "the request's vehicle kind");
+    eq(doors.value, "2", "the request's doors");
+    eq(alarm.value, "2", "the request's Не replaces the default Да");
+  });
+
+  await check("a value already on the page is never defaulted over", async () => {
+    const page = fakePage();
+    const colour = page.makeInput("ЦВЯТ:", {
+      tag: "select",
+      value: "115",
+      options: [
+        { value: "", text: "--- изберете ---" },
+        { value: "3", text: "БЯЛ" },
+        { value: "115", text: "ЧЕРЕН" },
+      ],
+    });
+    const doors = page.makeInput("БРОЙ ВРАТИ:", { value: "2" });
+    const registration = page.makeInput(
+      "НОМЕР НА СВИДЕТЕЛСТВО ЗА РЕГИСТРАЦИЯ НА МПС:",
+      { name: "vehicle.RegistrationNumber", value: "SF123456" }
+    );
+
+    runOverlay(page, overlayPayload({}, { fill: false, ready: true }));
+
+    eq(colour.value, "115", "the worker's colour");
+    eq(doors.value, "2", "the worker's doors");
+    eq(registration.value, "SF123456", "the worker's certificate number");
+  });
+
+  await check("a worker-cleared field does not get its default back", async () => {
+    const page = fakePage();
+    const kind = page.makeInput("ВИД МПС:", {
+      tag: "select",
+      name: "vehicle.vehiclehp.id",
+      value: "0",
+      options: [
+        { value: "0", text: "--- изберете ---" },
+        { value: "1", text: "Лек автомобил до 120 Kw" },
+      ],
+    });
+    kind.setAttribute("data-insurance-worker-cleared", "1");
+
+    runOverlay(page, overlayPayload({}, { fill: false, ready: true }));
+
+    eq(kind.value, "0", "the worker cleared it deliberately");
+  });
+
+  await check("the ГГО Бонус tick is not forced back after a worker unticks it", async () => {
+    const page = fakePage();
+    const ggo = page.makeInput("ГГО Бонус", { type: "checkbox" });
+
+    runOverlay(page, overlayPayload({}, { fill: false, ready: true }));
+    eq(ggo.checked, true, "ticked on the first pass");
+
+    ggo.checked = false;
+    // The 500 ms pass must leave the worker's untick alone.
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    eq(ggo.checked, false, "the worker's untick is kept");
   });
 
   await check("our fill never fakes a blur", async () => {
