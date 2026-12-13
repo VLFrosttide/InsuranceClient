@@ -7,10 +7,10 @@ request are created from our own form, which is filled from what the portal
 produced.
 
 ```
-email card  →  pick + print the certificate  ─┐
-"+ Add insurance" (walk-in) ──────────────────┼→  Bulins site, in a view
-broker request card ──────────────────────────┘        │ worker types it
-                                                       ▼
+email card        →  click the file + blue Print  ─┐
+"+ Add insurance" (walk-in) ──────────────────────┼→  Bulins site, in a view
+broker request card → click the file + blue Print ┘        │ worker types it
+                                                           ▼
                                 the portal's own "Запиши" page: the policy is
                                 issued and its two PDFs are offered
                                                        │
@@ -60,7 +60,7 @@ nothing has to be hunted in a corner:
   never guessed. Email and broker-request policies keep the form (the reply and
   the request approval are human decisions).
 * **The non-Turk tick lives on the portal's client page.** A checkbox with no
-  `name` (so the portal never submits it) sits by the client's address; its
+  `name` (so the portal never submits it) sits above the country field; its
   value travels through the bridge and is applied to the form before pricing
   (+5 € / +200 TRY). The info panel mirrors it, so it can be checked on any
   page.
@@ -85,9 +85,11 @@ the card again - an email card cannot be clicked twice, it is already claimed.
   numbers of a policy made in the new visit replace the earlier visit's numbers;
   a value the worker typed on the form is never overwritten. An empty field is
   filled as usual.
-* **The email's certificate step is not repeated.** The picker's own buttons
-  print and open; once the form is up, the header button goes straight to the
-  portal. The claim stays with the page throughout.
+* **The certificate step is not repeated.** The picker's own buttons print and
+  open; once the form is up, the header button goes straight to the portal. The
+  claim/lease stays with the page throughout. The picker is the attachment list
+  itself: click the file (it gets an accent outline), then the blue button (the
+  file gets a ✓ badge, is printed, and Bulins opens).
 * **The Desktop watcher is started again** for the new visit, because it stops
   itself once it has the first policy/invoice PDFs (see `ScanDesktopPdfsOnce`).
   The new files are printed/attached exactly like the first visit's.
@@ -107,13 +109,17 @@ the card again - an email card cannot be clicked twice, it is already claimed.
   `vehicle.vehiclehp.id` ("Вид МПС") and `vehicle.dkn` (the plate) are matched
   by name, so a ДКН date can never land in the car number and the vehicle class
   by volume can never be taken for the vehicle type (see
-  `src/bulinsScrape.js`). The policy number comes from the policy PDF's file
+  `src/bulinsScrape.js`). The period is also matched by its visible "Период:"
+  label (and "Süre"/"Period"/"Срок") because its control name has varied, and
+  its option text ("1 AY", "15 GÜN") is understood as well as a number of
+  months. The policy number comes from the policy PDF's file
   name and the blank number from the sticker PDF; each field arrives as soon as
   its PDF has been downloaded. A broker request attaches its PDFs just like an
   email card.
 * **The broker's own files never come back to them.** The registration
   certificate is printed and viewed; the attachments are the policy/invoice PDFs
-  the portal downloads to the Desktop.
+  the portal downloads to the Desktop. Both an email and a broker request use
+  their own file list as the picker: no separate radio list repeats the files.
 * **Every page load is filled.** Values are typed only into empty inputs, on
   every load of every page, so moving between the portal's pages - forward, back,
   or a page it redraws - never means retyping. A select still showing the
@@ -168,11 +174,12 @@ and receives the numbers it read.
 
 ## Broker requests
 
-A request is leased to whoever opens it for three minutes. The form renews it
-every minute, but the form is not loaded while the portal is over the dashboard,
-so the dashboard renews it instead and stops (without giving it back) right
-before loading the form, which renews it again immediately. A request whose
-portal never opened is released at once, so the card is not stuck.
+A request is leased to whoever opens it for three minutes. The dashboard takes
+the lease and then opens the in-app form, exactly like an email card: the worker
+sees the request's files, clicks the registration certificate, and presses the
+blue button to print it and open Bulins. The form holds and renews the lease from
+the moment it loads (it sits under the portal view, so it stays alive); a claim
+whose form never loads simply lapses after three minutes.
 
 The request's mode (**Експресна** / **Обикновена**) is written into its body as
 `Mode: express|standard` and shown as a chip on the card and in the details
@@ -210,7 +217,7 @@ after the policy it produced was saved.
 | `src/scans.js` | the folder watcher, OCR, and what a scan gives the form |
 | `src/main.js` | the IPC surface, the walk-in flow print watch and its attachment, the Desktop watcher, the scan queue and the guarded scan deletion |
 | `renderer/portalPolicyFacts.js` | the portal's dates/period/vehicle type mapped onto the form's own values |
-| `renderer/WorkPage/WorkPage.js` | who opens the portal, the request lease, the scan prompt, the completed-walk-in hand-off |
+| `renderer/WorkPage/WorkPage.js` | who opens the portal, the request lease and its hand-off to the form, the scan prompt, the completed-walk-in hand-off |
 | `renderer/AddInsurance/AddInsurance.js` | the certificate step, the switch back to the portal, the auto-save, the prefill and the save |
 | `renderer/preload.js` | the bridge (`Bulins*`, `Scans*`, `DeleteScanFile`) |
 | `renderer/bulinsViewPreload.js` | the view's bridge (`download`, `complete`, `nonTurk`, `onDownloads`, `close`) |

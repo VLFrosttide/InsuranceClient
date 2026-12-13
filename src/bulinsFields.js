@@ -48,7 +48,7 @@ export const FILL_TARGETS = [
   ["PolicyNumber", ["poliçe", "police", "policy", "полица"]],
   ["BlancNumber", ["blanc", "formul", "бланка"]],
   ["StartDate", ["başlangıç", "baslangic", "start", "valid from", "начало"]],
-  ["Duration", ["süre", "sure", "duration", "period", "срок"]],
+  ["Duration", ["süre", "sure", "duration", "period", "срок", "период", "validity", "months", "month"]],
   ["Otomobil", ["araç cinsi", "arac cinsi", "otomobil", "vehicle type", "вид"]],
   ["CurrencyType", ["döviz", "doviz", "currency", "валута"]],
   // The country select on the first page. Its options are in Bulgarian (the
@@ -299,29 +299,64 @@ export const OVERLAY_SCRIPT = String.raw`
       );
     };
 
+    // Our form's three duration values against the portal's own option texts.
+    // The portal's period list is Turkish on some pages ("1 AY", "15 GÜN"),
+    // Bulgarian on others and numeric on older ones, so the value has to match
+    // one of those forms - the label alone only finds the field.
+    var DURATION_ALIASES = {
+      "15 дена": ["15 gün", "15 gun", "15 days", "15 дни", "15", "0.5"],
+      "1 месец": ["1 ay", "1 month", "1 месяца", "1 месеца", "1"],
+      "3 месеца": ["3 ay", "3 months", "3 месяца", "3 месеца", "3"],
+    };
+    // The words the period control answers to. A duration is only typed into a
+    // select, or into a field whose own text BEGINS with one of these - never
+    // into a date that merely sits in a cell mentioning the period.
+    var PERIOD_WORDS = [
+      "период", "süre", "sure", "duration", "period", "срок",
+      "validity", "months", "month"
+    ];
+    var looksLikePeriodField = function (item) {
+      if (item.el.tagName === "SELECT") return true;
+      for (var i = 0; i < PERIOD_WORDS.length; i++) {
+        if (item.text.indexOf(PERIOD_WORDS[i]) === 0) return true;
+      }
+      return false;
+    };
+    var valueCandidates = function (value, key) {
+      var out = [String(value)];
+      if (key !== "Duration") return out;
+      var aliases = DURATION_ALIASES[norm(value)] || [];
+      for (var i = 0; i < aliases.length; i++) out.push(aliases[i]);
+      return out;
+    };
+
     // Type one value. A <select> is only touched when one of its options really
     // matches; an input whose maxlength is shorter than the value is left alone
     // (a cut VIN is worse than an empty one).
-    var setValue = function (el, value) {
+    var setValue = function (el, value, key) {
       var max = Number(el.maxLength);
       if (Number.isFinite(max) && max > 0 && value.length > max) return false;
       if (el.tagName === "SELECT") {
-        var want = norm(value);
         var options = el.options || [];
+        var candidates = valueCandidates(value, key);
         // Exact first, over the WHOLE list: "ЧЕРЕН" must pick "ЧЕРЕН", not
         // "ЧЕРЕН - ПЕРЛА" just because that option comes first. Only when no
         // exact value/text exists is a partial match used.
         var partial = null;
-        for (var i = 0; i < options.length; i++) {
-          var option = options[i];
-          var text = norm(option.text);
-          if (norm(option.value) === want || text === want) {
-            el.value = option.value;
-            notify(el);
-            return true;
-          }
-          if (partial === null && want.length > 2 && text.indexOf(want) !== -1) {
-            partial = option;
+        for (var c = 0; c < candidates.length; c++) {
+          var want = norm(candidates[c]);
+          if (!want) continue;
+          for (var i = 0; i < options.length; i++) {
+            var option = options[i];
+            var text = norm(option.text);
+            if (norm(option.value) === want || text === want) {
+              el.value = option.value;
+              notify(el);
+              return true;
+            }
+            if (partial === null && want.length > 2 && text.indexOf(want) !== -1) {
+              partial = option;
+            }
           }
         }
         if (partial) {
@@ -668,6 +703,7 @@ export const OVERLAY_SCRIPT = String.raw`
           var item = elements[j];
           if (item.used) continue;
           if (item.text.indexOf(pair.keyword) === -1) continue;
+          if (pair.key === "Duration" && !looksLikePeriodField(item)) continue;
           // Never overwrite a value that is already there: it may be the
           // worker's own, or one the portal generated. A select still on its
           // "choose..." option counts as empty (see fieldIsEmpty), so a value
@@ -679,7 +715,7 @@ export const OVERLAY_SCRIPT = String.raw`
           // Where a select sat before we change it (its "choose..." option),
           // so "Clear filled" can put it back there.
           var previousIndex = Number(item.el.selectedIndex);
-          if (!setValue(item.el, String(value))) continue;
+          if (!setValue(item.el, String(value), pair.key)) continue;
           item.used = true;
           state.filled[pair.key] = true;
           // What the control now HOLDS - for a select that is the chosen
@@ -980,10 +1016,10 @@ export const OVERLAY_SCRIPT = String.raw`
 
     // ------------------------------------------------------------------
     // The office's own non-Turk tick, on the page that asks for the client's
-    // name, address and country. It is a REAL checkbox placed after the
-    // address, but with no name attribute: the portal never submits it. Its
-    // value goes to the app over the bridge and comes back with the payload on
-    // every page, so it survives navigation.
+    // name, address and country. It is a REAL checkbox placed ABOVE the country
+    // field, at the top of that page, but with no name attribute: the portal
+    // never submits it. Its value goes to the app over the bridge and comes back
+    // with the payload on every page, so it survives navigation.
     // ------------------------------------------------------------------
     var nonTurkBox = document.getElementById("__insurance_nonturk__");
     // The tick as this PAGE knows it: updated on every click, so a portal that
@@ -1008,7 +1044,49 @@ export const OVERLAY_SCRIPT = String.raw`
         return;
       }
       nonTurkBox = null;
-      var anchor = document.getElementById("border_ClientAddress");
+      // The country control: by its own name, then the id variants the portal
+      // has used, then its visible label. The tick goes just above its row.
+      var countryAnchor = null;
+      try {
+        countryAnchor = document.querySelector('[name="border.Country.ID"]');
+      } catch (e) {}
+      if (!countryAnchor) {
+        var countryIds = [
+          "border_Country_ID",
+          "border_CountryID",
+          "border_Country",
+          "border.Country.ID",
+        ];
+        for (var ci = 0; ci < countryIds.length; ci++) {
+          countryAnchor = document.getElementById(countryIds[ci]);
+          if (countryAnchor) break;
+        }
+      }
+      if (!countryAnchor) {
+        // A country select found by its label ("Държава:", "ÜLKE", ...). Only a
+        // select is accepted here: a text input saying "country" is not the field.
+        var countryCandidates = document.querySelectorAll("select, input");
+        for (var fi = 0; fi < countryCandidates.length && !countryAnchor; fi++) {
+          var candidate = countryCandidates[fi];
+          if (
+            !candidate ||
+            String(candidate.tagName || "").toUpperCase() !== "SELECT"
+          ) {
+            continue;
+          }
+          var candidateText = nearLabel(candidate);
+          for (var wi = 0; wi < COUNTRY_WORDS.length; wi++) {
+            if (candidateText.indexOf(COUNTRY_WORDS[wi]) !== -1) {
+              countryAnchor = candidate;
+              break;
+            }
+          }
+        }
+      }
+      var aboveCountry = Boolean(countryAnchor);
+      // Older pages may not draw the country select in a way we can find: keep
+      // the tick by the address there instead of losing it.
+      var anchor = countryAnchor || document.getElementById("border_ClientAddress");
       if (!anchor || !anchor.parentNode) return;
       var row = null;
       try {
@@ -1057,9 +1135,13 @@ export const OVERLAY_SCRIPT = String.raw`
         } catch (e) {}
         td.appendChild(wrap);
         tr.appendChild(td);
-        row.parentNode.insertBefore(tr, row.nextSibling);
+        // Above the country row; after the address only on the old fallback.
+        row.parentNode.insertBefore(tr, aboveCountry ? row : row.nextSibling);
       } else {
-        row.parentNode.insertBefore(wrap, row.nextSibling);
+        row.parentNode.insertBefore(
+          wrap,
+          aboveCountry ? row : row.nextSibling
+        );
       }
       nonTurkBox = box;
       refreshNonTurkPanel();

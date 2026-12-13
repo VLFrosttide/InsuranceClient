@@ -58,6 +58,43 @@ function portalDurationOption(days) {
   return "";
 }
 
+// A duration already in OUR form's words (the scrape records it from the
+// period field, whatever language the portal used).
+function portalDurationDays(option) {
+  const text = portalNormalize(option);
+  if (!text) return 0;
+  if (text === portalNormalize("15 дена") || text === portalNormalize("15 дни")) {
+    return 15;
+  }
+  if (text === portalNormalize("1 месец")) return 30;
+  if (text === portalNormalize("3 месеца")) return 90;
+  return 0;
+}
+
+// The period field's value when it is not a plain number: "1 AY"/"1 месец"/
+// "15 GÜN" and the like. Anything else is 0 - never a guessed duration.
+function portalPeriodDays(value) {
+  const text = portalNormalize(value);
+  if (!text) return 0;
+  if (
+    /(ден|дни|дена|\bday\b|\bdays\b|\bgün\b|\bgun\b)/.test(text) &&
+    /(^|\D)15(\D|$)/.test(text)
+  ) {
+    return 15;
+  }
+  if (/(месец|месеца|месеци|month|months|\bay\b)/.test(text)) {
+    if (/(^|\D)3(\D|$)/.test(text)) return 90;
+    if (/(^|\D)1(\D|$)/.test(text)) return 30;
+  }
+  const months = Number(text.replace(",", "."));
+  if (Number.isFinite(months) && months > 0) {
+    if (Math.abs(months - 0.5) < 1e-9 || months === 15) return 15;
+    if (months === 1) return 30;
+    if (months === 3) return 90;
+  }
+  return 0;
+}
+
 // The portal's vehicle type -> the form's. Only unambiguous names are mapped:
 // a Kamyon/Kamyonet is not one of our four tariff groups, so it falls back to
 // the form (with the plate and every other value already filled in).
@@ -99,12 +136,13 @@ function portalPolicyFacts(record) {
   const source = record && typeof record === "object" ? record : {};
   const startDate = portalDate(source.ContractBegin || source.StartDate);
   const endDate = portalDate(source.ContractEnd);
-  const months = Number(String(source.ValidityMonths || "").replace(",", "."));
 
+  // The contract's own dates are the best source; the period control is the
+  // fallback when the end day is missing. It may carry our duration option
+  // ("3 месеца") or the portal's own text ("3 AY"), so both are understood.
   let durationDays = portalDaysBetween(startDate, endDate);
-  if (!durationDays && Number.isFinite(months) && months > 0) {
-    durationDays = Math.round(months * 30);
-  }
+  if (!durationDays) durationDays = portalDurationDays(source.Duration);
+  if (!durationDays) durationDays = portalPeriodDays(source.ValidityMonths);
   const durationOption = portalDurationOption(durationDays);
   const autoType = portalAutoType(source.VehicleKind || source.Otomobil);
   const currency = portalCurrency(source.CurrencyType);

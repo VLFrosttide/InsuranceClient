@@ -61,12 +61,21 @@ const SCRAPE_SCRIPT = String.raw`
         var wrap = el.closest("label");
         if (wrap) label = str(wrap.innerText || wrap.textContent);
       }
+      // The portal also prints its labels as plain text in the same table cell,
+      // with no <label> element: keep that text too, so a field like "Период:"
+      // can still be found.
+      var near = "";
+      if (el.closest) {
+        var holder = el.closest("td, th, li, p");
+        if (holder) near = str(holder.innerText || holder.textContent).slice(0, 200);
+      }
       inputs.push({
         tag: el.tagName.toLowerCase(),
         type: el.type || "",
         name: el.name || "",
         id: el.id || "",
         label: label,
+        near: near,
         value: el.value || "",
         selectedText: selectedText,
         state: state,

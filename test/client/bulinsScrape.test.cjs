@@ -122,7 +122,7 @@ const CLIENT_PAGE = {
 };
 
 (async () => {
-  const { extractInsuranceRecord, mergeVisitRecords, isPolicyPdfName } =
+  const { extractInsuranceRecord, mergeVisitRecords, isPolicyPdfName, durationFromPeriod } =
     await import(pathToFileURL(path.join(ROOT, "src", "bulinsScrape.js")).href);
 
   await check("the plate comes from vehicle.dkn, never from a DK date", () => {
@@ -145,6 +145,100 @@ const CLIENT_PAGE = {
     eq(record.StartDate, "19.11.2026", "the form start date is the contract one");
     eq(record.Duration, "1 месец", "the period is the form option");
   });
+  await check("the period is found by its 'Период:' label, whatever its name", () => {
+    const record = extractInsuranceRecord({
+      inputs: [
+        {
+          tag: "input",
+          label: "Начална дата на валидност:",
+          name: "contract.ContractBegin",
+          value: "01.02.2026",
+        },
+        {
+          tag: "select",
+          label: "Период:",
+          name: "contract.Validity",
+          value: "3",
+          selectedText: "3 AY",
+        },
+      ],
+    });
+    eq(record.Duration, "3 месеца", "the period option");
+    eq(record.ValidityMonths, "3", "the raw value is kept");
+  });
+  await check("a period name carrying 'Validity' is found without a label", () => {
+    const byName = extractInsuranceRecord({
+      inputs: [
+        {
+          tag: "select",
+          name: "border.ValidityMonth",
+          value: "3",
+          selectedText: "3 AY",
+        },
+      ],
+    });
+    eq(byName.Duration, "3 месеца", "the singular name variant");
+
+    const byText = extractInsuranceRecord({
+      inputs: [
+        {
+          tag: "select",
+          name: "border.ValidityMonths",
+          value: "1 AY",
+          selectedText: "1 AY",
+        },
+      ],
+    });
+    eq(byText.Duration, "1 месец", "the value is the option's text");
+  });
+
+
+
+  await check("the period's own text is understood", () => {
+    eq(durationFromPeriod("1 AY"), "1 месец", "one Turkish month");
+    eq(durationFromPeriod("15 GÜN"), "15 дена", "fifteen Turkish days");
+    eq(durationFromPeriod("1 месеца"), "1 месец", "Bulgarian month");
+    eq(durationFromPeriod("3"), "3 месеца", "numeric months");
+    eq(durationFromPeriod("0.5"), "15 дена", "half a month");
+    eq(durationFromPeriod("59 дни"), "", "unsupported is never guessed");
+  });
+
+  await check("a date label never becomes the period", () => {
+    const record = extractInsuranceRecord({
+      inputs: [
+        {
+          tag: "input",
+          label: "Начална дата на валидност на ДКН:",
+          name: "vehicle.DKNValidityStart",
+          value: "18.11.2026",
+        },
+        {
+          tag: "input",
+          label: "Начална дата на валидност:",
+          name: "contract.ContractBegin",
+          value: "19.11.2026",
+        },
+      ],
+    });
+    ok(!record.Duration, "no duration from a date");
+    ok(!record.ValidityMonths, "no period value invented");
+  });
+  await check("a period split across table cells is still found", () => {
+    const record = extractInsuranceRecord({
+      inputs: [],
+      tables: [
+        [
+          ["Период:", "3 AY"],
+          ["Начална дата:", "01.02.2026"],
+        ],
+      ],
+    });
+    eq(record.Duration, "3 месеца", "the cell next to the label");
+  });
+
+
+
+
 
   await check("the client page carries the country, the name and the address", () => {
     const record = extractInsuranceRecord(CLIENT_PAGE);

@@ -84,6 +84,28 @@ check("the period select is the fallback when the end day is missing", () => {
   eq(facts.durationDays, 30, "one month");
   eq(facts.durationOption, "1 месец", "option");
 });
+check("a period in the portal's own words is understood", () => {
+  eq(
+    portalPolicyFacts({ ContractBegin: "2026-01-01", ValidityMonths: "1 AY" })
+      .durationOption,
+    "1 месец",
+    "Turkish one month"
+  );
+  eq(
+    portalPolicyFacts({ ContractBegin: "2026-01-01", ValidityMonths: "15 GÜN" })
+      .durationOption,
+    "15 дена",
+    "Turkish fifteen days"
+  );
+  eq(
+    portalPolicyFacts({ ContractBegin: "2026-01-01", Duration: "3 месеца" })
+      .durationOption,
+    "3 месеца",
+    "the scrape's own Duration option"
+  );
+});
+
+
 
 check("a start day is required, and is never guessed", () => {
   const facts = portalPolicyFacts({ ContractEnd: "19.12.2026", VehicleKind: "Otomobil" });

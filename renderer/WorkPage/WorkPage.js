@@ -903,8 +903,10 @@ async function openRequestPanel(request) {
   openModal(full.subject || t("requests.cardTitle"), body);
 }
 
-// Hand the request to the add-insurance form: it pre-fills the policy details,
-// marks what the broker left out, and saving the policy approves the request.
+// Hand the request to the add-insurance form: it shows the broker's files for
+// the certificate step (printed before Bulins opens), pre-fills the policy
+// details, marks what the broker left out, and saving the policy approves the
+// request.
 async function openRequestInForm(request) {
   try {
     const data = await api(`/requests/${request.id}`);
@@ -978,31 +980,19 @@ async function openRequestInForm(request) {
       return;
     }
 
-    // The form is not loaded while the portal is open, so this page keeps the
-    // lease alive (three-minute lease, renewed every minute).
-    startBulinsRequestClaim(full);
-    const { fields, hint } = requestBulinsValues(full);
-    let started = null;
+    // The request form opens first, exactly like an email card: the worker
+    // reads the broker's files, chooses the registration certificate and
+    // prints it, and only then does the portal open over the form. The form
+    // holds the request's lease from the moment it loads (startRequestClaim in
+    // AddInsurance.js) and renews it while it is open.
     try {
-      started = await window.bridge.BulinsOpen({
-        mode: "request",
-        request: {
-          id: full.id,
-          brokerCode: full.broker && full.broker.code ? full.broker.code : "",
-        },
-        fields,
-        hint,
-        labels: bulinsLabels(),
-      });
+      const { fields } = requestBulinsValues(full);
+      localStorage.setItem("bulinsPrefill", JSON.stringify({ fields }));
+      localStorage.setItem("addInsuranceMode", "certificate");
     } catch (err) {
-      started = { ok: false, error: String((err && err.message) || err) };
+      console.error("Failed to store the request's certificate mode:", err);
     }
-    if (!started || !started.ok) {
-      // Nothing was opened: give the lease back and let the form take it.
-      releaseBulinsRequestClaim();
-      toast((started && started.error) || t("serverError"), "error");
-      window.bridge.LoadNewPage("renderer/AddInsurance/AddInsurance.html");
-    }
+    window.bridge.LoadNewPage("renderer/AddInsurance/AddInsurance.html");
   } catch (err) {
     console.error("Failed to open the request in the form:", err);
     toast((err && err.message) || t("serverError"), "error");
@@ -1948,8 +1938,9 @@ function setupBulinsHandlers() {
     if (mode === "walkin" && !bulinsOpenedWalkIn) return; // not our view
     bulinsOpenedWalkIn = false;
 
-    // A request keeps the lease it took before the portal was opened: the form
-    // renews it the moment it loads, so it is not given back here.
+    // A request's lease belongs to the form under the view (it renews it from
+    // the moment it loads), so a dashboard-opened request view never gives it
+    // back here - it only stops its own renewal.
     if (mode === "request") stopBulinsRequestClaim();
 
     // What the portal produced, on top of what the flow already knew (a scan):
@@ -2013,10 +2004,10 @@ function setupBulinsHandlers() {
 // ---------------------------------------------------------------------------
 // Bulins: the lease a broker request needs while the portal is open
 // ---------------------------------------------------------------------------
-// A request is locked to whoever opens it for three minutes, and the form that
-// normally renews it is not loaded while the portal is over the dashboard. The
-// dashboard renews it here and stops (without giving it back) just before the
-// form loads, which renews it again straight away.
+// A request's lease is normally held by the AddInsurance form, which sits under
+// the portal view (see openRequestInForm). These helpers cover a dashboard that
+// itself opens the portal for a request: it would keep the lease alive and stop
+// (without giving it back) just before the form takes over.
 const REQUEST_VIEW_RENEW_MS = 60000;
 let bulinsRequestTimer = null;
 let bulinsRequestId = null;

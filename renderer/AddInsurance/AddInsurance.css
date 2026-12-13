@@ -570,6 +570,45 @@ button.reply-button.reply-empty:hover {
   padding: 4px 10px;
   font-size: 12px;
 }
+/* Certificate mode: the attachments themselves are the picker. A clicked file
+   is outlined in the accent colour; the file the blue button accepted carries a
+   ✓ badge and a success outline. */
+.email-attachment.certificate-candidate,
+.request-side-files li.certificate-candidate {
+  cursor: pointer;
+}
+.email-attachment.certificate-selected img,
+.email-attachment.certificate-selected .attachment-file,
+.request-side-files li.certificate-selected .request-side-thumb {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(79, 140, 255, 0.55);
+}
+.email-attachment.certificate-chosen img,
+.email-attachment.certificate-chosen .attachment-file,
+.request-side-files li.certificate-chosen .request-side-thumb {
+  border-color: var(--success, #3fb950);
+  box-shadow: 0 0 0 2px rgba(63, 185, 80, 0.55);
+}
+.certificate-badge {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--success, #3fb950);
+  background: rgba(63, 185, 80, 0.16);
+  color: var(--success, #3fb950);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+/* The blue choice button on a candidate (the panel's main button is blue too). */
+.email-attachment .attachment-print.attachment-certificate-print,
+.request-side-files .attachment-certificate-print {
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
 /* Group label when the conversation's attachments come from several emails. */
 .attachment-group-label {
   margin-top: 14px;

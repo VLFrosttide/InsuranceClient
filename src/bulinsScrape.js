@@ -7,9 +7,12 @@
 // номер (ДКН)" against "Начална дата на валидност на ДКН"). Matching keywords
 // against labels therefore grabbed the WRONG controls (a date landed in the car
 // number, another date in the duration). The names below are authoritative for
-// the facts that decide the price and the dates; the loose keyword table is kept
-// only for the policy / blank numbers on pages that put them in text inputs,
-// and the two PDFs are the final source for every number anyway.
+// the facts that decide the price and the dates. The one exception is the
+// period: it has appeared under more than one name and with its option's text
+// ("1 AY", "15 GÜN") as the value, so it is also matched by its "Период:"
+// label and parsed from that text. The loose keyword table is kept only for the
+// policy / blank numbers on pages that put them in text inputs, and the two PDFs
+// are the final source for every number anyway.
 //
 // Free of Electron (the caller passes a snapshot object), so it is tested with
 // plain Node (see test/client/bulinsScrape.test.cjs), the same way
@@ -40,6 +43,54 @@ const NUMBER_TARGETS = [
   ["PolicyNumber", ["полица", "policy", "poliçe", "police"]],
   ["BlancNumber", ["blanc", "бланка", "formul"]],
 ];
+
+// The period control's visible label. The portal has shown it under more than
+// one control name, and its value is sometimes the chosen option's TEXT
+// ("1 AY", "15 GÜN") instead of the number of months, so the exact name is
+// backed by a label match and a text parser below.
+const PERIOD_WORDS = [
+  "период",
+  "süre",
+  "sure",
+  "duration",
+  "period",
+  "срок",
+  // The control's name/id has historically carried the word "Validity"
+  // (border.ValidityMonths). A date named DKNValidityStart is never taken:
+  // durationFromPeriod() cannot read a date as a duration.
+  "validity",
+  "months",
+  "month",
+];
+const PERIOD_DAY_WORDS = /(ден|дни|дена|\bday\b|\bdays\b|\bgün\b|\bgun\b)/;
+const PERIOD_MONTH_WORDS = /(месец|месеца|месеци|month|months|\bay\b)/;
+
+/**
+ * The form's duration option ("15 дена" / "1 месец" / "3 месеца") for a period
+ * control's value or visible text. Anything else is "" - never a guessed
+ * duration.
+ */
+export function durationFromPeriod(value) {
+  const text = normalize(value).replace(/\u0307/g, "");
+  if (!text) return "";
+  if (PERIOD_DAY_WORDS.test(text) && /(^|\D)15(\D|$)/.test(text)) {
+    return "15 дена";
+  }
+  if (PERIOD_MONTH_WORDS.test(text)) {
+    if (/(^|\D)3(\D|$)/.test(text)) return "3 месеца";
+    if (/(^|\D)1(\D|$)/.test(text)) return "1 месец";
+  }
+  // A control whose value is just the number: 1 / 3 are months, 0.5 (half a
+  // month) and 15 are the 15-day option some pages use.
+  const months = Number(text.replace(",", "."));
+  if (Number.isFinite(months) && months > 0) {
+    if (Math.abs(months - 0.5) < 1e-9 || months === 15) return "15 дена";
+    if (months === 1) return "1 месец";
+    if (months === 3) return "3 месеца";
+  }
+  return "";
+}
+
 
 // Which of the two PDFs is the policy (same rule pdfFields.js reads the policy
 // number with). Re-exported here so the flow code has one import for the scrape
@@ -74,14 +125,100 @@ export function extractInsuranceRecord(snapshot) {
     const name = String((input && input.name) || "").trim();
     const key = EXACT_NAMES[name];
     if (!key) continue;
-    // The period select's VALUE is the number of months; its visible text
-    // ("1 месеца") is only a label. Every other field is read as the worker
-    // sees it (a selected option's text).
-    const value =
-      name === "border.ValidityMonths"
-        ? String(input.value == null ? "" : input.value).trim()
-        : inputValue(input);
-    if (value) record[key] = value;
+    // A radio/checkbox is only read when it is ticked.
+    if (
+      (input.type === "radio" || input.type === "checkbox") &&
+      input.state !== "checked"
+    ) {
+      continue;
+    }
+    // The period select's VALUE may be the number of months or the chosen
+    // option's text ("1 AY"). Every other field is read as the worker sees it
+    // (a selected option's text).
+    const isPeriod = name === "border.ValidityMonths";
+    const value = isPeriod
+      ? String(input.value == null ? "" : input.value).trim() || inputValue(input)
+      : inputValue(input);
+    if (value) {
+      record[key] = value;
+      if (isPeriod) {
+        const duration =
+          durationFromPeriod(input.selectedText) || durationFromPeriod(value);
+        if (duration) record.Duration = duration;
+      }
+    }
+  }
+
+  // The period is not always on border.ValidityMonths. Match the visible
+  // "Период:" label (and its Turkish/English equivalents), preferring a select
+  // whose text/value really is a duration. A date label never carries these
+  // words, so it cannot be taken for the period.
+  if (!record.Duration) {
+    let best = null;
+    let bestScore = 0;
+    for (const input of inputs) {
+      if (!input || (input.tag && input.tag !== "select" && input.tag !== "input")) {
+        continue;
+      }
+      // A radio/checkbox period is only the one actually ticked.
+      if (
+        (input.type === "radio" || input.type === "checkbox") &&
+        input.state !== "checked"
+      ) {
+        continue;
+      }
+      const text = normalize(
+        [input.label, input.near, input.name, input.id, input.placeholder].join(
+          " "
+        )
+      );
+      if (!text) continue;
+      if (!PERIOD_WORDS.some((word) => text.includes(word))) continue;
+      const duration =
+        durationFromPeriod(input.selectedText) || durationFromPeriod(input.value);
+      if (!duration) continue;
+      let score = 2;
+      if (input.tag === "select") score += 2;
+      if (text.includes("период")) score += 3;
+      if (score > bestScore) {
+        bestScore = score;
+        best = input;
+      }
+    }
+    if (best) {
+      const value =
+        String(best.value == null ? "" : best.value).trim() || inputValue(best);
+      if (value) record.ValidityMonths = value;
+      record.Duration =
+        durationFromPeriod(best.selectedText) || durationFromPeriod(best.value);
+    }
+  }
+
+  // Last resort: the label sits in one table cell and the value in the next
+  // ("Период:" | "1 AY"), with no <label> linking them. A row is only accepted
+  // when its text really names a unit, so a header row of bare numbers cannot
+  // become a duration; dates and prices never parse as one anyway.
+  if (!record.Duration && snapshot && Array.isArray(snapshot.tables)) {
+    for (const rows of snapshot.tables) {
+      for (const cells of rows || []) {
+        if (!Array.isArray(cells) || cells.length < 2) continue;
+        const text = normalize(cells.join(" "));
+        const labelled = PERIOD_WORDS.some((word) => text.includes(word));
+        const hasUnit =
+          /(ден|дни|дена|месец|месеца|месеци|\bday\b|\bdays\b|month|months|\bgün\b|\bgun\b|\bay\b)/.test(
+            text
+          );
+        if (!labelled || !hasUnit) continue;
+        const duration = cells
+          .map((cell) => durationFromPeriod(cell))
+          .find((value) => value);
+        if (duration) {
+          record.Duration = duration;
+          break;
+        }
+      }
+      if (record.Duration) break;
+    }
   }
 
   for (const [key, keywords] of NUMBER_TARGETS) {
@@ -116,11 +253,8 @@ export function extractInsuranceRecord(snapshot) {
   // match.
   if (record.ContractBegin) record.StartDate = record.ContractBegin;
   if (record.ValidityMonths && !record.Duration) {
-    const months = Number(String(record.ValidityMonths).replace(",", "."));
-    if (Number.isFinite(months) && months > 0) {
-      record.Duration = months === 1 ? "1 месец" : months === 3 ? "3 месеца" : "";
-      if (!record.Duration) delete record.Duration;
-    }
+    const duration = durationFromPeriod(record.ValidityMonths);
+    if (duration) record.Duration = duration;
   }
   if (record.VehicleKind && !record.Otomobil) record.Otomobil = record.VehicleKind;
 

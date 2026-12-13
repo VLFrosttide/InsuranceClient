@@ -98,21 +98,72 @@ check("a walk-in opens the portal, and the form opens after it", () => {
   );
 });
 
-check("a broker request keeps its lease while the portal is open", () => {
+check("a broker request opens the form first, in certificate mode", () => {
   const body = fnBody(BOARD, "openRequestInForm");
-  ok(body.includes("startBulinsRequestClaim(full)"), "the dashboard renews the lease");
-  ok(body.includes('mode: "request"'), "the view knows it is a request");
+  ok(
+    body.includes('localStorage.setItem("addInsuranceMode", "certificate")'),
+    "the certificate picker is switched on for a request too"
+  );
   ok(body.includes("requestBulinsValues(full)"), "the broker's values are handed over");
   ok(
-    body.includes("releaseBulinsRequestClaim();"),
-    "a view that never opened gives the lease back"
+    body.includes('localStorage.setItem("bulinsPrefill"'),
+    "the portal prefill travels with the form"
   );
-  const renew = fnBody(BOARD, "renewBulinsRequestClaim");
-  ok(renew.includes("/claim"), "the lease endpoint");
-  ok(renew.includes('method: "POST"'), "renewed with a POST");
   ok(
-    BOARD.includes("const REQUEST_VIEW_RENEW_MS = 60000;"),
-    "renewed every minute (the lease lasts three)"
+    body.includes('LoadNewPage("renderer/AddInsurance/AddInsurance.html")'),
+    "the form opens before the portal"
+  );
+  ok(!body.includes("window.bridge.BulinsOpen({"), "the portal waits for the certificate");
+  ok(
+    !body.includes("startBulinsRequestClaim(full)"),
+    "the dashboard does not keep a lease for a page it has left"
+  );
+  ok(
+    FORM.includes("startRequestClaim();"),
+    "the form holds and renews the request's lease"
+  );
+});
+
+check("the attachments themselves are the certificate picker", () => {
+  ok(
+    FORM.includes("let certificatePicking = CERTIFICATE_MODE;"),
+    "the picker mode can give way to the ordinary form"
+  );
+  const attachment = fnBody(FORM, "renderEmailAttachment");
+  ok(
+    attachment.includes('certificateKey("email", att.id)'),
+    "an email attachment is a certificate candidate"
+  );
+  ok(
+    attachment.includes('selectCertificate("email", att)'),
+    "clicking the attachment chooses it"
+  );
+  ok(
+    attachment.includes("attachment-certificate-print"),
+    "its Print button is the blue choice button"
+  );
+  const requestFile = fnBody(FORM, "requestDocumentRow");
+  ok(
+    requestFile.includes('certificateKey("request", document.id)'),
+    "a request file is a certificate candidate"
+  );
+  ok(
+    requestFile.includes('selectCertificate("request", document)'),
+    "clicking it chooses it"
+  );
+  const setup = fnBody(FORM, "setupCertificateMode");
+  ok(!setup.includes('type: "radio"'), "there is no separate radio list");
+  ok(setup.includes("certificateChoiceBytes"), "the blue button prints the chosen file");
+  ok(setup.includes("certificateConfirmedKey"), "the chosen file is marked as the correct one");
+  ok(
+    setup.includes("window.bridge.BulinsOpen(bulinsSwitchContext())"),
+    "a request goes back to the portal with its lease and values"
+  );
+  const viewerPrint = fnBody(FORM, "printViewerImage");
+  ok(
+    viewerPrint.includes("certificatePicking &&") &&
+      viewerPrint.includes("certificateOpenHandler({ print: true })"),
+    "the viewer's blue Print button also accepts the certificate"
   );
 });
 
@@ -172,6 +223,10 @@ check("a scan is queued, and asked about - never forced", () => {
 
 check("the certificate is printed for real, with a way past a broken printer", () => {
   ok(FORM.includes("const PRINT_CERTIFICATE_FOR_REAL = true;"), "printing is on");
+  ok(
+    FORM.includes("return wanted && !!(PendingEmail || PendingRequest);"),
+    "requests use the same certificate picker"
+  );
   const body = fnBody(FORM, "setupCertificateMode");
   ok(body.includes("pickCert.openWithoutPrint"), "the escape hatch exists");
   ok(body.includes("pickCert.fillMyself"), "the in-app form stays reachable");
@@ -491,8 +546,18 @@ check("the portal downloads are tracked and only two PDFs complete the visit", (
 check("the office's non-Turk tick lives on the portal's client page", () => {
   ok(FIELDS.includes('id = "__insurance_nonturk__"'), "a real checkbox is injected");
   ok(
-    FIELDS.includes('document.getElementById("border_ClientAddress")'),
-    "it sits by the client's address"
+    FIELDS.includes('[name="border.Country.ID"]') &&
+      FIELDS.includes('"border_Country_ID"'),
+    "it is placed by the country field"
+  );
+  ok(
+    FIELDS.indexOf("border.Country.ID") <
+      FIELDS.indexOf('document.getElementById("border_ClientAddress")'),
+    "the country field is tried before the old address fallback"
+  );
+  ok(
+    FIELDS.includes("aboveCountry ? row : row.nextSibling"),
+    "the tick is inserted above the country row"
   );
   ok(FIELDS.includes("box.checked = nonTurkValue"), "the visit's value is restored");
   ok(FIELDS.includes("window.bulinsBridge.nonTurk"), "its value goes over the bridge");

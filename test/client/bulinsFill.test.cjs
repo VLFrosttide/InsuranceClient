@@ -68,6 +68,13 @@ function fakePage() {
         child.parentNode = this;
         return child;
       },
+      insertBefore(child, before) {
+        const index = before ? this.children.indexOf(before) : -1;
+        if (index >= 0) this.children.splice(index, 0, child);
+        else this.children.push(child);
+        child.parentNode = this;
+        return child;
+      },
       append(...kids) {
         kids.forEach((kid) => this.appendChild(kid));
       },
@@ -126,7 +133,9 @@ function fakePage() {
         return find(node);
       },
       closest(selector) {
-        if (String(selector).includes("label")) return null;
+        const name = String(selector);
+        if (name.includes("label")) return null;
+        if (name.includes("tr") && this.__tr) return this.__tr;
         return this.__cell || null;
       },
       getBoundingClientRect() {
@@ -421,6 +430,30 @@ function fakePage() {
     vm.runInNewContext(script2, second.sandbox);
     eq(vehicle2.value, "A", "the matching option is picked");
   });
+  await check("the period select is found by 'Период:' and takes the portal's option", async () => {
+    const durationTarget = FILL_TARGETS.find(([key]) => key === "Duration");
+    ok(durationTarget, "the duration is in the target table");
+    ok(durationTarget[1].includes("период"), "the portal's Bulgarian label is listed");
+    ok(durationTarget[1].includes("validity"), "the portal's Validity name is listed");
+
+    const page = fakePage();
+    const period = page.makeInput("Период:", {
+      tag: "select",
+      options: [
+        { value: "", text: "--- изберете ---" },
+        { value: "1", text: "1 AY" },
+        { value: "3", text: "3 AY" },
+        { value: "15", text: "15 GÜN" },
+      ],
+    });
+    runOverlay(
+      page,
+      overlayPayload({ fields: { Duration: "3 месеца" } }, { fill: true })
+    );
+    eq(period.value, "3", "the Turkish option is chosen");
+  });
+
+
 
   await check("the country select takes the Bulgarian name the broker sent", async () => {
     const countryTarget = FILL_TARGETS.find(([key]) => key === "Country");
@@ -443,6 +476,30 @@ function fakePage() {
     vm.runInNewContext(script, page.sandbox);
     eq(country.value, "Турция", "the Bulgarian option is picked");
   });
+  await check("the non-Turk tick is inserted above the country row", async () => {
+    const page = fakePage();
+    const tbody = page.document.createElement("tbody");
+    const row = page.document.createElement("tr");
+    tbody.appendChild(row);
+    const country = page.makeInput("ДЪРЖАВА:", {
+      tag: "select",
+      options: [{ value: "", text: "--- изберете ---" }],
+    });
+    country.id = "border_Country_ID";
+    country.__tr = row;
+    row.appendChild(country);
+
+    runOverlay(page, overlayPayload({ mode: "walkin" }, { fill: false }));
+
+    ok(tbody.children[0] !== row, "a new row comes first");
+    ok(tbody.children[1] === row, "the country row follows it");
+    ok(
+      page.document.getElementById("__insurance_nonturk__"),
+      "the checkbox is in the new row"
+    );
+  });
+
+
 
   await check("a broker request opens with its info collapsed, the other flows shown", async () => {
     const labels = {
