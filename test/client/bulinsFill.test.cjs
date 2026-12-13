@@ -1459,6 +1459,88 @@ function fakePage() {
     eq(calls[0], { username: "office", password: "secret" });
   });
 
+  await check("the saved walk-in page shows the charge and the payment choice", async () => {
+    const page = fakePage();
+    page.sandbox.setInterval = () => 1;
+    page.sandbox.clearInterval = () => {};
+    const payments = [];
+    page.sandbox.window.bulinsBridge = {
+      onDownloads: () => () => {},
+      complete: () => {},
+      download: () => {},
+      payment: (value) => payments.push(value),
+    };
+    runOverlay(
+      page,
+      overlayPayload(
+        { mode: "walkin" },
+        {
+          fill: false,
+          ready: true,
+          issued: true,
+          downloads: { policy: true, invoice: true },
+          charge: { known: true, amount: 45, currency: "EUR", cardFee: 2 },
+          payment: "Cash",
+        }
+      )
+    );
+
+    const amount = page.document.getElementById("chargeAmount");
+    const cash = page.document.getElementById("payCash");
+    const card = page.document.getElementById("payCard");
+    ok(amount && cash && card, "the charge row exists");
+    eq(amount.textContent, "45.00 €", "the branch price");
+    eq(cash.getAttribute("aria-checked"), "true", "cash is selected");
+    eq(card.getAttribute("aria-checked"), "false", "card is not");
+
+    card.click();
+    eq(amount.textContent, "47.00 €", "the +2 is added for card");
+    eq(card.getAttribute("aria-checked"), "true", "the choice moved to card");
+    eq(cash.getAttribute("aria-checked"), "false", "cash is no longer selected");
+    eq(payments, ["Card"], "the choice is reported to the app");
+    eq(page.document.getElementById("chargeFee").textContent.includes("+2"), true, "the fee is named");
+  });
+
+  await check("an email/request saved page shows no price and no payment buttons", async () => {
+    const page = fakePage();
+    page.sandbox.setInterval = () => 1;
+    page.sandbox.clearInterval = () => {};
+    page.sandbox.window.bulinsBridge = {
+      onDownloads: () => () => {},
+      complete: () => {},
+      download: () => {},
+      payment: () => {},
+    };
+    runOverlay(
+      page,
+      overlayPayload(
+        { mode: "email" },
+        {
+          fill: false,
+          ready: true,
+          issued: true,
+          downloads: { policy: true, invoice: true },
+          charge: { known: true, amount: 45, currency: "EUR", cardFee: 2 },
+        }
+      )
+    );
+    eq(page.document.getElementById("chargeBox"), null, "no charge row");
+    eq(page.document.getElementById("payCash"), null, "no cash button");
+    ok(page.document.getElementById("completeButton"), "the completion button still exists");
+  });
+
+  await check("the last blank series is typed into an empty Серия field", async () => {
+    const page = fakePage();
+    const series = page.makeInput("Серия:", { name: "border.Series" });
+    runOverlay(page, overlayPayload({}, { fill: false, ready: true, series: "10" }));
+    eq(series.value, "10", "the remembered series is typed in");
+
+    const second = fakePage();
+    const typed = second.makeInput("Серия:", { name: "border.Series", value: "7" });
+    runOverlay(second, overlayPayload({}, { fill: false, ready: true, series: "10" }));
+    eq(typed.value, "7", "a value the worker typed is never overwritten");
+  });
+
   console.log(`\nbulinsFill: ${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 

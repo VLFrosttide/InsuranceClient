@@ -1343,6 +1343,9 @@ const I18N = {
     "bulinsScan.completeHint": "Downloaded PDFs: {n}/2",
     "bulinsScan.completeReady": "Both PDFs are downloaded",
     "bulinsScan.completeWaiting": "Download the two PDFs first",
+    "bulinsScan.charge": "To charge",
+    "bulinsScan.chargeUnavailable": "—",
+    "bulinsScan.cardFee": "includes +2 € card fee",
     // The way back to the portal from the add-insurance form, and the names of
     // the values the portal lists that the request form has no label for.
     "add.openBulins": "Bulins →",
@@ -1361,6 +1364,8 @@ const I18N = {
     "scans.queued": "A scan is waiting; finish what you are doing first.",
     "scans.openConfirm": "Open the walk-in form for the scanned document?",
     "scans.unreadable": "The scan could not be read.",
+    "scans.unreadableOpened":
+      "The scan could not be read — the walk-in form is open; fill it in by hand.",
     "add.emailLost":
       "This email is no longer reserved for you: it was taken by another worker or handled while you were disconnected.",
     "add.conversationHistory": "Conversation",
@@ -2971,6 +2976,9 @@ const I18N = {
     "bulinsScan.completeHint": "Изтеглени PDF: {n}/2",
     "bulinsScan.completeReady": "Двата PDF са изтеглени",
     "bulinsScan.completeWaiting": "Изтегли двата PDF първо",
+    "bulinsScan.charge": "За плащане",
+    "bulinsScan.chargeUnavailable": "—",
+    "bulinsScan.cardFee": "вкл. +2 € такса карта",
     // Пътят обратно към портала от формата за застраховка, и имената на
     // стойностите, за които формата за заявка няма етикет.
     "add.openBulins": "Bulins →",
@@ -2989,6 +2997,8 @@ const I18N = {
     "scans.queued": "Има чакащ скан; първо довършете текущото.",
     "scans.openConfirm": "Да се отвори ли формата за сканирания документ?",
     "scans.unreadable": "Сканът не можа да бъде прочетен.",
+    "scans.unreadableOpened":
+      "Сканът не можа да бъде прочетен — формата за клиент е отворена; попълнете я ръчно.",
     "add.emailLost":
       "Този имейл вече не е запазен за вас: бил е взет от друг служител или обработен, докато връзката беше прекъсната.",
     "add.conversationHistory": "Разговор",

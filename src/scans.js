@@ -837,12 +837,17 @@ export class ScanWatcher {
     pollMs = 5000,
     onScan = null,
     onError = null,
+    // Files already in the folder when the app starts are normally old and must
+    // not open a form. Main passes a short window so a scan made while the app
+    // was starting (or just before it opened) is still picked up.
+    startupGraceMs = 0,
   }) {
     this.dir = dir;
     // Where the recognised text goes: next to the scans folder by default.
     this.outFile = outFile;
     this.recognize = recognize;
     this.log = log;
+    this.startupGraceMs = Math.max(0, Number(startupGraceMs) || 0);
     // A scan counts as complete once its size held steady for this long.
     this.settleMs = settleMs;
     this.settleTimeoutMs = 2 * 60 * 1000;
@@ -878,11 +883,24 @@ export class ScanWatcher {
 
   // Remember what is already in the folder: those files are old, and an old scan
   // must never open a form. Used on start and whenever the folder is re-created.
+  // With a startup grace window, a file written moments ago is left unseen, so
+  // the normal scan pass picks it up.
   rememberExisting() {
+    const now = Date.now();
     this.seen.clear();
     for (const name of this.list()) {
       const sig = this.signature(name);
-      if (sig) this.seen.set(name, sig);
+      if (!sig) continue;
+      if (this.startupGraceMs > 0) {
+        let mtime = 0;
+        try {
+          mtime = fs.statSync(path.join(this.dir, name)).mtimeMs;
+        } catch {
+          mtime = 0;
+        }
+        if (mtime && now - mtime <= this.startupGraceMs) continue;
+      }
+      this.seen.set(name, sig);
     }
   }
 
@@ -924,6 +942,9 @@ export class ScanWatcher {
     this.stopped = false;
     this.rememberExisting();
     this.attach();
+    // A file written within the grace window was left unseen; the normal pass
+    // reads it now instead of ignoring it as an old scan.
+    if (this.startupGraceMs > 0) this.scan();
 
     if (this.pollMs > 0) {
       this.pollTimer = setInterval(() => this.tick(), this.pollMs);
@@ -1045,12 +1066,18 @@ export class ScanWatcher {
       });
       await this.save(pages);
 
-      // What the scan gives the form. A scan with no readable text opens
-      // nothing: an empty walk-in form would only be in the worker's way.
+      // What the scan gives the form. Even a page with no readable text opens a
+      // walk-in form (blank, with the scan file): the worker scanned it to start
+      // the flow, so the paper must not be silently dropped.
       const scan = scanRecord(pages);
-      if (this.onScan && scan.text) {
+      if (this.onScan) {
         try {
-          this.onScan({ file, name, ...scan });
+          this.onScan({
+            file,
+            name,
+            ...scan,
+            unreadable: !scan.text,
+          });
         } catch (err) {
           this.log.error(`[Scans] The scan handler failed for "${name}":`, err);
         }
@@ -1060,7 +1087,11 @@ export class ScanWatcher {
       this.log.error(`[Scans] OCR failed for "${name}":`, err);
       if (this.onError) {
         try {
-          this.onError({ file, name, error: err });
+          this.onError({
+            file,
+            name,
+            error: String((err && err.message) || err),
+          });
         } catch (handlerError) {
           this.log.error("[Scans] The scan error handler failed:", handlerError);
         }

@@ -84,6 +84,12 @@ const CONTRACT_PAGE = {
   inputs: [
     {
       tag: "input",
+      label: "Серия:",
+      name: "border.Series",
+      value: "FA",
+    },
+    {
+      tag: "input",
       label: "Начална дата на валидност:",
       name: "contract.ContractBegin",
       value: "19.11.2026",
@@ -150,6 +156,7 @@ const CLIENT_PAGE = {
     eq(record.ContractEnd, "19.12.2026", "end");
     eq(record.StartDate, "19.11.2026", "the form start date is the contract one");
     eq(record.Duration, "1 месец", "the period is the form option");
+    eq(record.BlancSeries, "FA", "the blank series is remembered for the next policy");
   });
   await check("the period is found by its 'Период:' label, whatever its name", () => {
     const record = extractInsuranceRecord({

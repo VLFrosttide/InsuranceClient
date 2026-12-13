@@ -2470,13 +2470,19 @@ let scanWatcher = null;
 // time; anything older than the TTL is dropped, so a scan from an hour ago never
 // pops a form under the worker.
 const PENDING_SCAN_MAX = 5;
-const PENDING_SCAN_TTL_MS = 10 * 60 * 1000;
+// A scan is kept until its policy is saved (or the file is removed). The
+// dashboard opens it by itself; the entry is not taken out of the queue at
+// open, so an abandoned walk-in can be offered again.
+const PENDING_SCAN_TTL_MS = 2 * 60 * 60 * 1000;
 let pendingScans = [];
 let pendingScanSeq = 0;
 
 function TrimPendingScans() {
   const cutoff = Date.now() - PENDING_SCAN_TTL_MS;
-  pendingScans = pendingScans.filter((scan) => scan.at >= cutoff);
+  pendingScans = pendingScans.filter(
+    (scan) =>
+      scan.at >= cutoff && (!scan.file || fs.existsSync(String(scan.file)))
+  );
   if (pendingScans.length > PENDING_SCAN_MAX) {
     pendingScans = pendingScans.slice(-PENDING_SCAN_MAX);
   }
@@ -2504,10 +2510,20 @@ async function DeleteScanFile(file) {
   for (let attempt = 1; attempt <= 8; attempt += 1) {
     try {
       await fs.promises.unlink(target);
+      // The policy this scan produced is saved: its queue entry must not open a
+      // second form later.
+      pendingScans = pendingScans.filter(
+        (scan) => String(scan.file || "") !== target
+      );
       console.log(`[Scans] Removed the scan of a saved insurance: ${target}`);
       return { ok: true };
     } catch (err) {
-      if (err && err.code === "ENOENT") return { ok: true };
+      if (err && err.code === "ENOENT") {
+        pendingScans = pendingScans.filter(
+          (scan) => String(scan.file || "") !== target
+        );
+        return { ok: true };
+      }
       if (attempt === 8) {
         console.error("[Scans] Failed to remove the scan:", err);
         return { ok: false, error: String((err && err.message) || err) };
@@ -2518,12 +2534,104 @@ async function DeleteScanFile(file) {
   return { ok: true };
 }
 
+// A small, bounded log next to the other diagnostics. A scan that does not open
+// a form is otherwise invisible: this records what the watcher read, what was
+// broadcast, and (from the dashboard) which gate stopped the flow.
+const SCAN_LOG_MAX_BYTES = 1024 * 1024;
+function LogScan(message) {
+  const line = `${new Date().toISOString()} ${message}\n`;
+  console.log(`[Scans] ${message}`);
+  try {
+    const dir = path.join(app.getPath("userData"), "logs");
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, "scans.log");
+    try {
+      if (fs.statSync(file).size > SCAN_LOG_MAX_BYTES) fs.writeFileSync(file, "");
+    } catch {
+      // First write, or a file another process removed.
+    }
+    fs.appendFileSync(file, line, "utf8");
+  } catch (err) {
+    // Logging must never break the scan flow.
+  }
+}
+
+/** The MIME type of a scan the popup can show. */
+function ScanFileMimeType(filename) {
+  const ext = path.extname(String(filename || "")).toLowerCase();
+  if (ext === ".pdf") return "application/pdf";
+  if (ext === ".png") return "image/png";
+  if (ext === ".bmp") return "image/bmp";
+  if (ext === ".tif" || ext === ".tiff") return "image/tiff";
+  return "image/jpeg";
+}
+
+/** The scan window's toolbar words, in both languages (the app's own toggle is
+ *  renderer state, which main does not read here). */
+function ScanWindowLabels() {
+  return {
+    zoomIn: "Увеличи / Zoom in",
+    zoomOut: "Намали / Zoom out",
+    resetZoom: "Нулирай мащаба / Reset zoom",
+    fit: "Побери / Fit",
+    print: "Принтирай / Print",
+  };
+}
+
+/**
+ * Show a newly scanned file beside the app, with the same zoom/pan viewer as a
+ * broker attachment. Only a file inside Desktop\Scans is ever read.
+ */
+async function OpenScanWindow(file, name) {
+  try {
+    const root = path.resolve(path.join(app.getPath("desktop"), "Scans"));
+    const target = path.resolve(String(file || ""));
+    const relative = path.relative(root, target);
+    if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
+      return { ok: false, error: "Not a scan file." };
+    }
+    if (!SCAN_EXTENSIONS.has(path.extname(target).toLowerCase())) {
+      return { ok: false, error: "Not a scan file." };
+    }
+    const stat = await fs.promises.stat(target);
+    if (stat.size > 50 * 1024 * 1024) {
+      LogScan(`"${name || path.basename(target)}" is too big for the side window.`);
+      return { ok: false, error: "The scan is too big to preview." };
+    }
+    const base64 = (await fs.promises.readFile(target)).toString("base64");
+    const filename = path.basename(target) || String(name || "scan");
+    const result = await ShowAttachmentWindow({
+      filename,
+      mimeType: ScanFileMimeType(filename),
+      base64,
+      labels: ScanWindowLabels(),
+      // The scanned document stays beside the app across page switches; the
+      // worker can still read it while finishing the policy in the form.
+      persistent: true,
+    });
+    LogScan(
+      `"${filename}" side window: ${result && result.ok ? "opened" : "failed"}.`
+    );
+    return result;
+  } catch (err) {
+    LogScan(
+      `"${name || file}" side window failed: ${String(
+        (err && err.message) || err
+      )}`
+    );
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+}
+
 const SetupScans = () => {
   try {
     const desktop = app.getPath("desktop");
     scanWatcher = new ScanWatcher({
       dir: path.join(desktop, "Scans"),
       outFile: path.join(desktop, "OCRScans.txt"),
+      // A scan made moments before the app finished starting is still opened;
+      // anything older is treated as an old file.
+      startupGraceMs: 2 * 60 * 1000,
       onScan: (scan) => {
         pendingScanSeq += 1;
         const entry = {
@@ -2534,12 +2642,36 @@ const SetupScans = () => {
         pendingScans.push(entry);
         TrimPendingScans();
         const filled = Object.keys(scan.fields || {}).length;
-        console.log(`[Scans] "${scan.name}" is ready for the walk-in form (${filled} field(s)).`);
+        LogScan(
+          `"${scan.name}" read (${filled} field(s), ${scan.unreadable ? "no text" : "text"}).`
+        );
+        // The form may open first; the scan window is created after it, so the
+        // paper stays visible beside the portal.
         BroadcastToWindows("ScanCaptured", entry);
+        void OpenScanWindow(scan.file, scan.name);
       },
       onError: (info) => {
-        console.error(`[Scans] "${info.name}" could not be read.`);
-        BroadcastToWindows("ScanFailed", { name: info.name });
+        // The document could not be read, but it is still a new scan: show it
+        // and open a blank walk-in form, so the worker can type it by hand.
+        pendingScanSeq += 1;
+        const entry = {
+          file: info.file || "",
+          name: info.name || "scan",
+          fields: {},
+          suspicious: [],
+          hint: [],
+          rows: [],
+          text: "",
+          unreadable: true,
+          error: info.error || "",
+          id: `${Date.now()}-${pendingScanSeq}`,
+          at: Date.now(),
+        };
+        pendingScans.push(entry);
+        TrimPendingScans();
+        LogScan(`"${entry.name}" could not be read: ${entry.error}`);
+        BroadcastToWindows("ScanCaptured", entry);
+        void OpenScanWindow(entry.file, entry.name);
       },
     });
     scanWatcher.start();
@@ -2561,6 +2693,15 @@ ipcMain.handle("ScansTakePending", (event, id) => {
   const index = pendingScans.findIndex((scan) => scan.id === id);
   if (index === -1) return null;
   return pendingScans.splice(index, 1)[0];
+});
+
+// The dashboard started this scan's walk-in: keep the entry alive while the
+// worker is in the portal (it is not removed until the policy is saved).
+ipcMain.handle("ScansTouchPending", (event, id) => {
+  TrimPendingScans();
+  const entry = pendingScans.find((scan) => scan.id === id);
+  if (entry) entry.at = Date.now();
+  return { ok: Boolean(entry) };
 });
 
 ipcMain.handle("ScansDismissPending", (event, id) => {
@@ -2587,7 +2728,9 @@ ipcMain.on("LoadPage", (event, page) => {
   // the form belong to the same page and go with it.
   CloseCertificateWindow();
   CloseEmailInfoWindow();
-  CloseAttachmentWindows();
+  // Broker attachments belong to the page that opened them; a scan window is
+  // the document itself and stays until the worker closes it.
+  CloseAttachmentWindows(true);
   win.loadFile(page);
 });
 
@@ -2674,8 +2817,14 @@ const SetupBulins = () => {
   ipcMain.handle("BulinsGetState", () => bulins.getState());
   ipcMain.handle("BulinsListScrapes", (event, limit) => bulins.listScrapes(limit));
   // The explicit end of the visit: only the worker's click on "Mark as
-  // completed" finishes it, and only with both PDFs downloaded.
-  ipcMain.handle("BulinsComplete", () => bulins.complete());
+  // completed" finishes it, and only with both PDFs downloaded. The Cash/Card
+  // choice travels with that click as a last, race-free update.
+  ipcMain.handle("BulinsComplete", (event, payment) => {
+    if (payment === "Card" || payment === "Cash") {
+      bulins.setPaymentType(payment);
+    }
+    return bulins.complete();
+  });
   // "Fill again" / "Clear filled" in the flow-info window. Only that window
   // may ask, and it acts on the portal page the visit is on.
   ipcMain.handle("BulinsInfoAction", (event, kind) => {
@@ -2691,6 +2840,15 @@ const SetupBulins = () => {
   // The office's non-Turk tick from the portal's client page.
   ipcMain.on("BulinsSetNonTurk", (event, value) =>
     bulins.setNonTurk(value === true)
+  );
+  // The branch walk-in tariff for the saved-page banner. The dashboard fetches
+  // it in the background while the portal opens.
+  ipcMain.on("BulinsSetPricing", (event, payload) =>
+    bulins.setPricing(payload)
+  );
+  // Cash / Card chosen on the portal's saved page.
+  ipcMain.on("BulinsSetPayment", (event, value) =>
+    bulins.setPaymentType(value)
   );
   // What the worker typed straight into the portal page. It is kept for the
   // rest of the visit, so moving between the portal's pages (and back to the
@@ -4090,7 +4248,14 @@ async function ShowAttachmentWindow(payload) {
   }
 
   const key = w.webContents.id;
-  attachmentWindows.set(key, { win: w, file, payload });
+  attachmentWindows.set(key, {
+    win: w,
+    file,
+    payload,
+    // A scan window belongs to the document, not to the page that opened it:
+    // it survives a page switch until the worker closes it.
+    persistent: payload.persistent === true,
+  });
   w.on("closed", () => {
     const entry = attachmentWindows.get(key);
     attachmentWindows.delete(key);
@@ -4126,11 +4291,26 @@ async function ShowAttachmentWindow(payload) {
   return { ok: true };
 }
 
-/** Close every attachment window and remove its temp file. */
-function CloseAttachmentWindows() {
+/** Close every attachment window and remove its temp file. A persistent scan
+ *  window is kept when the app only switches page (see LoadPage). */
+function CloseAttachmentWindows(keepPersistent = false) {
   const entries = Array.from(attachmentWindows.values());
   attachmentWindows.clear();
   for (const entry of entries) {
+    if (
+      keepPersistent &&
+      entry.persistent &&
+      entry.win &&
+      !entry.win.isDestroyed()
+    ) {
+      // Put it back: the map is keyed by webContents id, and the window stays.
+      try {
+        attachmentWindows.set(entry.win.webContents.id, entry);
+        continue;
+      } catch {
+        // The window went away meanwhile; its temp file is removed below.
+      }
+    }
     try {
       if (entry.win && !entry.win.isDestroyed()) entry.win.destroy();
     } catch (err) {

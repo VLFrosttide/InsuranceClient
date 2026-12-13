@@ -47,6 +47,9 @@ export const FILL_TARGETS = [
   ["OwnerAddress", ["adres", "address", "адрес"]],
   ["PolicyNumber", ["poliçe", "police", "policy", "полица"]],
   ["BlancNumber", ["blanc", "formul", "бланка"]],
+  // The blank series next to the policy number. It is typed from the last one
+  // the office used (see PAYLOAD.defaults.series), never from a scan.
+  ["BlancSeries", ["серия", "series", "seri"]],
   ["StartDate", ["başlangıç", "baslangic", "start", "valid from", "начало"]],
   ["Duration", ["süre", "sure", "duration", "period", "срок", "период", "validity", "months", "month"]],
   ["Otomobil", ["araç cinsi", "arac cinsi", "otomobil", "vehicle type", "вид"]],
@@ -75,6 +78,12 @@ const DEFAULT_LABELS = {
   completeReady: "Двата PDF са изтеглени / Both PDFs are downloaded",
   completeWaiting: "Изтегли двата PDF първо / Download the two PDFs first",
   nonTurk: "Не-турчин (+5 €) / Non-Turk (+5 €)",
+  payment: "Начин на плащане / Payment method",
+  cash: "В брой / Cash",
+  card: "С карта / Card",
+  charge: "За плащане / To charge",
+  chargeUnavailable: "—",
+  cardFee: "вкл. +2 € такса карта / includes +2 € card fee",
 };
 
 // The portal's own "the policy was successfully saved" page. It offers the two
@@ -132,10 +141,24 @@ export function overlayPayload(
     suggestions = null,
     autoLogin = null,
     autoLoginFailed = false,
+    charge = null,
+    payment = "Cash",
+    series = "",
   } = {}
 ) {
   const source = context && typeof context === "object" ? context : {};
   const saved = suggestions && typeof suggestions === "object" ? suggestions : {};
+  const amount =
+    charge && charge.amount !== null && charge.amount !== undefined
+      ? Number(charge.amount)
+      : NaN;
+  const cardFee = charge && Number(charge.cardFee);
+  const chargePayload = {
+    known: Boolean(charge && charge.known === true && Number.isFinite(amount)),
+    amount: Number.isFinite(amount) ? amount : null,
+    currency: charge && charge.currency === "TRY" ? "TRY" : "EUR",
+    cardFee: Number.isFinite(cardFee) && cardFee >= 0 ? cardFee : 2,
+  };
   const login =
     autoLogin && autoLogin.username && autoLogin.password
       ? {
@@ -182,6 +205,11 @@ export function overlayPayload(
     },
     // The office's own non-Turk tick, kept for the whole visit.
     nonTurk: source.nonTurk === true,
+    // What the worker collects on the saved page. Walk-ins only (the controller
+    // sends null for an email or a broker request). `known: false` means no
+    // tariff could be read: the banner shows a dash, never a guessed price.
+    charge: chargePayload,
+    payment: payment === "Card" ? "Card" : "Cash",
     // Client names/addresses the worker entered before (this PC only). The
     // script offers them in a small dropdown, but never forces a value.
     suggestions: {
@@ -199,6 +227,8 @@ export function overlayPayload(
       coupe: DEFAULT_COUPE,
       seats: DEFAULT_SEATS,
       seatChoices: SEAT_CHOICES,
+      // The blank series last used at this branch (see ./bulinsSeries.js).
+      series: String(series == null ? "" : series).slice(0, 40),
     },
     labels: {
       ...DEFAULT_LABELS,
@@ -1327,6 +1357,24 @@ export const OVERLAY_SCRIPT = String.raw`
       }
     };
 
+    // The blank series the office used last (per branch, kept by the app). It
+    // is typed only into the still-empty Серия field; a value the worker typed
+    // always wins, and a field the worker cleared stays empty on this page.
+    var applySeriesDefault = function () {
+      var series =
+        PAYLOAD.defaults && PAYLOAD.defaults.series
+          ? String(PAYLOAD.defaults.series)
+          : "";
+      if (!series) return;
+      var el = findByNameOrTarget("border.Series", "BlancSeries");
+      if (!el || !fillable(el) || !visible(el)) return;
+      if (!fieldIsEmpty(el)) return;
+      if (!setValue(el, series, "BlancSeries")) return;
+      try {
+        el.setAttribute("data-insurance-series", "1");
+      } catch (e) {}
+    };
+
     // ------------------------------------------------------------------
     // The portal's own error page. "Object reference not set to an instance of
     // an object" is a server-side .NET NullReferenceException; once it is on
@@ -2352,6 +2400,71 @@ export const OVERLAY_SCRIPT = String.raw`
     var completeBanner = shadow.getElementById("completeBanner");
     var completeButton = shadow.getElementById("completeButton");
     var completeHint = shadow.getElementById("completeHint");
+    var chargeBox = shadow.getElementById("chargeBox");
+    var chargeAmount = shadow.getElementById("chargeAmount");
+    var chargeFee = shadow.getElementById("chargeFee");
+    var payCash = shadow.getElementById("payCash");
+    var payCard = shadow.getElementById("payCard");
+    // The worker's choice lives on the shadow root, so a second injection on
+    // the same page (pricing arriving late, a re-read) keeps it.
+    var paymentChoice =
+      shadow.__insurancePayment ||
+      (PAYLOAD.payment === "Card" ? "Card" : "Cash");
+    shadow.__insurancePayment = paymentChoice;
+
+    var styleChoice = function (button, selected) {
+      if (!button) return;
+      button.style.background = selected ? "#4f8cff" : "transparent";
+      button.style.color = selected ? "#fff" : "#e8ecf3";
+      button.style.borderColor = selected ? "#4f8cff" : "#3a4250";
+      try {
+        button.setAttribute("aria-checked", selected ? "true" : "false");
+      } catch (e) {}
+    };
+
+    var renderCharge = function () {
+      var walkin = PAYLOAD.mode === "walkin" || PAYLOAD.mode === "";
+      if (!walkin) {
+        if (chargeBox) chargeBox.style.display = "none";
+        return;
+      }
+      if (!chargeBox) return;
+      chargeBox.style.display = "block";
+      var charge = PAYLOAD.charge || {};
+      var known = charge.known === true && charge.amount != null;
+      var amount = known ? Number(charge.amount) : 0;
+      var cardFee = known ? Number(charge.cardFee) || 0 : 0;
+      if (paymentChoice === "Card") amount += cardFee;
+      var symbol = charge.currency === "TRY" ? "TRY" : "€";
+      if (chargeAmount) {
+        chargeAmount.textContent = known
+          ? amount.toFixed(2) + " " + symbol
+          : PAYLOAD.labels.chargeUnavailable || "—";
+      }
+      if (chargeFee) {
+        chargeFee.textContent =
+          known && paymentChoice === "Card"
+            ? PAYLOAD.labels.cardFee || ""
+            : "";
+      }
+      styleChoice(payCash, paymentChoice !== "Card");
+      styleChoice(payCard, paymentChoice === "Card");
+    };
+
+    var choosePayment = function (value) {
+      paymentChoice = value === "Card" ? "Card" : "Cash";
+      shadow.__insurancePayment = paymentChoice;
+      renderCharge();
+      if (
+        window.bulinsBridge &&
+        typeof window.bulinsBridge.payment === "function"
+      ) {
+        try {
+          window.bulinsBridge.payment(paymentChoice);
+        } catch (e) {}
+      }
+    };
+
     var renderComplete = function () {
       if (!completeBanner) return;
       completeBanner.style.display = PAYLOAD.issued ? "block" : "none";
@@ -2374,6 +2487,7 @@ export const OVERLAY_SCRIPT = String.raw`
         completeButton.style.opacity = count < 2 ? "0.55" : "1";
         completeButton.style.cursor = count < 2 ? "default" : "pointer";
       }
+      renderCharge();
     };
     if (PAYLOAD.issued && !completeBanner) {
       completeBanner = document.createElement("div");
@@ -2395,6 +2509,62 @@ export const OVERLAY_SCRIPT = String.raw`
       completeHint.style.cssText =
         "font-size:12px;color:#9aa3b2;margin-bottom:8px;";
 
+      // What a walk-in collects, and how. An email policy or a broker request
+      // shows neither (their price is not the worker's to read).
+      if (PAYLOAD.mode === "walkin" || PAYLOAD.mode === "") {
+        chargeBox = document.createElement("div");
+        chargeBox.id = "chargeBox";
+        chargeBox.style.cssText =
+          "margin:2px 0 10px;padding-top:8px;border-top:1px solid #3a4250;";
+
+        var chargeLabel = document.createElement("div");
+        chargeLabel.textContent = PAYLOAD.labels.charge || "To charge";
+        chargeLabel.style.cssText =
+          "font-size:11px;color:#9aa3b2;text-transform:uppercase;" +
+          "letter-spacing:.4px;";
+
+        chargeAmount = document.createElement("div");
+        chargeAmount.id = "chargeAmount";
+        chargeAmount.style.cssText =
+          "font-size:24px;font-weight:700;color:#e8ecf3;margin:2px 0;";
+
+        chargeFee = document.createElement("div");
+        chargeFee.id = "chargeFee";
+        chargeFee.style.cssText = "font-size:11px;color:#9aa3b2;min-height:14px;";
+
+        var payRow = document.createElement("div");
+        payRow.style.cssText = "display:flex;gap:8px;margin-top:6px;";
+        var makePayButton = function (id, text) {
+          var button = document.createElement("button");
+          button.id = id;
+          button.type = "button";
+          button.textContent = text;
+          button.setAttribute("role", "radio");
+          button.setAttribute("aria-checked", "false");
+          button.style.cssText =
+            "flex:1;padding:7px 10px;border:1px solid #3a4250;border-radius:999px;" +
+            "background:transparent;color:#e8ecf3;font-size:13px;font-weight:600;" +
+            "cursor:pointer;";
+          return button;
+        };
+        payCash = makePayButton("payCash", PAYLOAD.labels.cash || "Cash");
+        payCard = makePayButton("payCard", PAYLOAD.labels.card || "Card");
+        payCash.addEventListener("click", function () {
+          choosePayment("Cash");
+        });
+        payCard.addEventListener("click", function () {
+          choosePayment("Card");
+        });
+        payRow.appendChild(payCash);
+        payRow.appendChild(payCard);
+
+        chargeBox.appendChild(chargeLabel);
+        chargeBox.appendChild(chargeAmount);
+        chargeBox.appendChild(chargeFee);
+        chargeBox.appendChild(payRow);
+        completeBanner.appendChild(chargeBox);
+      }
+
       completeButton = document.createElement("button");
       completeButton.id = "completeButton";
       completeButton.type = "button";
@@ -2406,7 +2576,7 @@ export const OVERLAY_SCRIPT = String.raw`
         if (downloadCount() < 2) return;
         if (window.bulinsBridge && typeof window.bulinsBridge.complete === "function") {
           try {
-            window.bulinsBridge.complete();
+            window.bulinsBridge.complete(paymentChoice);
           } catch (e) {}
         }
       });
@@ -2506,6 +2676,7 @@ export const OVERLAY_SCRIPT = String.raw`
         applyAutoLogin();
         applyDeclaration();
         applyCountryDefault();
+        applySeriesDefault();
         applyRememberMe();
         applyVehicleDefaults();
         applySuggestionPickers();

@@ -31,6 +31,13 @@ import {
   sessionExpiresAt,
 } from "./bulinsSession.js";
 import { BulinsCredentialStore } from "./bulinsCredentials.js";
+import { chargeForRecord } from "./bulinsPrice.js";
+import {
+  normalizeSeries,
+  sanitizeSeriesStore,
+  seriesForBranch,
+  setSeriesForBranch,
+} from "./bulinsSeries.js";
 import {
   addSuggestion as addSuggestionToList,
   emptySuggestionStore,
@@ -184,6 +191,19 @@ export class BulinsController {
       "bulins-suggestions.json"
     );
     this.suggestions = this.loadSuggestions();
+    // The blank series last used at each branch (the portal's "Серия:").
+    this.seriesFile = path.join(
+      app.getPath("userData"),
+      "bulins-series.json"
+    );
+    this.seriesStore = this.loadSeries();
+    // The branch's walk-in tariff, fetched by the dashboard while the portal
+    // opens (see renderer/WorkPage). The banner prices the customer from it.
+    this.pricing = null;
+    this.tryPricing = null;
+    this.branch = "";
+    // What the worker chose to collect on the saved page. Cash until changed.
+    this.paymentType = "Cash";
     // The encrypted Bulins login, valid for 12 hours from the first manual
     // login. safeStorage is wired here; without it no password is stored.
     this.credentialStore = new BulinsCredentialStore({
@@ -248,6 +268,8 @@ export class BulinsController {
       issued: this.issued,
       completed: this.completed,
       nonTurk: this.nonTurk,
+      paymentType: this.paymentType,
+      branch: this.branch,
       downloads: this.downloadSummary(),
     };
   }
@@ -407,6 +429,14 @@ export class BulinsController {
       // reports it itself too; this is the belt-and-braces path).
       if (raw.changed === true) {
         sawChange = true;
+        // The blank series is the one portal value that survives the visit: a
+        // branch reuses it until the worker changes it (see ./bulinsSeries.js).
+        if (
+          /^border\.Series$/i.test(record.name) ||
+          record.target === "BlancSeries"
+        ) {
+          this.rememberSeries(record.value);
+        }
         const kind = suggestionKindForTarget(record.target, record.name);
         if (kind && record.value) {
           this.suggestValue({ kind, value: record.value });
@@ -467,6 +497,92 @@ export class BulinsController {
       names: this.suggestions.names.slice(),
       addresses: this.suggestions.addresses.slice(),
     };
+  }
+
+  // -------------------------------------------------------------------------
+  // The blank series last used per branch ("Серия:")
+  // -------------------------------------------------------------------------
+  loadSeries() {
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.seriesFile, "utf8"));
+      return sanitizeSeriesStore(raw);
+    } catch (err) {
+      if (err && err.code !== "ENOENT" && !(err instanceof SyntaxError)) {
+        console.error("[Bulins] Could not read the blank series:", err);
+      }
+      return sanitizeSeriesStore(null);
+    }
+  }
+
+  saveSeries() {
+    try {
+      fs.writeFileSync(
+        this.seriesFile,
+        JSON.stringify(this.seriesStore, null, 2),
+        "utf8"
+      );
+    } catch (err) {
+      console.error("[Bulins] Could not save the blank series:", err);
+    }
+  }
+
+  /** The series this branch used last, for the still-empty portal field. */
+  currentSeries() {
+    return seriesForBranch(this.seriesStore, this.branch);
+  }
+
+  /** Remember the series a policy was issued with. */
+  rememberSeries(value) {
+    const series = normalizeSeries(value);
+    const updated = setSeriesForBranch(this.seriesStore, this.branch, series);
+    if (JSON.stringify(updated) === JSON.stringify(this.seriesStore)) return;
+    this.seriesStore = updated;
+    this.saveSeries();
+    this.log(
+      "[Bulins]",
+      series
+        ? `blank series for ${this.branch || "this branch"}: ${series}`
+        : `blank series cleared for ${this.branch || "this branch"}`
+    );
+  }
+
+  /**
+   * The branch tariff the completion banner prices a walk-in from. The dashboard
+   * fetches it while the portal opens; the form sends its own when it reopens
+   * the portal. Ignored for an email/request visit (the worker must not see
+   * their price).
+   */
+  setPricing(payload) {
+    const source = payload && typeof payload === "object" ? payload : {};
+    this.pricing =
+      source.pricing && typeof source.pricing === "object"
+        ? source.pricing
+        : null;
+    this.tryPricing =
+      source.tryPricing && typeof source.tryPricing === "object"
+        ? source.tryPricing
+        : null;
+    if (this.isOpen) void this.injectOverlay({ fill: false, ready: true });
+    return { ok: true };
+  }
+
+  /** Cash or Card, chosen on the saved page. */
+  setPaymentType(value) {
+    this.paymentType = value === "Card" ? "Card" : "Cash";
+    if (this.context) this.context.paymentType = this.paymentType;
+    return { ok: true, paymentType: this.paymentType };
+  }
+
+  /** The amount the saved-page banner shows; null outside a walk-in. */
+  chargeSummary() {
+    const mode = this.context && this.context.mode ? this.context.mode : "walkin";
+    if (mode !== "walkin" && mode !== "") return null;
+    return chargeForRecord({
+      record: this.visitRecord(),
+      pricing: this.pricing,
+      tryPricing: this.tryPricing,
+      nonTurk: this.nonTurk,
+    });
   }
 
   addSuggestion(kind, value) {
@@ -1121,6 +1237,17 @@ export class BulinsController {
         "[Bulins] renderer gone:",
         (details && details.reason) || "unknown"
       );
+      // A dead view must not keep `open` true for ever: a scan checks that flag
+      // and would stay queued behind a window that can never be used again.
+      this.isOpen = false;
+      try {
+        if (win && !win.isDestroyed() && this.view) {
+          win.contentView.removeChildView(this.view);
+        }
+      } catch (err) {
+        // Already detached.
+      }
+      this.view = null;
     });
 
     return this.view;
@@ -1155,6 +1282,25 @@ export class BulinsController {
     this.context =
       context && typeof context === "object" ? context : { mode: "walkin" };
     this.context.nonTurk = this.context.nonTurk === true;
+    this.context.paymentType =
+      this.context.paymentType === "Card" ? "Card" : "Cash";
+    this.paymentType = this.context.paymentType;
+    this.branch = String(this.context.branch || "");
+    const mode = this.context.mode || "walkin";
+    // A walk-in is priced from the branch tariff; an email/request price is the
+    // broker's and must never be rendered on the page.
+    this.pricing =
+      mode === "walkin" || mode === ""
+        ? this.context.pricing && typeof this.context.pricing === "object"
+          ? this.context.pricing
+          : null
+        : null;
+    this.tryPricing =
+      mode === "walkin" || mode === ""
+        ? this.context.tryPricing && typeof this.context.tryPricing === "object"
+          ? this.context.tryPricing
+          : null
+        : null;
 
     // A resumed visit (the form sends `resume: true` when it opens the portal
     // again) keeps what the worker typed into the portal before. On a resumed
@@ -1236,6 +1382,16 @@ export class BulinsController {
       console.error("[Bulins] failed to open the portal page:", err);
     });
     view.webContents.focus();
+    // A scan can start this flow by itself while the app is behind another
+    // window: bring the app forward so the portal is actually seen.
+    try {
+      if (win && !win.isDestroyed()) {
+        win.show();
+        win.focus();
+      }
+    } catch (err) {
+      console.error("[Bulins] could not focus the main window:", err);
+    }
     console.log(`[Bulins] opened in ${this.context.mode || "walkin"} mode`);
     return { ok: true };
   }
@@ -1264,6 +1420,13 @@ export class BulinsController {
     context.issued = this.issued;
     context.completed = this.completed;
     context.nonTurk = this.nonTurk;
+    context.paymentType = this.paymentType;
+    // The series this policy was issued with becomes the branch's next default.
+    // A missing key simply means this visit never touched the field; a value the
+    // worker cleared was already forgotten by rememberInputs.
+    if (this.issued && context.record.BlancSeries) {
+      this.rememberSeries(context.record.BlancSeries);
+    }
     // The client name/address of this policy become local suggestions too.
     this.rememberRecordSuggestions(context.record);
     this.context = null;
@@ -1355,6 +1518,9 @@ export class BulinsController {
       suggestions: this.suggestionsPayload(),
       autoLogin,
       autoLoginFailed: this.autoLoginFailed,
+      charge: this.chargeSummary(),
+      payment: this.paymentType,
+      series: this.currentSeries(),
     });
     return wc
       .executeJavaScript(

@@ -260,20 +260,24 @@ check("closing the portal hands the values to the form", () => {
     "the form that saves the policy is opened"
   );
 });
-check("a scan is queued, and asked about - never forced", () => {
+check("a scan opens the walk-in by itself, and a busy portal is retried", () => {
   const ask = fnBody(BOARD, "askPendingScans");
   ok(ask.includes("ScansListPending"), "the queue is read from the main process");
-  ok(ask.includes("appConfirm("), "the worker is asked before a form opens");
-  ok(ask.includes("dismissPendingScan"), "a refused scan is dropped from the queue");
+  ok(!ask.includes("appConfirm("), "no question stands between the scan and its form");
+  ok(ask.includes("startScannedWalkIn"), "the queued scan is opened");
   const handle = fnBody(BOARD, "handleScanCaptured");
   ok(handle.includes("startScannedWalkIn"), "a scan opens the walk-in flow");
+  ok(!handle.includes("takePendingScan"), "the scan stays queued until it is saved");
   const start = fnBody(BOARD, "startScannedWalkIn");
-  ok(start.includes("bulinsViewIsOpen"), "a busy dashboard is respected");
+  ok(start.includes("bulinsViewIsOpen"), "a busy portal is respected");
+  ok(start.includes("touchPendingScan"), "the queued scan is kept alive while the portal is open");
   ok(start.includes('mode: "walkin"'), "it opens as a walk-in");
   ok(start.includes("scanFile: scan.file"), "the scan file travels with the flow");
+  ok(start.includes("scanId: scan.id"), "the scan's queue id travels too");
   const init = fnBody(BOARD, "init");
   ok(init.includes("setupScanHandlers();"), "the scan events are subscribed");
-  ok(init.includes("askPendingScans();"), "queued scans are asked about on load");
+  ok(init.includes("setupScanPoller();"), "a scan behind a portal is retried");
+  ok(init.includes("askPendingScans();"), "queued scans are opened on load");
 });
 
 check("the viewer's existing blue Print is the certificate trigger", () => {
@@ -479,8 +483,12 @@ check("both walk-ins hand the flow to the form - with or without the portal", ()
     "a scan falls back with its values instead of being lost"
   );
   ok(
-    scan.includes("await takePendingScan(scan)"),
-    "the scan is consumed by that fallback, so it is not offered twice"
+    !scan.includes("await takePendingScan(scan)"),
+    "the scan stays queued until its policy is saved"
+  );
+  ok(
+    scan.includes("touchPendingScan(scan)"),
+    "the queued scan is kept alive while the walk-in is open"
   );
   ok(
     scan.includes('localStorage.removeItem("bulinsPrefill")'),
@@ -603,8 +611,10 @@ check("a broker request uses its own Desktop watcher mode", () => {
 check("the preload bridge exposes the whole flow", () => {
   for (const name of [
     "BulinsStart",
+    "BulinsSetPricing",
     "ScansListPending",
     "ScansTakePending",
+    "ScansTouchPending",
     "ScansDismissPending",
     "DeleteScanFile",
     "OnScanCaptured",
@@ -612,16 +622,49 @@ check("the preload bridge exposes the whole flow", () => {
   ]) {
     ok(PRELOAD.includes(`${name}:`), `the bridge is missing ${name}`);
   }
+  ok(VIEW_PRELOAD.includes("payment:"), "the portal page can report Cash / Card");
 });
 
 check("the main process answers the flow", () => {
   ok(MAIN.includes('ipcMain.handle("BulinsStart"'), "BulinsStart is handled");
   ok(MAIN.includes('ipcMain.handle("ScansListPending"'), "the scan queue is listable");
   ok(MAIN.includes('ipcMain.handle("ScansTakePending"'), "a scan can be taken");
+  ok(MAIN.includes('ipcMain.handle("ScansTouchPending"'), "a scan can be kept alive");
   ok(MAIN.includes('ipcMain.handle("ScansDismissPending"'), "a scan can be refused");
   ok(MAIN.includes('ipcMain.handle("DeleteScanFile"'), "a scan can be removed");
+  ok(MAIN.includes('ipcMain.on("BulinsSetPricing"'), "the walk-in tariff reaches the banner");
+  ok(MAIN.includes('ipcMain.on("BulinsSetPayment"'), "the payment choice reaches the visit");
   ok(MAIN.includes("TrimPendingScans()"), "the queue is bounded");
   ok(MAIN.includes("PENDING_SCAN_TTL_MS"), "a stale scan expires");
+});
+
+check("a scan is shown beside the app and always opens a form", () => {
+  ok(MAIN.includes("OpenScanWindow(scan.file, scan.name)"), "the scan is shown");
+  ok(MAIN.includes("ShowAttachmentWindow({"), "the broker attachment viewer is reused");
+  ok(MAIN.includes("startupGraceMs: 2 * 60 * 1000"), "a just-made scan is not treated as old");
+  ok(MAIN.includes("LogScan("), "the scan reason is logged");
+  const error = MAIN.slice(MAIN.indexOf("onError: (info)"));
+  ok(error.includes("BroadcastToWindows(\"ScanCaptured\", entry)"), "an unreadable scan still opens a form");
+  ok(error.includes("unreadable: true"), "and is marked unreadable");
+  const watcher = read("src/scans.js");
+  ok(
+    watcher.includes("unreadable: !scan.text"),
+    "a page with no text still reaches the walk-in"
+  );
+});
+
+check("the saved-page banner prices and collects a walk-in", () => {
+  ok(BULINS.includes("chargeSummary()"), "the controller prices the visit");
+  ok(BULINS.includes("setPaymentType(value)"), "Cash / Card is kept on the visit");
+  ok(BULINS.includes("rememberSeries("), "the blank series is remembered");
+  ok(FIELDS.includes('id = "chargeBox"'), "the banner has a charge row");
+  ok(FIELDS.includes('"payCash"'), "the banner has a cash button");
+  ok(FIELDS.includes('"payCard"'), "the banner has a card button");
+  ok(FIELDS.includes("applySeriesDefault"), "the remembered series is typed in");
+  ok(BOARD.includes("loadWalkInPricing"), "the dashboard loads the branch tariff");
+  ok(BOARD.includes("BulinsSetPricing"), "and hands it to the portal");
+  ok(FORM.includes("BulinsPrefill.paymentType"), "the saved policy follows the choice");
+  ok(FORM.includes("pricing:"), "the form's tariff travels back to the portal");
 });
 
 check("only a file inside the scans folder is ever deleted", () => {
@@ -748,8 +791,8 @@ check("the completion button is explicit and gated on both PDFs", () => {
   ok(FIELDS.includes('id = "completeButton"'), "the banner has a button");
   ok(FIELDS.includes("completeButton.disabled = count < 2"), "it is disabled below 2/2");
   ok(
-    FIELDS.includes("window.bulinsBridge.complete()"),
-    "the click is what ends the visit"
+    FIELDS.includes("window.bulinsBridge.complete(paymentChoice)"),
+    "the click is what ends the visit, with the payment choice"
   );
   ok(FIELDS.includes('id = "completeHint"'), "the count is shown");
   ok(

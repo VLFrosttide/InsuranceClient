@@ -3953,6 +3953,17 @@ function bulinsSwitchContext() {
     visitId: BulinsVisitId,
     // The office's own non-Turk tick survives going back to the portal.
     nonTurk: Boolean(NonTurkInput && NonTurkInput.checked),
+    // Cash or Card already chosen in the form, so the saved-page banner starts
+    // with the same answer.
+    paymentType: CashInput && !CashInput.checked ? "Card" : "Cash",
+    // The branch whose tariff the banner prices from.
+    branch: localStorage.getItem("branch") || "",
+    // A walk-in is priced from the branch grid the form already loaded; an
+    // email/request price must never travel to the page.
+    pricing:
+      mode === "walkin" && policyPricing ? policyPricing : undefined,
+    tryPricing:
+      mode === "walkin" && tryPricing ? tryPricing : undefined,
     // The same visit continues: the portal values the worker typed before (and
     // the ones only the portal knows) stay usable when this form comes back
     // (see BulinsController.rememberInputs).
@@ -4077,6 +4088,18 @@ function setupBulinsCloseWatcher() {
       ];
     }
     applyBulinsResult(context.record || {});
+    // The worker may have chosen Cash / Card on the portal's saved page. Carry
+    // that choice into this form (only a walk-in has the two controls).
+    if (
+      !OpenedFromEmail &&
+      !OpenedFromRequest &&
+      (context.paymentType === "Card" || context.paymentType === "Cash")
+    ) {
+      const card = context.paymentType === "Card";
+      if (CashInput) CashInput.checked = !card;
+      if (CardFeeInput) CardFeeInput.checked = card;
+      onFeeChange();
+    }
     // What the portal produced is the worker's input now: keep it across a
     // Back / reopen of this form (see the form draft).
     scheduleDraftSave();
@@ -5065,8 +5088,12 @@ function setupAutoSave() {
     const typeOk = applyOption(AutoTypeInput, facts.autoType);
     applyOption(CurrencyInput, facts.currency);
     if (StartDateInput) StartDateInput.value = facts.startDate;
-    if (CashInput) CashInput.checked = true;
-    if (CardFeeInput) CardFeeInput.checked = false;
+    // The payment chosen on the portal's saved page, not always cash: the
+    // worker may have picked Card there (see the completion banner).
+    const paymentType =
+      BulinsPrefill && BulinsPrefill.paymentType === "Card" ? "Card" : "Cash";
+    if (CashInput) CashInput.checked = paymentType !== "Card";
+    if (CardFeeInput) CardFeeInput.checked = paymentType === "Card";
     if (NonTurkInput) {
       NonTurkInput.checked = Boolean(BulinsPrefill && BulinsPrefill.nonTurk === true);
     }
@@ -5117,6 +5144,12 @@ function bulinsLabels() {
     completeHint: t("bulinsScan.completeHint"),
     completeReady: t("bulinsScan.completeReady"),
     completeWaiting: t("bulinsScan.completeWaiting"),
+    payment: t("paymentType"),
+    cash: t("payment.Cash"),
+    card: t("payment.Card"),
+    charge: t("bulinsScan.charge"),
+    chargeUnavailable: t("bulinsScan.chargeUnavailable"),
+    cardFee: t("bulinsScan.cardFee"),
     nonTurk: t("add.nonTurk"),
     empty: t("email.emptyBody"),
     from: t("email.from"),
@@ -5149,6 +5182,13 @@ if (BulinsPrefill && !OpenedFromEmail) {
   // price (+5 € / +200 TRY), so the total is recalculated.
   if (!OpenedFromRequest && BulinsPrefill.nonTurk === true && NonTurkInput) {
     NonTurkInput.checked = true;
+    onFeeChange();
+  }
+  // Cash or Card, as chosen on the portal's saved page.
+  if (!OpenedFromRequest && BulinsPrefill.paymentType) {
+    const card = BulinsPrefill.paymentType === "Card";
+    if (CashInput) CashInput.checked = !card;
+    if (CardFeeInput) CardFeeInput.checked = card;
     onFeeChange();
   }
 }

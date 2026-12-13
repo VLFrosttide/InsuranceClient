@@ -93,6 +93,15 @@ matching empty controls on every later page. See `docs/bulins-flow.md`.
 - The memory is cleared when a new visit starts and when the policy is issued or
   completed; the remembered input *values* are never written to disk.
 
+## Blank series (`Серия:`)
+
+The portal's `border.Series` field is the blank sticker's series. A branch works
+through one series for many policies, so the last used value is kept in
+`bulins-series.json` (userData), **per branch**, and typed into the still-empty
+field on every visit. A value the worker types always wins; changing or clearing
+it replaces the stored one. Unlike the per-visit remembered values above, this
+one survives the visit and an app restart.
+
 ## Other local Bulins files
 
 These are separate from `rememberedInputs` and live in the app's `userData`

@@ -51,6 +51,12 @@ nothing has to be hunted in a corner:
   payment slip are both here. Chromium's downloads and the watcher feed the
   same count, so one source alone can never stall it (or light it too early).
   The visit does not close by itself.
+* **A walk-in's saved page shows what to charge.** The banner prices the policy
+  from the branch's walk-in tariff (plus the non-Turk fee; +2 for a card, shown
+  only), offers **В брой / С карта**, and remembers the choice for the saved
+  policy. An email or a broker request shows neither the price nor the payment
+  buttons. If the tariff cannot be read the banner shows a dash - never a
+  guessed amount.
 * **A completed walk-in saves itself.** The dashboard opens the form page with
   `autoSaveInsurance`; the page computes the tariff price, pays in cash and
   uses the portal's own first day, duration and vehicle type, then lands on the
@@ -297,9 +303,17 @@ prefill; a long VIN never has to be retyped by hand.
 The folder is treated as something that can disappear: it is created on start,
 re-created by a five-second heartbeat if it is deleted, and the listener is
 re-attached when it dies (it does, silently, on some network folders). A scan is
-read once its size stops changing, an old file that was already in the folder is
-never a trigger, and a failed OCR opens nothing. The image is deleted **only**
+read once its size stops changing; a file written in the last two minutes before
+the app started is still picked up, older files are not. A failed OCR still opens
+a blank walk-in form (the worker types it by hand). The image is deleted **only**
 after the policy it produced was saved.
+
+A new scan also opens **in its own window beside the app**, using the same
+zoom/pan page as a broker attachment (PDFs use Chromium's viewer), and stays
+open across page switches until the worker closes it. The dashboard opens the
+walk-in form by itself - including a scan that was queued while another portal
+was open. The scan stays in the queue until its policy is saved, so closing the
+form without saving offers it again. Every step is written to `logs/scans.log`.
 
 ## Where the code lives
 
@@ -308,6 +322,8 @@ after the policy it produced was saved.
 | `src/bulins.js` | the view: open/close, the saved page, downloads, completion, the injected bar and the fill pass |
 | `src/bulinsFields.js` | the keyword tables, the overlay (bar, walk-in panel, completion button, non-Turk tick, suggestions/seats dropdowns, auto-login, error watcher) and the script typed into the portal |
 | `src/bulinsScrape.js` | one page -> our fields by the portal's own control names, the remembered worker edits, and a visit's pages folded into one record |
+| `src/bulinsPrice.js` | the walk-in charge shown on the saved-page banner (branch tariff + non-Turk) |
+| `src/bulinsSeries.js` | the blank series ("Серия:") last used, per branch |
 | `src/bulinsSession.js` | the 12-hour window and the auth-cookie re-write |
 | `src/bulinsCredentials.js` | the encrypted, 12-hour login store |
 | `src/bulinsSuggestions.js` | the local name/address history |
@@ -319,5 +335,5 @@ after the policy it produced was saved.
 | `renderer/WorkPage/WorkPage.js` | who opens the portal, the request lease and its hand-off to the form, the scan prompt, the completed-walk-in hand-off |
 | `renderer/AddInsurance/AddInsurance.js` | the certificate step, the switch back to the portal, the auto-save, the prefill and the save |
 | `renderer/preload.js` | the bridge (`Bulins*`, `Scans*`, `DeleteScanFile`) |
-| `renderer/bulinsViewPreload.js` | the view's bridge (`download`, `complete`, `nonTurk`, `onDownloads`, `close`) |
+| `renderer/bulinsViewPreload.js` | the view's bridge (`download`, `complete`, `payment`, `nonTurk`, `onDownloads`, `close`) |
 | `renderer/common.js` | the strings (`pickCert.*`, `bulinsScan.*`, `bulinsField.*`, `scans.*`, `add.autoSave*`) |

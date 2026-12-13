@@ -117,7 +117,8 @@ check("every open is a new window, cascaded and cleaned up", () => {
   ok(show.includes("new BrowserWindow({"), "a window is created");
   ok(!show.includes("attachmentWindow &&"), "no single window is reused");
   ok(
-    show.includes("attachmentWindows.set(key, { win: w, file, payload })"),
+    show.includes("attachmentWindows.set(key, {") &&
+      show.includes("payload,"),
     "the window is tracked with its payload"
   );
   ok(
@@ -143,8 +144,12 @@ check("every open is a new window, cascaded and cleaned up", () => {
   const loadAt = MAIN.indexOf('ipcMain.on("LoadPage"');
   const load = MAIN.slice(loadAt, loadAt + 500);
   ok(
-    load.includes("CloseAttachmentWindows()"),
-    "leaving the form closes the attachment windows"
+    load.includes("CloseAttachmentWindows(true)"),
+    "leaving the form closes the page's attachments but keeps a scan window"
+  );
+  ok(
+    close.includes("entry.persistent"),
+    "a persistent scan window survives a page switch"
   );
   ok(
     MAIN.includes('win.on("closed", () => CloseAttachmentWindows())'),

@@ -155,6 +155,9 @@ contextBridge.exposeInMainWorld("bridge", {
   BulinsOpen: (context) => ipcRenderer.invoke("BulinsOpen", context),
   // The certificate step of the email flow: printed by the form, opened here.
   BulinsStart: (context) => ipcRenderer.invoke("BulinsStart", context),
+  // The branch walk-in tariff the completion banner prices from. It is fetched
+  // after the portal opens (the visit does not wait for it).
+  BulinsSetPricing: (payload) => ipcRenderer.send("BulinsSetPricing", payload),
   BulinsClose: () => ipcRenderer.invoke("BulinsClose"),
   BulinsGetState: () => ipcRenderer.invoke("BulinsGetState"),
   BulinsListScrapes: (limit) => ipcRenderer.invoke("BulinsListScrapes", limit),
@@ -174,6 +177,7 @@ contextBridge.exposeInMainWorld("bridge", {
   // only once that policy was saved.
   ScansListPending: () => ipcRenderer.invoke("ScansListPending"),
   ScansTakePending: (id) => ipcRenderer.invoke("ScansTakePending", id),
+  ScansTouchPending: (id) => ipcRenderer.invoke("ScansTouchPending", id),
   ScansDismissPending: (id) => ipcRenderer.invoke("ScansDismissPending", id),
   DeleteScanFile: (file) => ipcRenderer.invoke("DeleteScanFile", file),
   OnScanCaptured: (callback) => {

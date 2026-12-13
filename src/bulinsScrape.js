@@ -33,6 +33,10 @@ const EXACT_NAMES = {
   "border.Country.ID": "Country",
   "border.ClientFullName": "ClientName",
   "border.ClientAddress": "ClientAddress",
+  // The blank series ("Серия:") printed next to the policy number. The visit
+  // record carries it so the controller can remember the last one the office
+  // used (see ./bulinsSeries.js).
+  "border.Series": "BlancSeries",
 };
 
 // The two numbers the portal only shows as generated values on its result

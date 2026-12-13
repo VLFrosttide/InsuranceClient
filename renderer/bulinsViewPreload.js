@@ -8,8 +8,16 @@ contextBridge.exposeInMainWorld("bulinsBridge", {
   // Ask the app to download one of the portal's two "ФАЙЛ ЗА ПРИНТИРАНЕ" links
   // (the policy and the payment slip) straight to the Desktop.
   download: (url) => ipcRenderer.send("BulinsViewDownload", String(url || "")),
-  // The explicit end of the visit: only allowed with both PDFs downloaded.
-  complete: () => ipcRenderer.invoke("BulinsComplete"),
+  // The explicit end of the visit: only allowed with both PDFs downloaded. The
+  // choice is passed with the click too, so a just-picked Cash/Card cannot be
+  // lost to a late IPC message.
+  complete: (value) =>
+    ipcRenderer.invoke(
+      "BulinsComplete",
+      value === "Card" ? "Card" : value === "Cash" ? "Cash" : undefined
+    ),
+  // Cash or Card, chosen on the saved page; carried into the saved policy.
+  payment: (value) => ipcRenderer.send("BulinsSetPayment", value === "Card" ? "Card" : "Cash"),
   // The office's own non-Turk tick (shown on the client page).
   nonTurk: (value) => ipcRenderer.send("BulinsSetNonTurk", value === true),
   // What the worker typed straight into a portal page. The app keeps it for the

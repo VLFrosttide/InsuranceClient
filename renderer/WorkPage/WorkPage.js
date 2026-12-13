@@ -1965,6 +1965,8 @@ function setupBulinsHandlers() {
       suspicious: Array.isArray(context.suspicious) ? context.suspicious : [],
       // The office's own non-Turk tick from the portal's client page.
       nonTurk: context.nonTurk === true,
+      // Cash or Card, chosen on the saved page.
+      paymentType: context.paymentType === "Card" ? "Card" : "Cash",
     };
     try {
       localStorage.setItem("bulinsPrefill", JSON.stringify(prefill));
@@ -2086,20 +2088,50 @@ function storeWalkInVisitId() {
   return id;
 }
 
+// The branch's walk-in tariff, for the saved-page banner. Same endpoint the Add
+// Insurance form uses; the locally cached pricing is the offline fallback.
+async function loadWalkInPricing() {
+  const branch = localStorage.getItem("branch") || "";
+  try {
+    const data = await api(
+      `/tariffs/policy-pricing?branch=${encodeURIComponent(branch)}`
+    );
+    return {
+      pricing: (data && data.pricing) || {},
+      tryPricing: (data && data.tryPricing) || {},
+    };
+  } catch (err) {
+    console.warn("[Bulins] Could not load the walk-in pricing:", err);
+    return { pricing: getPricingCache() || {}, tryPricing: {} };
+  }
+}
+
 async function startWalkInBulins() {
   let started = null;
   // Set before the call: the view can be closed the moment it opens, and the
   // close event is what hands the flow to the form (setupBulinsHandlers).
   bulinsOpenedWalkIn = true;
   const visitId = storeWalkInVisitId();
+  // The saved-page banner prices the customer from the branch tariff. It is
+  // fetched in parallel; the portal must not wait for the network.
+  const pricingPromise = loadWalkInPricing();
   try {
     started = await window.bridge.BulinsOpen({
       mode: "walkin",
       visitId,
+      branch: localStorage.getItem("branch") || "",
+      paymentType: "Cash",
       labels: bulinsLabels(),
     });
   } catch (err) {
     started = { ok: false, error: String((err && err.message) || err) };
+  }
+  if (started && started.ok) {
+    pricingPromise.then((pricing) => {
+      if (window.bridge && typeof window.bridge.BulinsSetPricing === "function") {
+        window.bridge.BulinsSetPricing(pricing);
+      }
+    });
   }
   if (!started || !started.ok) {
     bulinsOpenedWalkIn = false;
@@ -2200,6 +2232,12 @@ function bulinsLabels() {
     completeReady: t("bulinsScan.completeReady"),
     completeWaiting: t("bulinsScan.completeWaiting"),
     nonTurk: t("add.nonTurk"),
+    payment: t("paymentType"),
+    cash: t("payment.Cash"),
+    card: t("payment.Card"),
+    charge: t("bulinsScan.charge"),
+    chargeUnavailable: t("bulinsScan.chargeUnavailable"),
+    cardFee: t("bulinsScan.cardFee"),
     empty: t("email.emptyBody"),
     from: t("email.from"),
     date: t("email.date"),
@@ -2256,6 +2294,10 @@ async function startScannedWalkIn(scan) {
     return true;
   }
 
+  // Keep the queued scan alive while the form is open: if the walk-in is
+  // abandoned it is offered again (it is removed only when the policy is saved).
+  await touchPendingScan(scan);
+
   try {
     localStorage.removeItem("pendingEmail");
     localStorage.removeItem("pendingRequest");
@@ -2273,12 +2315,17 @@ async function startScannedWalkIn(scan) {
   // close event is what hands the flow to the form (setupBulinsHandlers).
   bulinsOpenedWalkIn = true;
   const visitId = storeWalkInVisitId();
+  // Priced in the background for the saved-page banner.
+  const pricingPromise = loadWalkInPricing();
   let started = null;
   try {
     started = await window.bridge.BulinsOpen({
       mode: "walkin",
       visitId,
+      branch: localStorage.getItem("branch") || "",
+      paymentType: "Cash",
       source: "scan",
+      scanId: scan.id || "",
       fields: scan.fields || {},
       suspicious: scan.suspicious || [],
       hint: scan.hint || [],
@@ -2288,6 +2335,13 @@ async function startScannedWalkIn(scan) {
   } catch (err) {
     started = { ok: false, error: String((err && err.message) || err) };
   }
+  if (started && started.ok) {
+    pricingPromise.then((pricing) => {
+      if (window.bridge && typeof window.bridge.BulinsSetPricing === "function") {
+        window.bridge.BulinsSetPricing(pricing);
+      }
+    });
+  }
   if (!started || !started.ok) {
     bulinsOpenedWalkIn = false;
     const message =
@@ -2295,12 +2349,22 @@ async function startScannedWalkIn(scan) {
     toast(`${t("errorPrefix")}: ${message}`, "error");
     // The portal is not available, but the scan already holds every value the
     // form needs: open the in-app form exactly like the button flow does. The
-    // queue entry is consumed first, so the same scan is never offered twice.
-    await takePendingScan(scan);
+    // scan stays queued until its policy is saved (DeleteScanFile removes it).
     openScannedFormWithoutBulins(scan);
     return true;
   }
   return true;
+}
+
+async function touchPendingScan(scan) {
+  if (!scan || !scan.id) return;
+  try {
+    if (typeof window.bridge.ScansTouchPending === "function") {
+      await window.bridge.ScansTouchPending(scan.id);
+    }
+  } catch (err) {
+    console.warn("[Scans] Could not mark the scan as being worked on:", err);
+  }
 }
 
 async function takePendingScan(scan) {
@@ -2326,20 +2390,28 @@ async function dismissPendingScan(scan) {
 }
 
 // A scan that just arrived: straight to the form when nothing is open, otherwise
-// a short note that it is waiting.
+// a short note that it is waiting. The scan stays in the queue until its policy
+// is saved, so an abandoned walk-in is not lost.
 async function handleScanCaptured(scan) {
   if (!scan || !scan.file) return;
-  const plate = scan.fields && scan.fields.CarNumber ? scan.fields.CarNumber : "";
-  if (await startScannedWalkIn(scan)) {
-    await takePendingScan(scan);
-    toast(t("scans.opened"), "success");
-    return;
+  if (bulinsScanPromptBusy) return;
+  bulinsScanPromptBusy = true;
+  try {
+    const plate = scan.fields && scan.fields.CarNumber ? scan.fields.CarNumber : "";
+    if (await startScannedWalkIn(scan)) {
+      toast(t(scan.unreadable ? "scans.unreadableOpened" : "scans.opened"), scan.unreadable ? "info" : "success");
+      return;
+    }
+    toast(`${t("scans.queued")}${plate ? ` (${plate})` : ""}`, "info");
+  } finally {
+    bulinsScanPromptBusy = false;
   }
-  toast(`${t("scans.queued")}${plate ? ` (${plate})` : ""}`, "info");
 }
 
-// Scans that were read while the dashboard was away: ask before opening one, so
-// a form never appears under a worker who is reading something else.
+// Scans that were read while the dashboard was away open by themselves: the
+// worker scanned the paper to start this flow, so no extra question is asked.
+// A view that is already open is respected; the poller below retries once it is
+// gone.
 async function askPendingScans() {
   if (!window.bridge || typeof window.bridge.ScansListPending !== "function") return;
   if (bulinsScanPromptBusy) return;
@@ -2352,27 +2424,31 @@ async function askPendingScans() {
     return;
   }
   if (!Array.isArray(scans) || scans.length === 0) return;
-  if (await bulinsViewIsOpen()) return; // asked again when the dashboard is back
+  if (await bulinsViewIsOpen()) return; // retried by the scan poller
 
   const next = scans[0];
   const plate = next.fields && next.fields.CarNumber ? next.fields.CarNumber : "";
   bulinsScanPromptBusy = true;
-  let open = false;
   try {
-    open = await appConfirm(`${t("scans.openConfirm")}${plate ? ` (${plate})` : ""}`);
+    if (await startScannedWalkIn(next)) {
+      toast(t(next.unreadable ? "scans.unreadableOpened" : "scans.opened"), next.unreadable ? "info" : "success");
+    } else {
+      toast(`${t("scans.queued")}${plate ? ` (${plate})` : ""}`, "info");
+    }
   } finally {
     bulinsScanPromptBusy = false;
   }
+}
 
-  if (!open) {
-    await dismissPendingScan(next);
-    return;
-  }
-  if (await startScannedWalkIn(next)) {
-    await takePendingScan(next);
-  } else {
-    toast(t("scans.queued"), "info");
-  }
+// A scan queued behind an open portal is picked up as soon as that portal is
+// gone. The loop is cheap (two IPC reads) and only runs on the dashboard.
+let scanPollTimer = null;
+function setupScanPoller() {
+  if (scanPollTimer) return;
+  scanPollTimer = setInterval(() => {
+    if (document.hidden) return;
+    void askPendingScans();
+  }, 5000);
 }
 
 function setupScanHandlers() {
@@ -17104,6 +17180,7 @@ async function init() {
   setupEmailSocket();
   setupBulinsHandlers();
   setupScanHandlers();
+  setupScanPoller();
   setupPresenceSocket();
   fetchUnreadEmails();
   initializeBrokerPricing();
