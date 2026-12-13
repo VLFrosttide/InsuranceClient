@@ -748,13 +748,17 @@ InsuranceForm.addEventListener("submit", async function (e) {
   // A broker-linked insurance whose blanc number is outside the broker's blanc
   // batches is rejected once; the admin is asked whether to create it anyway.
   let forceOutsideBlancBatch = false;
+  // A blanc from one of OUR office's batches is confirmable, not a hard block
+  // (the server answers BLANC_BELONGS_TO_OFFICE). Another broker's blanc is
+  // never confirmable.
+  let confirmOfficeBlanc = false;
   // Set once the policy is saved: the form is leaving, so the `finally` below
   // must not re-enable Save while the confirmation dialog is on screen.
   let leaving = false;
   while (true) {
-    const outbound = forceOutsideBlancBatch
-      ? { ...payload, ForceOutsideBlancBatch: true }
-      : payload;
+    const outbound = { ...payload };
+    if (forceOutsideBlancBatch) outbound.ForceOutsideBlancBatch = true;
+    if (confirmOfficeBlanc) outbound.ConfirmOfficeBlanc = true;
 
     SubmitFormButton.disabled = true;
     try {
@@ -783,6 +787,21 @@ InsuranceForm.addEventListener("submit", async function (e) {
       const message =
         translateError(err && err.message ? err.message : "") ||
         t("serverError");
+
+      if (
+        !confirmOfficeBlanc &&
+        err &&
+        err.code === BLANC_BELONGS_TO_OFFICE_CODE
+      ) {
+        setMessage(message, true);
+        toast(message, "error");
+        const confirmed = await appConfirm(t("add.blancOfficeConfirm"));
+        if (!confirmed) {
+          return;
+        }
+        confirmOfficeBlanc = true;
+        continue;
+      }
 
       if (
         !forceOutsideBlancBatch &&

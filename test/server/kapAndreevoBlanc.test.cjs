@@ -96,15 +96,19 @@ async function query(sql, params = []) {
       ),
     ];
   }
-  // findOtherBrokerWithBlanc
-  if (s.startsWith("SELECT bb.BrokerId AS id, br.Name AS name")) {
+  // findBlancOwners / findOtherBrokerWithBlanc: every owner with its code.
+  if (s.startsWith("SELECT bb.BrokerId AS id, br.Name AS name, br.Code AS code")) {
     const [brokerId, numeric] = p;
     const rows = db.batches
       .filter(
         ([id, start, end]) =>
           id !== Number(brokerId) && start <= numeric && end >= numeric
       )
-      .map(([id]) => ({ id, name: (brokerById(id) || {}).Name ?? "" }));
+      .map(([id]) => ({
+        id,
+        name: (brokerById(id) || {}).Name ?? "",
+        code: (brokerById(id) || {}).Code ?? null,
+      }));
     return [rows];
   }
   throw new Error("unexpected SQL in test: " + s);
@@ -324,6 +328,59 @@ const borrow = (brokerId, blanc) =>
     eq(M.isOfficeBlancLender("Some other broker"), false, "a normal broker");
     eq(M.isOfficeBlancLender("Some other broker", "1,2"), false, "with a code");
     eq(M.isOfficeBlancLender(""), false, "empty");
+  });
+
+  await check("findBlancOwners lists every owner with its code", async () => {
+    eq(
+      await M.findBlancOwners(fakeConn, 8, "2050"),
+      [{ id: 2, name: "Ahmed", code: "1,2" }],
+      "one owner, with the code the exemption needs"
+    );
+    db.batches.push([36, 2000, 2099]);
+    eq(
+      (await M.findBlancOwners(fakeConn, 8, "2050")).map((row) => row.id),
+      [2, 36],
+      "two owners"
+    );
+    eq(await M.findBlancOwners(fakeConn, 8, "150"), [], "no batch");
+    eq(await M.findBlancOwners(fakeConn, 8, "abc"), [], "not a number");
+  });
+
+  await check("findOfficeBlancOwners means 'our office only'", async () => {
+    eq(
+      (await M.findOfficeBlancOwners(fakeConn, 2, "1050")).map((row) => row.id),
+      [37],
+      "a Kap Andreevo blanc"
+    );
+    eq(
+      (await M.findOfficeBlancOwners(fakeConn, 8, "3050")).map((row) => row.id),
+      [36],
+      "a Lesovo blanc"
+    );
+    eq(
+      await M.findOfficeBlancOwners(fakeConn, 2, "2050"),
+      null,
+      "another broker's blanc is not the office's"
+    );
+    eq(
+      await M.findOfficeBlancOwners(fakeConn, 2, "150"),
+      null,
+      "a blanc in no batch"
+    );
+    // The broker's own batch does not stop the office from lending it.
+    db.batches.push([2, 1050, 1050]);
+    eq(
+      (await M.findOfficeBlancOwners(fakeConn, 2, "1050")).map((row) => row.id),
+      [37],
+      "own + office is still office-only"
+    );
+    // ... but a second, ordinary owner does.
+    db.batches.push([8, 1050, 1050]);
+    eq(
+      await M.findOfficeBlancOwners(fakeConn, 2, "1050"),
+      null,
+      "office + another broker is never borrowed"
+    );
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);

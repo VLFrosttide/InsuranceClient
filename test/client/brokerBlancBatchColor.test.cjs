@@ -222,5 +222,54 @@ check("the admin form translates server errors", () => {
   );
 });
 
+check("an office blanc is confirmable, another broker's is not", () => {
+  const common = fs.readFileSync(
+    path.join(ROOT, "renderer", "common.js"),
+    "utf8"
+  );
+  eq(
+    (common.match(/"err\.blancBelongsToOffice"/g) || []).length,
+    3,
+    "both dictionaries and the translateError lookup"
+  );
+  ok(
+    common.includes("This blanc number belongs to our office's blanc batches"),
+    "translateError recognises the office message"
+  );
+  ok(
+    common.includes('"add.blancOfficeConfirm"'),
+    "the confirmation question is translated"
+  );
+  ok(
+    common.includes('BLANC_BELONGS_TO_OFFICE_CODE = "BLANC_BELONGS_TO_OFFICE"'),
+    "the office code is a named constant"
+  );
+  const admin = fs.readFileSync(
+    path.join(ROOT, "renderer", "AdminInsurance", "AdminInsurance.js"),
+    "utf8"
+  );
+  const worker = fs.readFileSync(
+    path.join(ROOT, "renderer", "AddInsurance", "AddInsurance.js"),
+    "utf8"
+  );
+  for (const [name, source] of [
+    ["AdminInsurance.js", admin],
+    ["AddInsurance.js", worker],
+  ]) {
+    ok(
+      source.includes("BLANC_BELONGS_TO_OFFICE_CODE"),
+      name + " handles the office confirmation"
+    );
+    ok(
+      source.includes("ConfirmOfficeBlanc"),
+      name + " re-sends with the office confirmation"
+    );
+    ok(
+      !source.includes("BLANC_BELONGS_TO_ANOTHER_BROKER"),
+      name + " never offers to force another broker's blanc"
+    );
+  }
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

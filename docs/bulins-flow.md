@@ -177,6 +177,14 @@ the policy is not issued through Bulins.
   must enter the credentials again. A manual login within the window starts a
   new 12-hour window. Passwords are never written to the scrape files,
   diagnostics or logs.
+* **The stored login belongs to one desktop account.** The app remembers which
+  account stored the pair in `%APPDATA%/…/bulins-owner.json`. Signing out and
+  back in as the **same** account keeps the 12-hour window (nothing is retyped).
+  A **different** account signing in on the same PC clears the encrypted pair
+  **and** the portal's persistent `persist:bulins` auth cookies, so the new
+  account has to sign in to Bulins itself; it never inherits the previous
+  worker's login. A credential file written before this marker existed is
+  cleared on the next login for the same reason.
 * **Client names and addresses are suggested from this PC's history.** A
   completed edit on `border.ClientFullName` / `border.ClientAddress` (and an
   owner name where one exists) is stored in
@@ -363,6 +371,7 @@ form without saving offers it again. Every step is written to `logs/scans.log`.
 | `src/bulinsSeries.js` | the blank series ("Серия:") last used, per branch |
 | `src/bulinsSession.js` | the 12-hour window and the auth-cookie re-write |
 | `src/bulinsCredentials.js` | the encrypted, 12-hour login store |
+| `src/bulinsOwner.js` | which desktop account the stored login belongs to (a different account clears it) |
 | `src/bulinsSuggestions.js` | the local name/address history |
 | `src/emailInfoHtml.js` | the flow-info window page (email/request text, portal rows, tick, buttons) |
 | `renderer/infoWindowPreload.js` | that window's bridge: Fill again / Clear filled and the live marks |

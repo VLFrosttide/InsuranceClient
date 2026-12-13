@@ -138,10 +138,11 @@ async function query(sql, params = []) {
       .map((b) => ({ id: b.BrokerId }));
     return [rows];
   }
-  // findOtherBrokerWithBlanc: another broker holding that number?
+  // findBlancOwners / findOtherBrokerWithBlanc: another broker holding that
+  // number, with the code the office check reads.
   if (
     s.startsWith(
-      "SELECT bb.BrokerId AS id, br.Name AS name FROM broker_blanc_batches bb"
+      "SELECT bb.BrokerId AS id, br.Name AS name, br.Code AS code FROM broker_blanc_batches bb"
     )
   ) {
     const [brokerId, numeric] = p;
@@ -152,7 +153,11 @@ async function query(sql, params = []) {
           b.RangeStart <= numeric &&
           b.RangeEnd >= numeric
       )
-      .map((b) => ({ id: b.BrokerId, name: (brokerById(b.BrokerId)[0] || {}).Name }));
+      .map((b) => ({
+        id: b.BrokerId,
+        name: (brokerById(b.BrokerId)[0] || {}).Name,
+        code: (brokerById(b.BrokerId)[0] || {}).Code,
+      }));
     return [rows];
   }
   if (s.startsWith("SELECT id FROM broker_blanc_batches WHERE id = ? AND BrokerId = ?")) {

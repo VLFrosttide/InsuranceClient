@@ -1274,6 +1274,8 @@ const I18N = {
       "The server is still saving the policy - it will appear in the list in a moment. You can continue with the next one.",
     "add.blancOutsideBatchesConfirm":
       "This blank number is not in any of the broker's blank batches. Create the insurance anyway? The blank will be added to the broker's batches and shown in pink.",
+    "add.blancOfficeConfirm":
+      "This blank number belongs to our office's blank batches. Use it for this broker anyway?",
     "add.dropArea": "Drop files here",
     "add.dropAreaHint": "or click to choose files",
     "add.attachedFiles": "Attached files",
@@ -1569,6 +1571,8 @@ const I18N = {
       "This blank number is not in any of the broker's blank batches",
     "err.blancBelongsToAnotherBroker":
       "This blank number is in another broker's blank batches ({broker}). Change the blank number to save the insurance.",
+    "err.blancBelongsToOffice":
+      "This blank number belongs to our office's blank batches ({broker}). Confirm to use it.",
     "err.insuranceNotFound": "Insurance not found",
     "err.cannotModifyDeleted": "A deleted insurance cannot be modified",
     "err.cannotAnnulDeleted": "A deleted insurance cannot be annulled",
@@ -2921,6 +2925,8 @@ const I18N = {
       "Сървърът все още записва полицата - тя ще се появи в списъка след момент. Можете да продължите със следващата.",
     "add.blancOutsideBatchesConfirm":
       "Този номер на бланка не е в никоя от партидите на брокера. Да се създаде ли застраховката въпреки това? Бланката ще бъде добавена към партидите на брокера и ще бъде означена в розово.",
+    "add.blancOfficeConfirm":
+      "Този номер на бланка е от партидите на нашия офис. Да се използва ли въпреки това за този брокер?",
     "add.dropArea": "Пуснете файлове тук",
     "add.dropAreaHint": "или щракнете, за да изберете файлове",
     "add.attachedFiles": "Прикачени файлове",
@@ -3219,6 +3225,8 @@ const I18N = {
       "Този номер на бланка не е в никоя от партидите на брокера",
     "err.blancBelongsToAnotherBroker":
       "Този номер на бланка е в партидите на друг брокер ({broker}). Сменете номера на бланката, за да се запише застраховката.",
+    "err.blancBelongsToOffice":
+      "Този номер на бланка е от партидите на нашия офис ({broker}). Потвърдете, за да я използвате.",
     "err.insuranceNotFound": "Застраховката не е намерена",
     "err.cannotModifyDeleted": "Изтрита застраховка не може да се редактира",
     "err.cannotAnnulDeleted": "Изтрита застраховка не може да се анулира",
@@ -3385,6 +3393,11 @@ function t(key, fallback) {
 // Machine-readable code the server returns when a broker-linked policy's blanc
 // number is not covered by the broker's blanc batches.
 const BLANC_OUTSIDE_BROKER_BATCHES_CODE = "BLANC_OUTSIDE_BROKER_BATCHES";
+
+// Machine-readable code the server returns when the blanc belongs to one of the
+// office's own crossings (Kap Andreevo / Lesovo). It is not a hard error: the
+// client asks for a confirmation and re-sends with ConfirmOfficeBlanc.
+const BLANC_BELONGS_TO_OFFICE_CODE = "BLANC_BELONGS_TO_OFFICE";
 
 const SERVER_ERROR_TRANSLATIONS = {
   // Authentication / accounts.
@@ -3581,6 +3594,19 @@ function translateError(message) {
     const broker =
       open !== -1 && close > open ? text.slice(open + 1, close).trim() : "";
     return fmt(t("err.blancBelongsToAnotherBroker"), { broker });
+  }
+  // A blanc that belongs to one of the office's crossings is confirmable (the
+  // server answers BLANC_BELONGS_TO_OFFICE); same "... (Name)" shape.
+  if (
+    text.startsWith(
+      "This blanc number belongs to our office's blanc batches"
+    )
+  ) {
+    const open = text.indexOf("(");
+    const close = text.lastIndexOf(")");
+    const broker =
+      open !== -1 && close > open ? text.slice(open + 1, close).trim() : "";
+    return fmt(t("err.blancBelongsToOffice"), { broker });
   }
   // The as-of shift reset names the currency in these messages.
   const asOfPrefixes = [

@@ -2825,6 +2825,10 @@ function OpenFlowInfoWindow(context, result) {
 const SetupBulins = () => {
   bulins = new BulinsController({
     getWindow: () => win,
+    // The portal's own persistent session (partition "persist:bulins"). It is
+    // reachable even before the view is created, so an account switch can remove
+    // the previous worker's portal cookies (see BulinsController.bindClientUser).
+    getSession: () => session.fromPartition("persist:bulins"),
     onScraped: (entry) => BroadcastToWindows("BulinsScraped", entry),
     onClosed: (context) => {
       BroadcastToWindows("BulinsClosed", context);
@@ -2903,6 +2907,12 @@ const SetupBulins = () => {
   // The manual login pair, kept in memory until the portal accepts it.
   ipcMain.on("BulinsCredentials", (event, payload) =>
     bulins.captureCredentials(payload)
+  );
+  // The desktop account that just signed in. The stored 12-hour Bulins login
+  // belongs to one account: a DIFFERENT account signing in clears it (and the
+  // portal's cookies), so it must type the Bulins credentials again.
+  ipcMain.handle("BulinsSetClientUser", (event, username) =>
+    bulins.bindClientUser(username)
   );
   // The automatic login submitted the form; a return to the login page means
   // the stored pair is no longer accepted.

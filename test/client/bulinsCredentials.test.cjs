@@ -196,6 +196,20 @@ function tempFile() {
     }
   });
 
+  await check("exists tells whether a stored login (or tombstone) is present", () => {
+    const { file, cleanup } = tempFile();
+    try {
+      const store = new BulinsCredentialStore({ file, seal, unseal, now: () => 1 });
+      eq(store.exists(), false, "nothing stored yet");
+      store.save("user", "secret");
+      eq(store.exists(), true, "the pair is on disk");
+      store.clear();
+      eq(store.exists(), false, "cleared");
+    } finally {
+      cleanup();
+    }
+  });
+
   console.log(`\nbulinsCredentials: ${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 })();

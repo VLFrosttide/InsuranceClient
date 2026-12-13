@@ -54,6 +54,20 @@ export class BulinsCredentialStore {
     this.loaded = false;
   }
 
+  /**
+   * Whether a stored-login file (or its non-secret expiry tombstone) exists.
+   * Used when a different desktop account signs in: a file that no account can
+   * be attributed to (written before the account was remembered) is cleared
+   * rather than inherited.
+   */
+  exists() {
+    try {
+      return fs.existsSync(this.file);
+    } catch (err) {
+      return false;
+    }
+  }
+
   /** The start of the 12-hour window, read without decrypting the password. */
   firstLoginAt() {
     const raw = this.read();

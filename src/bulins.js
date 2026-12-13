@@ -31,6 +31,7 @@ import {
   sessionExpiresAt,
 } from "./bulinsSession.js";
 import { BulinsCredentialStore } from "./bulinsCredentials.js";
+import { BulinsOwnerStore, normalizeOwner } from "./bulinsOwner.js";
 import { chargeForRecord } from "./bulinsPrice.js";
 import {
   normalizeSeries,
@@ -146,6 +147,7 @@ const SCRAPE_SCRIPT = String.raw`
 export class BulinsController {
   constructor({
     getWindow,
+    getSession,
     onScraped,
     onClosed,
     onSavedPage,
@@ -153,6 +155,16 @@ export class BulinsController {
     onOverlayState,
   }) {
     this.getWindow = getWindow || (() => null);
+    // The session that holds the portal's cookies (persist:bulins). The view
+    // provides it while open; main.js also passes it so the login can be cleared
+    // on an account switch even when the view was never opened.
+    this.getBulinsSession =
+      typeof getSession === "function"
+        ? getSession
+        : () => {
+            const wc = this.view && this.view.webContents;
+            return wc && !wc.isDestroyed() ? wc.session : null;
+          };
     this.onScraped = typeof onScraped === "function" ? onScraped : () => {};
     this.onClosed = typeof onClosed === "function" ? onClosed : () => {};
     // Called once per visit, the moment the portal confirms the policy was
@@ -216,6 +228,12 @@ export class BulinsController {
       },
       unseal: (payload) =>
         safeStorage.decryptString(Buffer.from(String(payload), "base64")),
+    });
+    // Which desktop account the stored pair belongs to. A different account
+    // signing in on this PC removes the pair (and the portal's cookies), so one
+    // worker never inherits another's 12-hour login (see bindClientUser).
+    this.ownerStore = new BulinsOwnerStore({
+      file: path.join(app.getPath("userData"), "bulins-owner.json"),
     });
     this.pendingCredentials = null;
     this.pendingCredentialTimer = null;
@@ -643,6 +661,51 @@ export class BulinsController {
     return this.credentialStore.firstLoginAt();
   }
 
+  /**
+   * The desktop app account that is now signed in.
+   *
+   * The stored Bulins login belongs to ONE account: when a different account
+   * signs in on this PC, the encrypted pair and the portal's own auth cookies
+   * are removed, so the new account has to log in to Bulins itself. The same
+   * account signing in again (logout -> login) keeps the 12-hour window - that
+   * is the point of it.
+   *
+   * A credential file written before the account was remembered (no owner
+   * marker yet) cannot be attributed to anyone, so it is cleared rather than
+   * silently inherited by whoever logs in first after the update.
+   */
+  async bindClientUser(username) {
+    const who = normalizeOwner(username);
+    if (!who) return { ok: false };
+    const previous = this.ownerStore.get();
+    // Compare the way the store does (case/space insensitive): MySQL matches a
+    // username case-insensitively, so "Ivan" and "ivan" are one account.
+    const changed =
+      Boolean(previous) && previous.toLowerCase() !== who.toLowerCase();
+    // A file written before the account was remembered cannot be attributed.
+    const unowned = !previous && this.credentialStore.exists();
+    let removed = 0;
+    if (changed || unowned) {
+      // Clear FIRST, remember the new account second: a crash in between leaves
+      // "no login" (safe) rather than "someone else's login, now believed to be
+      // mine".
+      this.clearCredentials(
+        changed
+          ? `the desktop account changed from "${previous}" to "${who}"; the stored Bulins login was cleared.`
+          : "the stored Bulins login belonged to no account; it was cleared."
+      );
+      removed = await this.removeAuthCookies();
+    }
+    this.ownerStore.set(who);
+    return {
+      ok: true,
+      changed: changed || unowned,
+      owner: who,
+      previous,
+      removedCookies: removed,
+    };
+  }
+
   /** A manual login submit; it is stored only after the portal accepts it. */
   captureCredentials(payload) {
     if (!payload || typeof payload !== "object") return { ok: false };
@@ -667,10 +730,10 @@ export class BulinsController {
   }
 
   async hasAuthCookie() {
-    const wc = this.view && this.view.webContents;
-    if (!wc || wc.isDestroyed()) return false;
+    const ses = this.getBulinsSession();
+    if (!ses) return false;
     try {
-      const cookies = await wc.session.cookies.get({});
+      const cookies = await ses.cookies.get({});
       return cookies.some((cookie) => isBulinsAuthCookie(cookie));
     } catch (err) {
       console.error("[Bulins] Could not read the login cookies:", err);
@@ -759,17 +822,17 @@ export class BulinsController {
   }
 
   async removeAuthCookies() {
-    const wc = this.view && this.view.webContents;
-    if (!wc || wc.isDestroyed()) return 0;
+    const ses = this.getBulinsSession();
+    if (!ses) return 0;
     let removed = 0;
     try {
-      const cookies = await wc.session.cookies.get({});
+      const cookies = await ses.cookies.get({});
       for (const cookie of cookies) {
         if (!isBulinsAuthCookie(cookie)) continue;
         const details = sessionCookieSetDetails(cookie, Date.now() + 60000);
         if (!details) continue;
         try {
-          await wc.session.cookies.remove(details.url, cookie.name);
+          await ses.cookies.remove(details.url, cookie.name);
           removed += 1;
         } catch (err) {
           console.error(
@@ -778,7 +841,7 @@ export class BulinsController {
           );
         }
       }
-      if (removed) await wc.session.cookies.flushStore();
+      if (removed) await ses.cookies.flushStore();
     } catch (err) {
       console.error("[Bulins] Could not remove the expired login cookies:", err);
     }
@@ -809,8 +872,8 @@ export class BulinsController {
    * worker is asked to log in only after that.
    */
   async keepLoginCookies() {
-    const wc = this.view && this.view.webContents;
-    if (!wc || wc.isDestroyed()) return 0;
+    const ses = this.getBulinsSession();
+    if (!ses) return 0;
     const pair = this.credentials();
     let first = pair ? pair.firstLoginAt : this.firstLoginAt();
     if (this.pendingCredentials) {
@@ -833,7 +896,7 @@ export class BulinsController {
     }
     let changed = 0;
     try {
-      const cookies = await wc.session.cookies.get({});
+      const cookies = await ses.cookies.get({});
       for (const cookie of cookies) {
         if (!isBulinsAuthCookie(cookie)) continue;
         // Already at the right expiry: leave it alone so every page load does
@@ -849,7 +912,7 @@ export class BulinsController {
         const details = sessionCookieSetDetails(cookie, expiresAt);
         if (!details) continue;
         try {
-          await wc.session.cookies.set(details);
+          await ses.cookies.set(details);
           changed += 1;
         } catch (err) {
           console.error(
@@ -860,7 +923,7 @@ export class BulinsController {
       }
       if (changed) {
         try {
-          await wc.session.cookies.flushStore();
+          await ses.cookies.flushStore();
         } catch (err) {
           console.error("[Bulins] Could not flush the login cookies:", err);
         }

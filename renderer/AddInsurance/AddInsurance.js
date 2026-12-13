@@ -4545,11 +4545,15 @@ InsuranceForm.addEventListener("submit", async function (e) {
   // asked whether to create the policy anyway before it is re-sent with a
   // force flag.
   let forceOutsideBlancBatch = false;
+  // A blanc from one of OUR office's batches is not a hard error: it may be used
+  // for any broker once the worker confirms it (the server answers
+  // BLANC_BELONGS_TO_OFFICE). Another broker's blanc is never confirmable.
+  let confirmOfficeBlanc = false;
 
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const outbound = forceOutsideBlancBatch
-      ? { ...payload, ForceOutsideBlancBatch: true }
-      : payload;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const outbound = { ...payload };
+    if (forceOutsideBlancBatch) outbound.ForceOutsideBlancBatch = true;
+    if (confirmOfficeBlanc) outbound.ConfirmOfficeBlanc = true;
 
     SubmitFormButton.disabled = true;
     try {
@@ -4739,6 +4743,24 @@ InsuranceForm.addEventListener("submit", async function (e) {
       const message =
         translateError(error && error.message ? error.message : "") ||
         t("serverError");
+
+      // The blanc belongs to one of our office's batches (Kap Andreevo /
+      // Lesovo). It is not a hard block: ask, then re-send with the office
+      // confirmation. A blanc held by another broker never gets here.
+      if (
+        !confirmOfficeBlanc &&
+        error &&
+        error.code === BLANC_BELONGS_TO_OFFICE_CODE
+      ) {
+        setMessage(message, true);
+        toast(message, "error");
+        const confirmed = await appConfirm(t("add.blancOfficeConfirm"));
+        if (!confirmed) {
+          return;
+        }
+        confirmOfficeBlanc = true;
+        continue;
+      }
 
       // The blanc number is outside the broker's blanc batches: show the
       // error and ask whether to create the policy anyway.

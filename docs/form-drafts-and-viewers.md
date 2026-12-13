@@ -117,7 +117,8 @@ profile (nothing is uploaded to the server):
 
 | File | What it holds | Lifetime |
 | --- | --- | --- |
-| `bulins-credentials.json` | The Bulins username/password, encrypted with Electron `safeStorage` | Starts at the **first manual login**; the encrypted pair is deleted at `firstLoginAt + 12h` (a non-secret window-start marker remains so a long-lived cookie cannot sign back in), or at once when an automatic login is rejected |
+| `bulins-credentials.json` | The Bulins username/password, encrypted with Electron `safeStorage` | Starts at the **first manual login**; the encrypted pair is deleted at `firstLoginAt + 12h` (a non-secret window-start marker remains so a long-lived cookie cannot sign back in), at once when an automatic login is rejected, or when a **different desktop account** signs in on this PC |
+| `bulins-owner.json` | The desktop app account the stored Bulins login belongs to (plain text - not a secret) | Updated at every app login; a different account clears `bulins-credentials.json` and the portal's cookies, so the same account keeps the 12-hour login and another account never inherits it |
 | `bulins-suggestions.json` | Client names/addresses typed on the portal, newest first | Kept until the profile is deleted; capped and never uploaded |
 | `bulins-errors.log` | A JSON line for the portal's own .NET `Object reference...` page/alert (time, URL, title, excerpt) | Append-only diagnosis file |
 | `email-info-window.json` | The flow-info window's place and size | Restored on the next email or broker request |

@@ -37,6 +37,9 @@ const autoBatches = [];
 let blancInBrokerBatchesResult = true;
 // Set to a broker when the blanc is already inside ANOTHER broker's batches.
 let otherBrokerWithBlanc = null;
+// Set when EVERY other owner is one of the office's crossings (Kap Andreevo /
+// Lesovo): the blanc is confirmable, not a hard error.
+let officeOwnersResult = null;
 
 const recorder = (method) => (routePath, ...handlers) => {
   routes.push({ method, path: routePath, handlers });
@@ -111,6 +114,7 @@ const STUBS = {
     resolveBrokerByEmail: async () => null,
     blancInBrokerBatches: async () => blancInBrokerBatchesResult,
     findOtherBrokerWithBlanc: async () => otherBrokerWithBlanc,
+    findOfficeBlancOwners: async () => officeOwnersResult,
     // Called from the create transaction when the request carries the force
     // flag; the real helper only writes when the blanc is really outside.
     addAutoBlancBatch: async (conn, brokerId, blancNumber, author) => {
@@ -217,6 +221,7 @@ async function create(body, opts) {
   movements.length = 0;
   autoBatches.length = 0;
   otherBrokerWithBlanc = (opts && opts.otherBrokerWithBlanc) || null;
+  officeOwnersResult = (opts && opts.officeOwners) || null;
   const res = {
     statusCode: 200,
     body: undefined,
@@ -453,6 +458,59 @@ async function create(body, opts) {
     eq(refused.insert, undefined, "nothing is saved");
     eq(autoBatches.length, 0, "no batch is added");
 
+    blancInBrokerBatchesResult = true;
+  });
+
+  await check("an office blanc is confirmed, not hard-blocked, for any broker", async () => {
+    blancInBrokerBatchesResult = false;
+    const office = [{ id: 37, name: "KapAndreevo", code: "2,10" }];
+    const opts = {
+      otherBrokerWithBlanc: { id: 37, name: "KapAndreevo" },
+      officeOwners: office,
+    };
+
+    const rejected = await create({ BrokerId: 5 }, opts);
+    eq(rejected.status, 422, "status");
+    eq(
+      rejected.body && rejected.body.code,
+      "BLANC_BELONGS_TO_OFFICE",
+      "the office error is not the hard one"
+    );
+    ok(
+      String(rejected.body && rejected.body.error).includes("KapAndreevo"),
+      "the question names the office: " + (rejected.body && rejected.body.error)
+    );
+    eq(rejected.insert, undefined, "nothing is saved before the confirmation");
+    eq(autoBatches.length, 0, "and no batch is added");
+
+    const confirmed = await create(
+      { BrokerId: 5, ConfirmOfficeBlanc: true },
+      opts
+    );
+    eq(confirmed.status, 201, "confirmed status");
+    ok(confirmed.insert, "the confirmed policy is inserted");
+    eq(
+      autoBatches.length,
+      0,
+      "the office's blanc is not copied into the broker's batches"
+    );
+
+    blancInBrokerBatchesResult = true;
+  });
+
+  await check("confirming the office never overrides another broker's blanc", async () => {
+    blancInBrokerBatchesResult = false;
+    const refused = await create(
+      { BrokerId: 5, ConfirmOfficeBlanc: true, ForceOutsideBlancBatch: true },
+      { otherBrokerWithBlanc: { id: 9, name: "Друг Брокер" } }
+    );
+    eq(refused.status, 422, "status");
+    eq(
+      refused.body && refused.body.code,
+      "BLANC_BELONGS_TO_ANOTHER_BROKER",
+      "still the hard error"
+    );
+    eq(refused.insert, undefined, "nothing is saved");
     blancInBrokerBatchesResult = true;
   });
 

@@ -110,6 +110,11 @@ contextBridge.exposeInMainWorld("bridge", {
   // over when a login misbehaves only on their network).
   LogEvent: (channel, message) =>
     ipcRenderer.send("ClientLog", String(channel || "client"), String(message || "")),
+  // The desktop account that just signed in. The stored 12-hour Bulins login is
+  // kept only for that account: a different account signing in on this PC
+  // clears it (and the portal's cookies) so it has to log in to Bulins itself.
+  BulinsSetClientUser: (username) =>
+    ipcRenderer.invoke("BulinsSetClientUser", username),
 
   // ---------------------------------------------------------------------------
   // Client diagnostics (renderer/diag.js).

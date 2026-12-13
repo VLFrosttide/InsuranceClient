@@ -27,6 +27,7 @@ const MAIN = read("src/main.js");
 const BULINS = read("src/bulins.js");
 const FIELDS = read("src/bulinsFields.js");
 const COMMON = read("renderer/common.js");
+const LOGIN = read("renderer/LoginPage/logic.js");
 
 let passed = 0;
 let failed = 0;
@@ -1060,6 +1061,28 @@ check("the encrypted 12-hour login is wired end to end", () => {
   ok(FIELDS.includes("data-insurance-remember"), "the portal's own remember-me is ticked");
   ok(!BULINS.includes("console.log(pair.password"), "no password is logged");
   ok(!BULINS.includes("record.password"), "no password is put in a visit record");
+});
+
+check("the stored login belongs to one desktop account", () => {
+  ok(BULINS.includes("BulinsOwnerStore"), "the account owner store is used");
+  ok(BULINS.includes("bulins-owner.json"), "it remembers the account on disk");
+  ok(BULINS.includes("bindClientUser("), "an account switch binds the login");
+  ok(
+    BULINS.includes("credentialStore.exists()"),
+    "a login written before owners existed is not inherited"
+  );
+  ok(
+    MAIN.includes('"BulinsSetClientUser"'),
+    "main receives the signed-in account"
+  );
+  ok(
+    PRELOAD.includes("BulinsSetClientUser"),
+    "the login page's bridge can report it"
+  );
+  ok(
+    LOGIN.includes("BulinsSetClientUser"),
+    "a successful app login reports the account before the work page opens"
+  );
 });
 
 check("the name/address history is local and suggested on the portal", () => {

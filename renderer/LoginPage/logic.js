@@ -528,6 +528,21 @@ async function doLogin() {
       }
     }
 
+    // The stored 12-hour Bulins login belongs to the account that stored it.
+    // The same account signing in again keeps it; a different account on this
+    // PC has it cleared (with the portal's cookies) and must log in to Bulins
+    // itself. A failure here never blocks the app login.
+    if (
+      window.bridge &&
+      typeof window.bridge.BulinsSetClientUser === "function"
+    ) {
+      try {
+        await window.bridge.BulinsSetClientUser(data.username || "");
+      } catch (err) {
+        console.error("Failed to hand the signed-in account to Bulins:", err);
+      }
+    }
+
     if (window.bridge && typeof window.bridge.LoadNewPage === "function") {
       window.bridge.LoadNewPage("renderer/WorkPage/WorkPage.html");
     } else {
