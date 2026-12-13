@@ -1,0 +1,838 @@
+"use strict";
+
+// Node test for what gets typed into the Bulins form (src/bulinsFields.js): the
+// keyword tables, the payload, and the injected script itself, run against a
+// small fake DOM.
+//
+// The script runs inside a page we do not control, so these checks are about the
+// promises the app makes there: a value is only typed into an EMPTY input, a
+// value that looks wrong is outlined in orange (never filled with amber), and
+// "Clear filled" gives the page back exactly what it had.
+//
+// Run with:  node test/client/bulinsFill.test.cjs   (or: npm test)
+
+const path = require("path");
+const vm = require("vm");
+const { pathToFileURL } = require("url");
+
+const ROOT = path.join(__dirname, "..", "..");
+
+let passed = 0;
+let failed = 0;
+async function check(name, fn) {
+  try {
+    await fn();
+    passed++;
+    console.log("  PASS  " + name);
+  } catch (err) {
+    failed++;
+    console.log("  FAIL  " + name + "  -> " + ((err && err.stack) || err));
+  }
+}
+function eq(actual, expected, msg) {
+  const a = JSON.stringify(actual);
+  const b = JSON.stringify(expected);
+  if (a !== b) throw new Error((msg || "values differ") + ` (got ${a}, want ${b})`);
+}
+function ok(cond, msg) {
+  if (!cond) throw new Error(msg || "expected truthy");
+}
+
+// ---------------------------------------------------------------------------
+// A very small DOM: only what the injected script touches.
+// ---------------------------------------------------------------------------
+function fakePage() {
+  const registry = new Map();
+
+  function makeNode(tag) {
+    const node = {
+      tagName: String(tag).toUpperCase(),
+      style: {},
+      children: [],
+      attributes: {},
+      _text: "",
+      classList: {
+        _set: new Set(),
+        add(name) {
+          this._set.add(name);
+        },
+        remove(name) {
+          this._set.delete(name);
+        },
+        contains(name) {
+          return this._set.has(name);
+        },
+      },
+      appendChild(child) {
+        this.children.push(child);
+        child.parentNode = this;
+        return child;
+      },
+      append(...kids) {
+        kids.forEach((kid) => this.appendChild(kid));
+      },
+      remove() {
+        if (this.parentNode) {
+          this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+        }
+      },
+      setAttribute(name, value) {
+        this.attributes[name] = String(value);
+      },
+      getAttribute(name) {
+        return Object.prototype.hasOwnProperty.call(this.attributes, name)
+          ? this.attributes[name]
+          : null;
+      },
+      removeAttribute(name) {
+        delete this.attributes[name];
+      },
+      handlers: {},
+      addEventListener(type, fn) {
+        const key = String(type);
+        if (!this.handlers[key]) this.handlers[key] = [];
+        this.handlers[key].push(fn);
+      },
+      removeEventListener() {},
+      dispatchEvent(event) {
+        (this.handlers[event && event.type] || []).forEach((fn) => fn(event));
+        return true;
+      },
+      click() {
+        this.clicked = true;
+        if (String(this.type || "").toLowerCase() === "checkbox") {
+          this.checked = !this.checked;
+        }
+        (this.handlers.click || []).forEach((fn) =>
+          fn({ type: "click", target: this })
+        );
+      },
+      select() {},
+      attachShadow() {
+        const shadow = makeNode("#shadow-root");
+        shadow.host = node;
+        node.shadowRoot = shadow;
+        return shadow;
+      },
+      getElementById(wanted) {
+        const find = (item) => {
+          if (item.id === wanted) return item;
+          for (const child of item.children) {
+            const hit = find(child);
+            if (hit) return hit;
+          }
+          return null;
+        };
+        return find(node);
+      },
+      closest(selector) {
+        if (String(selector).includes("label")) return null;
+        return this.__cell || null;
+      },
+      getBoundingClientRect() {
+        return { width: 10, height: 10, top: this.__top || 0, left: 0 };
+      },
+      querySelectorAll() {
+        return [];
+      },
+    };
+    let id = "";
+    Object.defineProperty(node, "id", {
+      get() {
+        return id;
+      },
+      set(value) {
+        id = String(value);
+        registry.set(id, node);
+      },
+      configurable: true,
+    });
+    Object.defineProperty(node, "textContent", {
+      get() {
+        return node._text;
+      },
+      set(value) {
+        node._text = String(value);
+      },
+      configurable: true,
+    });
+    Object.defineProperty(node, "innerText", {
+      get() {
+        return node._text;
+      },
+      set(value) {
+        node._text = String(value);
+      },
+      configurable: true,
+    });
+    return node;
+  }
+
+  const head = makeNode("head");
+  const body = makeNode("body");
+  // The inputs the script finds, filled in by makeInput() below.
+  const inputNodes = [];
+  // The portal's own navigation controls, made by makeNav() below.
+  const navNodes = [];
+  const document = {
+    head,
+    body,
+    documentElement: makeNode("html"),
+    getElementById: (id) => registry.get(id) || null,
+    createElement: (tag) => makeNode(tag),
+    querySelector: () => null,
+    querySelectorAll: (selector) =>
+      String(selector).includes("input") ? inputNodes.concat(navNodes) : [],
+    execCommand: () => true,
+  };
+
+  return {
+    document,
+    inputNodes,
+    navNodes,
+    sandbox: {
+      document,
+      window: { getComputedStyle: () => ({}), innerHeight: 800 },
+      navigator: {},
+      Event: class {
+        constructor(type) {
+          this.type = type;
+        }
+      },
+      setTimeout,
+      console,
+    },
+    registry,
+    // One fillable input, with the printed label it sits under.
+    makeInput(label, { tag = "input", value = "", type = "text", options, maxLength = 0, checked = false } = {}) {
+      const node = makeNode(tag);
+      node.type = type;
+      node.value = value;
+      node.maxLength = maxLength;
+      node.disabled = false;
+      node.readOnly = false;
+      node.checked = Boolean(checked);
+      node.options = options || [];
+      node.__cell = { innerText: label, textContent: label };
+      inputNodes.push(node);
+      return node;
+    },
+    // One of the portal's own clickable controls (its green page arrows).
+    makeNav({ tag = "button", text = "", name = "", type = "", src = "", top = 0 } = {}) {
+      const node = makeNode(tag);
+      node.type = type;
+      node.__top = top;
+      node.textContent = text;
+      if (name) node.setAttribute("name", name);
+      if (src) node.setAttribute("src", src);
+      navNodes.push(node);
+      return node;
+    },
+  };
+}
+
+(async () => {
+  const { FILL_TARGETS, overlayPayload, OVERLAY_SCRIPT } = await import(
+    pathToFileURL(path.join(ROOT, "src", "bulinsFields.js")).href
+  );
+  const runOverlay = (page, payload) => {
+    const script = OVERLAY_SCRIPT.replace("__PAYLOAD__", JSON.stringify(payload));
+    vm.runInNewContext(script, page.sandbox);
+  };
+  await check("no keyword belongs to two fields", async () => {
+    const owner = new Map();
+    for (const [key, keywords] of FILL_TARGETS) {
+      for (const keyword of keywords) {
+        const seen = owner.get(keyword);
+        ok(!seen || seen === key, `"${keyword}" is used by ${seen} and ${key}`);
+        owner.set(keyword, key);
+      }
+    }
+  });
+
+  await check("the payload carries the values, the flags and the panel rows", async () => {
+    const payload = overlayPayload(
+      {
+        mode: "request",
+        fields: { CarNumber: "34TEST123" },
+        suspicious: ["Vin"],
+        hint: [{ label: "PLAKA", value: "34TEST123", key: "CarNumber" }],
+        labels: { title: "От скана" },
+      },
+      { fill: true }
+    );
+    eq(payload.mode, "request", "the flow's mode travels along");
+    eq(payload.fields, { CarNumber: "34TEST123" }, "fields");
+    eq(payload.suspicious, ["Vin"], "suspicious");
+    eq(payload.hint.length, 1, "hint rows");
+    eq(payload.fill, true, "fill");
+    eq(payload.targets, FILL_TARGETS, "the keyword tables are passed along");
+    eq(payload.defaults.country, "Турция", "the country default travels along");
+    eq(payload.ready, true, "the overlay waits for the finished document");
+    eq(payload.labels.title, "От скана", "the worker's language wins");
+    ok(payload.labels.fillAgain, "the other labels keep their fallback");
+  });
+
+  await check("an empty context is safe", async () => {
+    const payload = overlayPayload();
+    eq(payload.fields, {}, "no fields");
+    eq(payload.suspicious, [], "nothing flagged");
+    eq(payload.hint, [], "no rows");
+    eq(payload.fill, false, "no fill");
+  });
+
+  await check("the injected script parses with a payload in place", async () => {
+    const script = OVERLAY_SCRIPT.replace(
+      "__PAYLOAD__",
+      JSON.stringify(overlayPayload({ fields: { CarNumber: "34TEST123" } }, { fill: true }))
+    );
+    ok(!script.includes("__PAYLOAD__"), "the placeholder was replaced");
+    new Function(script);
+  });
+
+  await check("the values are typed in, and only the odd one is outlined", async () => {
+    const page = fakePage();
+    const plate = page.makeInput("(A) PLAKA");
+    const vin = page.makeInput("(E) ŞASİ NO");
+    const owner = page.makeInput("ADI SOYADI");
+    const existing = page.makeInput("MARKASI", { value: "TOYOTA" });
+
+    const script = OVERLAY_SCRIPT.replace(
+      "__PAYLOAD__",
+      JSON.stringify(
+        overlayPayload(
+          {
+            fields: {
+              CarNumber: "34TEST123",
+              Vin: "NMTKR123",
+              OwnerName: "AHMET YILMAZ",
+              Make: "HONDA",
+            },
+            suspicious: ["Vin"],
+            hint: [
+              { label: "PLAKA", value: "34TEST123", key: "CarNumber" },
+              { label: "ŞASİ NO", value: "NMTKR123", key: "Vin" },
+            ],
+          },
+          { fill: true }
+        )
+      )
+    );
+    vm.runInNewContext(script, page.sandbox);
+
+    eq(plate.value, "34TEST123", "the plate is typed in");
+    eq(vin.value, "NMTKR123", "the VIN is typed in even though it looks wrong");
+    eq(owner.value, "AHMET YILMAZ", "the owner is typed in");
+    eq(existing.value, "TOYOTA", "a value that is already there is never overwritten");
+    ok(plate.classList.contains("insurance-scan-suspect") === false, "a good value is not outlined");
+    ok(vin.classList.contains("insurance-scan-suspect"), "a value that looks wrong is outlined");
+    ok(owner.classList.contains("insurance-scan-suspect") === false, "a name is never outlined");
+
+    const style = page.registry.get("__insurance_scan_style__");
+    ok(style, "the stylesheet was injected");
+    ok(style.textContent.includes("outline:2px solid"), "the outline is what is painted");
+    ok(!style.textContent.includes("background"), "no colour is filled behind the value");
+
+    const host = page.registry.get("__insurance_overlay__");
+    ok(host, "the bar was injected");
+    ok(host.shadowRoot, "the bar lives in a shadow root");
+  });
+
+  await check("with fill off nothing is typed", async () => {
+    const page = fakePage();
+    const plate = page.makeInput("(A) PLAKA");
+    const script = OVERLAY_SCRIPT.replace(
+      "__PAYLOAD__",
+      JSON.stringify(
+        overlayPayload({ fields: { CarNumber: "34TEST123" } }, { fill: false })
+      )
+    );
+    vm.runInNewContext(script, page.sandbox);
+    eq(plate.value, "", "the field was left alone");
+  });
+
+  await check("a select only takes a value it really offers", async () => {
+    const page = fakePage();
+    const vehicle = page.makeInput("ARAÇ CİNSİ", {
+      tag: "select",
+      options: [
+        { value: "", text: "" },
+        { value: "A", text: "Otomobil" },
+        { value: "M", text: "Motosiklet" },
+      ],
+    });
+    const script = OVERLAY_SCRIPT.replace(
+      "__PAYLOAD__",
+      JSON.stringify(
+        overlayPayload({ fields: { Otomobil: "Automobile" } }, { fill: true })
+      )
+    );
+    vm.runInNewContext(script, page.sandbox);
+    eq(vehicle.value, "", "an option the page does not have is not guessed");
+
+    const second = fakePage();
+    const vehicle2 = second.makeInput("ARAÇ CİNSİ", {
+      tag: "select",
+      options: [
+        { value: "", text: "" },
+        { value: "A", text: "Otomobil" },
+      ],
+    });
+    const script2 = OVERLAY_SCRIPT.replace(
+      "__PAYLOAD__",
+      JSON.stringify(overlayPayload({ fields: { Otomobil: "Otomobil" } }, { fill: true }))
+    );
+    vm.runInNewContext(script2, second.sandbox);
+    eq(vehicle2.value, "A", "the matching option is picked");
+  });
+
+  await check("the country select takes the Bulgarian name the broker sent", async () => {
+    const countryTarget = FILL_TARGETS.find(([key]) => key === "Country");
+    ok(countryTarget, "the country select is in the target table");
+    ok(countryTarget[1].includes("ülke"), "it is found by the portal's own label");
+
+    const page = fakePage();
+    const country = page.makeInput("ÜLKE", {
+      tag: "select",
+      options: [
+        { value: "", text: "" },
+        { value: "България", text: "България" },
+        { value: "Турция", text: "Турция" },
+      ],
+    });
+    const script = OVERLAY_SCRIPT.replace(
+      "__PAYLOAD__",
+      JSON.stringify(overlayPayload({ fields: { Country: "Турция" } }, { fill: true }))
+    );
+    vm.runInNewContext(script, page.sandbox);
+    eq(country.value, "Турция", "the Bulgarian option is picked");
+  });
+
+  await check("a broker request opens with its info collapsed, the other flows shown", async () => {
+    const labels = {
+      hide: "Hide info",
+      show: "Show info",
+      title: "From the scan",
+      requestTitle: "From the request",
+      infoTitle: "Info",
+    };
+
+    const request = fakePage();
+    runOverlay(
+      request,
+      overlayPayload(
+        {
+          mode: "request",
+          hint: [{ label: "PLAKA", value: "34TEST123", key: "CarNumber" }],
+          labels,
+        },
+        { fill: false }
+      )
+    );
+    eq(
+      request.document.getElementById("panel").style.display,
+      "none",
+      "the request panel starts hidden"
+    );
+    eq(
+      request.document.getElementById("toggle").textContent,
+      "Show info",
+      "the toggle offers the info"
+    );
+    eq(
+      request.document.getElementById("panelTitle").textContent,
+      "From the request",
+      "the title names the source"
+    );
+
+    const walkin = fakePage();
+    runOverlay(
+      walkin,
+      overlayPayload(
+        {
+          mode: "walkin",
+          hint: [{ label: "PLAKA", value: "34TEST123", key: "CarNumber" }],
+          labels,
+        },
+        { fill: false }
+      )
+    );
+    const walkinPanel = walkin.document.getElementById("panel");
+    const walkinToggle = walkin.document.getElementById("toggle");
+    eq(walkinPanel.style.display, "block", "the walk-in panel is shown");
+    eq(walkinToggle.textContent, "Hide info", "the toggle collapses it");
+    eq(
+      walkin.document.getElementById("panelTitle").textContent,
+      "From the scan",
+      "the scan title"
+    );
+    walkinToggle.click();
+    eq(walkinPanel.style.display, "none", "the toggle collapses the shown panel");
+
+    const email = fakePage();
+    runOverlay(email, overlayPayload({ mode: "email", labels }, { fill: false }));
+    eq(
+      email.document.getElementById("panel").style.display,
+      "block",
+      "an email flow opens the panel too"
+    );
+    eq(
+      email.document.getElementById("panelTitle").textContent,
+      "Info",
+      "nothing to list: the generic title"
+    );
+  });
+
+  await check("the way back sits top-left, like the app's own form", async () => {
+    const page = fakePage();
+    runOverlay(page, overlayPayload({ mode: "walkin" }));
+    const back = page.document.getElementById("back");
+    ok(back, "the button exists");
+    ok(back.style.cssText.includes("top:10px"), "top edge");
+    ok(back.style.cssText.includes("left:10px"), "left edge");
+    ok(!back.style.cssText.includes("right:10px"), "not pinned right");
+    eq(back.textContent, "← Insurance", "same label");
+  });
+
+  await check("the fixed arrows click the portal's own arrows", async () => {
+    const page = fakePage();
+    const prevTarget = page.makeNav({ tag: "a", text: "← Geri", top: 900 });
+    // The portal's next arrow is an image button whose name carries the word
+    // without a separator, as server-side forms often do.
+    const nextTarget = page.makeNav({ tag: "input", type: "image", name: "btnNext", top: 900 });
+    runOverlay(
+      page,
+      overlayPayload({
+        mode: "walkin",
+        labels: { prev: "Previous page", next: "Next page" },
+      })
+    );
+    const prev = page.document.getElementById("prevPage");
+    const next = page.document.getElementById("nextPage");
+    ok(prev && next, "both arrows are drawn");
+    eq(prev.title, "Previous page", "prev tooltip");
+    eq(next.title, "Next page", "next tooltip");
+    eq(
+      page.document.getElementById("nav").style.display,
+      "inline-flex",
+      "the pill is shown"
+    );
+    next.click();
+    eq(nextTarget.clicked, true, "next activates the portal's next control");
+    prev.click();
+    eq(prevTarget.clicked, true, "prev activates the portal's previous control");
+  });
+
+  await check("no arrows on the page means no fixed arrows", async () => {
+    const page = fakePage();
+    runOverlay(page, overlayPayload({ mode: "walkin" }));
+    eq(
+      page.document.getElementById("nav").style.display,
+      "none",
+      "the pill stays hidden"
+    );
+  });
+
+  await check("the declaration is ticked by default, and only that one", async () => {
+    const page = fakePage();
+    const declaration = page.makeInput(
+      "Декларирам, че нося отговорност за верността на събраните и предоставени данни за субекта и обекта по застрахователния договор.",
+      { type: "checkbox" }
+    );
+    const other = page.makeInput("Не-турчин (+5 €)", { type: "checkbox" });
+    runOverlay(page, overlayPayload({ mode: "walkin" }, { fill: false }));
+    eq(declaration.checked, true, "the declaration is ticked");
+    eq(other.checked, false, "an unrelated checkbox is left alone");
+
+    // The worker unticks it themselves: a later injection must not undo that.
+    declaration.checked = false;
+    runOverlay(page, overlayPayload({ mode: "walkin" }, { fill: true }));
+    eq(declaration.checked, false, "the worker's own choice is respected");
+  });
+
+  await check("the country defaults to Турция only while empty", async () => {
+    const options = [
+      { value: "", text: "" },
+      { value: "TR", text: "Türkiye" },
+      { value: "BG", text: "Bulgaristan" },
+    ];
+
+    const page = fakePage();
+    const country = page.makeInput("ÜLKE", { tag: "select", options });
+    runOverlay(page, overlayPayload({ mode: "walkin" }, { fill: false }));
+    eq(country.value, "TR", "Turkey is picked while the field is empty");
+
+    const provided = fakePage();
+    const chosen = provided.makeInput("ÜLKE", { tag: "select", options });
+    runOverlay(
+      provided,
+      overlayPayload(
+        { mode: "walkin", fields: { Country: "Bulgaristan" } },
+        { fill: true }
+      )
+    );
+    eq(chosen.value, "BG", "a provided value wins over the default");
+
+    const text = fakePage();
+    const textCountry = text.makeInput("ДЪРЖАВА");
+    runOverlay(text, overlayPayload({ mode: "email" }, { fill: false }));
+    eq(textCountry.value, "Турция", "an empty text field takes the country name");
+
+    const preset = fakePage();
+    const kept = preset.makeInput("ÜLKE", { value: "Bulgaristan" });
+    runOverlay(preset, overlayPayload({ mode: "walkin" }, { fill: false }));
+    eq(kept.value, "Bulgaristan", "a value already there is never overwritten");
+  });
+
+  await check("the portal's '--- изберете ---' choice counts as empty", async () => {
+    // The first Bulins page as it really is (BorderClientStep.isc): the country
+    // select opens on value "0" with the text "--- изберете ---". A plain
+    // "is the value non-empty" test therefore never touched it - the country
+    // stayed on the placeholder and the default was never applied.
+    const options = [
+      { value: "0", text: "--- изберете ---" },
+      { value: "59", text: "Турция" },
+      { value: "8", text: "България" },
+    ];
+
+    const page = fakePage();
+    const country = page.makeInput("ДЪРЖАВА:", {
+      tag: "select",
+      value: "0",
+      options,
+    });
+    runOverlay(page, overlayPayload({ mode: "request" }, { fill: false }));
+    eq(country.value, "59", "the default country replaces '--- изберете ---'");
+
+    // A country the request carries is typed into the very same select.
+    const requested = fakePage();
+    const requestedCountry = requested.makeInput("ДЪРЖАВА:", {
+      tag: "select",
+      value: "0",
+      options,
+    });
+    runOverlay(
+      requested,
+      overlayPayload(
+        { mode: "request", fields: { Country: "България" } },
+        { fill: true }
+      )
+    );
+    eq(requestedCountry.value, "8", "the broker's country is typed in");
+
+    // "Clear filled" puts the typed select back on the option it opened with
+    // (the portal's "--- изберете ---"), not on a blank selection.
+    requested.document.getElementById("clear").click();
+    eq(
+      requestedCountry.selectedIndex,
+      0,
+      "the country select is back on its placeholder"
+    );
+    eq(
+      requestedCountry.getAttribute("data-insurance-filled"),
+      null,
+      "and is no longer marked as ours"
+    );
+
+    // A country already chosen (the worker's or the portal's) is never
+    // overwritten.
+    const chosen = fakePage();
+    const chosenCountry = chosen.makeInput("ДЪРЖАВА:", {
+      tag: "select",
+      value: "8",
+      options,
+    });
+    runOverlay(
+      chosen,
+      overlayPayload(
+        { mode: "request", fields: { Country: "Турция" } },
+        { fill: true }
+      )
+    );
+    eq(chosenCountry.value, "8", "a chosen country is left alone");
+
+    // The vehicle form's selects use the same placeholder with value "-".
+    const vehicle = fakePage();
+    const colour = vehicle.makeInput("ЦВЯТ:", {
+      tag: "select",
+      value: "-",
+      options: [
+        { value: "-", text: "--- изберете ---" },
+        { value: "3", text: "ЧЕРЕН" },
+      ],
+    });
+    runOverlay(
+      vehicle,
+      overlayPayload(
+        { mode: "request", fields: { Colour: "Черен" } },
+        { fill: true }
+      )
+    );
+    eq(colour.value, "3", "another portal select is filled through its placeholder");
+
+    // "- няма -" is a real choice of "none", not a placeholder: a value we
+    // hold must never replace it.
+    const none = fakePage();
+    const noneColour = none.makeInput("ЦВЯТ:", {
+      tag: "select",
+      value: "0",
+      options: [
+        { value: "0", text: "- няма -" },
+        { value: "3", text: "ЧЕРЕН" },
+      ],
+    });
+    runOverlay(
+      none,
+      overlayPayload(
+        { mode: "request", fields: { Colour: "Черен" } },
+        { fill: true }
+      )
+    );
+    eq(noneColour.value, "0", "a real 'none' choice is never overwritten");
+  });
+
+  await check("the defaults wait for the finished document", async () => {
+    const page = fakePage();
+    const declaration = page.makeInput(
+      "Декларирам, че нося отговорност за верността на данните.",
+      { type: "checkbox" }
+    );
+    const country = page.makeInput("ÜLKE", {
+      tag: "select",
+      options: [
+        { value: "", text: "" },
+        { value: "TR", text: "Türkiye" },
+      ],
+    });
+
+    runOverlay(page, overlayPayload({ mode: "walkin" }, { fill: false, ready: false }));
+    eq(declaration.checked, false, "nothing is ticked before the page is ready");
+    eq(country.value, "", "no country before the page is ready");
+
+    runOverlay(page, overlayPayload({ mode: "walkin" }, { fill: false, ready: true }));
+    eq(declaration.checked, true, "the declaration is ticked once ready");
+    eq(country.value, "TR", "the country is set once ready");
+  });
+
+  await check("the VIN is typed into the portal's Рама field", async () => {
+    const page = fakePage();
+    const rama = page.makeInput("РАМА:");
+    runOverlay(
+      page,
+      overlayPayload({ fields: { Vin: "WVWZZZ1JZ3W386752" } }, { fill: true })
+    );
+    eq(rama.value, "WVWZZZ1JZ3W386752", "the VIN found the label it never matched before");
+  });
+
+  await check("the new vehicle fields have their own targets", async () => {
+    for (const key of [
+      "OtherMark",
+      "OtherModel",
+      "VehicleTypeVolume",
+      "Coupe",
+      "VehicleKind",
+      "Seats",
+      "Doors",
+      "Alarm",
+    ]) {
+      ok(
+        FILL_TARGETS.some(([name]) => name === key),
+        `${key} has no target`
+      );
+    }
+    const page = fakePage();
+    const engine = page.makeInput("НОМЕР НА ДВИГАТЕЛ:");
+    const capacity = page.makeInput("ОБЕМ НА ДВИГАТЕЛЯ:");
+    const volume = page.makeInput("ВИД МПС ПО ОБЕМ/ТОНАЖ/МЕСТА:", {
+      tag: "select",
+      options: [
+        { value: "0", text: "--- изберете ---" },
+        { value: "31", text: "Леки автомобили до 1200 см3" },
+      ],
+    });
+    const kind = page.makeInput("ВИД МПС:", {
+      tag: "select",
+      options: [
+        { value: "0", text: "--- изберете ---" },
+        { value: "1", text: "Лек автомобил до 120 Kw" },
+      ],
+    });
+    runOverlay(
+      page,
+      overlayPayload(
+        {
+          fields: {
+            EngineNumber: "ABC123",
+            EngineCapacity: "1598",
+            VehicleTypeVolume: "Леки автомобили до 1200 см3",
+            VehicleKind: "Лек автомобил до 120 Kw",
+          },
+        },
+        { fill: true }
+      )
+    );
+    eq(engine.value, "ABC123", "the engine number");
+    eq(capacity.value, "1598", "the engine capacity, not stolen by 'двигател'");
+    eq(volume.value, "31", "the vehicle type by volume");
+    eq(kind.value, "1", "the vehicle kind");
+  });
+
+  await check("an exact colour wins over a longer partial match", async () => {
+    const page = fakePage();
+    const colour = page.makeInput("ЦВЯТ:", {
+      tag: "select",
+      value: "-",
+      options: [
+        { value: "-", text: "--- изберете ---" },
+        { value: "115", text: "ЧЕРЕН - ПЕРЛА" },
+        { value: "3", text: "ЧЕРЕН" },
+      ],
+    });
+    runOverlay(
+      page,
+      overlayPayload({ fields: { Colour: "ЧЕРЕН" } }, { fill: true })
+    );
+    eq(colour.value, "3", "the exact option, not the first substring");
+  });
+
+  await check("the alarm's portal default can be overridden", async () => {
+    const page = fakePage();
+    const alarm = page.makeInput("АЛАРМА:", {
+      tag: "select",
+      value: "1",
+      options: [
+        { value: "0", text: "--- изберете ---" },
+        { value: "1", text: "Да" },
+        { value: "2", text: "Не" },
+      ],
+    });
+    runOverlay(
+      page,
+      overlayPayload({ fields: { Alarm: "Не" } }, { fill: true })
+    );
+    eq(alarm.value, "2", "the request's Не replaces the portal's default Да");
+  });
+
+  await check("a model list the portal loads late is filled on a retry", async () => {
+    const page = fakePage();
+    runOverlay(
+      page,
+      overlayPayload({ fields: { Model: "X1" } }, { fill: true })
+    );
+    // The portal replaces the model select after the make is chosen; only now
+    // does it offer the model.
+    const model = page.makeInput("МОДЕЛ:", {
+      tag: "select",
+      options: [
+        { value: "-", text: "--- изберете ---" },
+        { value: "2624", text: "X1" },
+      ],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    eq(model.value, "2624", "the retry filled the model as soon as it appeared");
+  });
+
+  console.log(`\nbulinsFill: ${passed} passed, ${failed} failed`);
+  process.exit(failed === 0 ? 0 : 1);
+
+})();

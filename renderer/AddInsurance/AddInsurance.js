@@ -12,6 +12,7 @@ const SubmitFormButton = document.getElementById("SubmitFormButton");
 const ClearButton = document.getElementById("ClearButton");
 const BackButton = document.getElementById("BackButton");
 const LangButton = document.getElementById("LangButton");
+const BulinsButton = document.getElementById("BulinsButton");
 const DisplayMsg = document.getElementById("DisplayMsg");
 const EmailSide = document.getElementById("EmailSide");
 const EmailSideTitle = document.getElementById("EmailSideTitle");
@@ -344,10 +345,48 @@ const CERTIFICATE_MODE = (() => {
   return wanted && !!PendingEmail;
 })();
 
-// Printing the certificate is the worker's check before Bulins opens. While the
-// printer step is not wired up, clicking the button is the check: set this to
-// true to really print and wait for the printer.
-const PRINT_CERTIFICATE_FOR_REAL = false;
+// Printing the certificate is the worker's check before Bulins opens: the picked
+// file is sent to the office printer (silently, like every paper copy) and Bulins
+// is opened only once a copy really came out. The "open without printing" link
+// next to the button is the way forward when the printer is broken.
+const PRINT_CERTIFICATE_FOR_REAL = true;
+
+// Set while the Bulins view is over this page, so its close event is acted on
+// only by the flow that opened it.
+let certificateOpened = false;
+// The same for the header's "Bulins →" button: the worker went back to the
+// portal from this form and its result belongs to the fields here (see
+// setupBulinsSwitch and setupBulinsCloseWatcher).
+let bulinsSwitchOpened = false;
+// The picker's "file is ready" poll, cleared when the picker goes away.
+let certificateRefreshTimer = null;
+
+// The scan this walk-in came from: its image is deleted once the policy is
+// saved. A cancelled form keeps the file (nothing is deleted without a save).
+const ScanFile = (() => {
+  try {
+    const raw = localStorage.getItem("pendingScanFile");
+    localStorage.removeItem("pendingScanFile");
+    return raw || null;
+  } catch (err) {
+    return null;
+  }
+})();
+
+// What the step before this form already knows - a scan, or the portal's own
+// result page. Read once and removed, so a stale set can never reach a later
+// form. The form's own prefill (a broker request) still runs on top of it.
+const BulinsPrefill = (() => {
+  try {
+    const raw = localStorage.getItem("bulinsPrefill");
+    localStorage.removeItem("bulinsPrefill");
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch (err) {
+    return null;
+  }
+})();
 
 // Today's date as YYYY-MM-DD in local time — the value format expected by
 // <input type="date">. Built from local components (not toISOString) so the
@@ -1393,7 +1432,14 @@ function renderRequestSide() {
     for (const [key] of REQUEST_INFO_KEYS) {
       if (!brokerInfo[key]) continue;
       infoList.appendChild(el("dt", t(`requests.fields.${key}`)));
-      infoList.appendChild(el("dd", brokerInfo[key]));
+      infoList.appendChild(
+        el(
+          "dd",
+          key === "mode"
+            ? t(`requests.mode.${brokerInfo[key]}`)
+            : brokerInfo[key]
+        )
+      );
     }
     EmailSideBody.appendChild(infoList);
   }
@@ -2150,10 +2196,28 @@ function startDesktopPdfWatch() {
 
   window.bridge
     .StartDesktopPdfWatch(sinceMs, {
-      mode: OpenedFromEmail ? "email" : "walkin",
+      // A broker request is its own mode (not "walkin"): like an email policy it
+      // attaches both PDFs and prints only the invoice, and the two can drift
+      // apart later without one changing the other.
+      mode: OpenedFromRequest ? "request" : OpenedFromEmail ? "email" : "walkin",
     })
     .catch((err) => {
       console.error("[DesktopPdfWatch] Failed to start watching the Desktop:", err);
+    });
+}
+
+// The worker went back to the portal from this form: the visit downloads a fresh
+// set of policy PDFs, and the watcher has stopped itself once it had the first
+// set (see ScanDesktopPdfsOnce). Start it again for this visit, with the same
+// mode. The listeners above are already in place, so nothing is attached twice.
+function restartDesktopPdfWatch() {
+  if (!desktopWatchAvailable()) return;
+  window.bridge
+    .StartDesktopPdfWatch(Date.now(), {
+      mode: OpenedFromRequest ? "request" : OpenedFromEmail ? "email" : "walkin",
+    })
+    .catch((err) => {
+      console.error("[DesktopPdfWatch] Failed to watch the Desktop again:", err);
     });
 }
 
@@ -2830,6 +2894,392 @@ loadPolicyPricing();
 prefillFromRequest();
 
 // ---------------------------------------------------------------------------
+// Values from a scan or from the Bulins result page
+// ---------------------------------------------------------------------------
+// The same keys the portal's form is filled with (see src/bulinsFields.js).
+// The price is deliberately absent: it is always our own tariff price.
+const BULINS_PREFILL_INPUTS = [
+  ["CarNumberInput", "CarNumber"],
+  ["PolicyNumberInput", "PolicyNumber"],
+  ["BlancNumberInput", "BlancNumber"],
+  ["DurationInput", "Duration"],
+  ["AutoTypeInput", "Otomobil"],
+  ["StartDateInput", "StartDate"],
+  ["CurrencyInput", "CurrencyType"],
+];
+const BULINS_PREFILL_KEYS = Object.fromEntries(
+  BULINS_PREFILL_INPUTS.map(([id, key]) => [id, key])
+);
+
+// The number fields: their value is also read out of the policy PDFs, so a PDF
+// that arrives later may correct what the portal record typed in (autoFillNumber
+// does that only for values it wrote itself, see applyBulinsResult).
+const BULINS_NUMBER_INPUTS = new Set([
+  "PolicyNumberInput",
+  "CarNumberInput",
+  "BlancNumberInput",
+]);
+
+// Every field the worker has typed in since this page loaded. A result from the
+// portal replaces what this page wrote into a field itself, never the worker's
+// own value. A programmatic write fires no event, so it is never mistaken for
+// typing.
+const workerTypedInputs = new Set();
+for (const input of FormInputArray) {
+  if (!input || !input.id) continue;
+  const markTyped = () => workerTypedInputs.add(input.id);
+  input.addEventListener("input", markTyped);
+  input.addEventListener("change", markTyped);
+}
+
+/** { inputId: value } for every value we hold - never a price. */
+function bulinsPrefillValues(record) {
+  const values = {};
+  if (!record || typeof record !== "object") return values;
+  for (const [id, key] of BULINS_PREFILL_INPUTS) {
+    const raw = record[key];
+    const text = raw == null ? "" : String(raw).trim();
+    if (text) values[id] = text;
+  }
+  return values;
+}
+
+// Write one value the way the portal writes into its own form: a <select> only
+// takes a value when it really offers it, and a date field only takes
+// YYYY-MM-DD, so a portal date written as dd.mm.yyyy is converted (never left to
+// empty the field). True when the value is now in the field.
+function writeBulinsValue(input, value) {
+  if (!input) return false;
+  if (input.tagName === "SELECT") {
+    const option = Array.from(input.options).find(
+      (item) => item.value.toLowerCase() === String(value).toLowerCase()
+    );
+    if (!option) return false; // the form does not offer it: nothing to type
+    input.value = option.value;
+    return true;
+  }
+  if (input.type === "date") {
+    const text = String(value || "").trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+      input.value = text;
+      return true;
+    }
+    const parts = text.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
+    if (!parts) return false;
+    const pad = (n) => String(n).padStart(2, "0");
+    input.value = `${parts[3]}-${pad(parts[2])}-${pad(parts[1])}`;
+    return true;
+  }
+  if (input.type === "number") {
+    // A number field refuses anything but digits: spaces in a portal value would
+    // empty it, so they are removed first.
+    const digits = stripWhitespace(value);
+    if (!digits) return false;
+    input.value = digits;
+    return true;
+  }
+  input.value = value;
+  return true;
+}
+
+// Type what we already know into the form. Only a field that is still empty is
+// filled, so whatever the worker typed (or the broker sent) always wins. A value
+// that does not look like its field is outlined in orange, exactly as on the
+// portal, and the outline goes away with the first keystroke.
+function applyBulinsPrefill(record, suspicious = []) {
+  const values = bulinsPrefillValues(record);
+  for (const [id, value] of Object.entries(values)) {
+    const input = document.getElementById(id);
+    if (!input) continue;
+    if (String(input.value || "").trim()) continue;
+    if (!writeBulinsValue(input, value)) continue;
+    if (suspicious.includes(BULINS_PREFILL_KEYS[id])) markScanSuspect(input);
+  }
+  if (typeof autofillPrice === "function") autofillPrice();
+}
+
+// What the portal produced during a visit that was started FROM this form (the
+// header's "Bulins →" button, or the email picker). It is the result of the
+// policy that is being printed right now, so it replaces a value this page put
+// there itself - the first visit's numbers included - while anything the worker
+// typed on this page is kept.
+function applyBulinsResult(record) {
+  const values = bulinsPrefillValues(record);
+  for (const [id, value] of Object.entries(values)) {
+    const input = document.getElementById(id);
+    if (!input) continue;
+    if (workerTypedInputs.has(id)) continue; // the worker's own value stays
+    if (!writeBulinsValue(input, value)) continue;
+    // The value was just replaced: an outline left by an earlier (wrong) value
+    // no longer describes it.
+    const field = input.closest ? input.closest(".field") : null;
+    if (field) field.classList.remove("scan-suspect");
+    // The numbers a policy was printed with are also in the policy PDFs: a value
+    // read out of a PDF may correct this one, as it may correct its own.
+    if (BULINS_NUMBER_INPUTS.has(id)) {
+      autoFilledNumbers.set(id, stripWhitespace(input.value));
+    }
+  }
+  if (typeof autofillPrice === "function") autofillPrice();
+}
+
+// An orange outline on one field: "check this value". Not a filled background,
+// and never on a value that looks right.
+function markScanSuspect(input) {
+  const field = input.closest ? input.closest(".field") : null;
+  if (!field) return;
+  field.classList.add("scan-suspect");
+  const clear = () => field.classList.remove("scan-suspect");
+  input.addEventListener("input", clear);
+  input.addEventListener("change", clear);
+}
+
+// ---------------------------------------------------------------------------
+// Switching back to Bulins
+// ---------------------------------------------------------------------------
+// The dashboard loads this form after the portal closes, with what the portal
+// produced. Going on with the portal then meant leaving the form, going back to
+// the dashboard and clicking the card again - and an email card cannot be
+// clicked twice, it is already claimed. The header's "Bulins →" button opens the
+// portal again over this page, for the same email, request or walk-in, with the
+// values the form holds typed into the portal's empty fields, so the two can be
+// used in turn.
+
+// What the portal already knows from the steps before this form (a scan, a
+// broker request, its own result page of an earlier visit), kept up to date with
+// every visit. The form's own values are laid on top when it opens again.
+let bulinsKnownFields = {};
+if (BulinsPrefill) {
+  const source = BulinsPrefill.fields || BulinsPrefill;
+  if (source && typeof source === "object") bulinsKnownFields = { ...source };
+}
+
+// Keys whose value does not look like what its field expects: outlined in
+// orange on the portal, exactly as the scan had them.
+let bulinsSuspectKeys = Array.isArray(BulinsPrefill && BulinsPrefill.suspicious)
+  ? [...BulinsPrefill.suspicious]
+  : [];
+
+// The panel's rows, in the worker's language. The keys are the portal's own
+// (see src/bulinsFields.js); the labels are the ones the request form uses.
+const BULINS_HINT_LABELS = {
+  CarNumber: "requests.fields.carNumber",
+  PolicyNumber: "requests.fields.policyNumber",
+  BlancNumber: "requests.fields.blancNumber",
+  Duration: "requests.fields.duration",
+  Otomobil: "requests.fields.vehicleType",
+  StartDate: "requests.fields.startDate",
+  CurrencyType: "requests.fields.currency",
+  OwnerName: "requests.fields.clientName",
+  OwnerAddress: "requests.fields.address",
+  Vin: "requests.fields.chassisNumber",
+  Make: "requests.fields.carBrand",
+  OtherMark: "requests.fields.carBrandOther",
+  Model: "requests.fields.carModel",
+  OtherModel: "requests.fields.carModelOther",
+  Country: "requests.fields.country",
+  Colour: "requests.fields.color",
+  EngineNumber: "bulinsField.engineNumber",
+  ModelYear: "bulinsField.modelYear",
+  RegistrationDate: "bulinsField.registrationDate",
+  VehicleClass: "bulinsField.vehicleClass",
+  Fuel: "bulinsField.fuel",
+  EngineCapacity: "bulinsField.engineCapacity",
+  VehicleTypeVolume: "requests.fields.vehicleTypeVolume",
+  Coupe: "requests.fields.coupe",
+  VehicleKind: "requests.fields.vehicleKind",
+  Seats: "requests.fields.seats",
+  Doors: "requests.fields.doors",
+  Alarm: "requests.fields.alarm",
+  Mode: "requests.fields.mode",
+};
+
+// What this page held when it was set up: a select still on its starting choice
+// is not typed into the portal over what the portal already knows (its options
+// are written in another language, so "1 месец" never matches "1 AY").
+let bulinsBaseline = null;
+let bulinsSwitchReady = false;
+let bulinsSwitchBusy = false;
+
+// Keep the newest values a visit produced, so the next visit starts from them.
+function bulinsRememberRecord(record) {
+  if (!record || typeof record !== "object") return;
+  for (const [key, value] of Object.entries(record)) {
+    const text = value == null ? "" : String(value).trim();
+    if (text) bulinsKnownFields[key] = text;
+  }
+}
+
+/** { portalKey: value } for what the form holds right now. */
+function bulinsFormValues() {
+  const values = {};
+  for (const [id, key] of BULINS_PREFILL_INPUTS) {
+    const input = document.getElementById(id);
+    if (!input) continue;
+    const text = String(input.value || "").trim();
+    if (text) values[key] = text;
+  }
+  return values;
+}
+
+// The values the portal's form is filled with on the next visit: everything the
+// flow knows, plus what the worker has typed here since the form was set up.
+function bulinsSwitchFields() {
+  const fields = { ...bulinsKnownFields };
+  for (const [key, value] of Object.entries(bulinsFormValues())) {
+    if (bulinsBaseline && bulinsBaseline[key] === value) continue;
+    fields[key] = value;
+  }
+  return fields;
+}
+
+// The rows of the portal's info panel: the values that will be typed there.
+function bulinsHintRows(fields) {
+  const rows = [];
+  for (const [key, value] of Object.entries(fields)) {
+    if (!value) continue;
+    const labelKey = BULINS_HINT_LABELS[key];
+    rows.push({
+      label: labelKey ? t(labelKey) : key,
+      value: String(value),
+      key,
+    });
+  }
+  return rows;
+}
+
+function bulinsSwitchAvailable() {
+  return Boolean(
+    window.bridge &&
+      (typeof window.bridge.BulinsOpen === "function" ||
+        typeof window.bridge.BulinsStart === "function")
+  );
+}
+
+// The flow this form belongs to, as the portal needs it. The request id (and
+// broker code) keep the lease and the approval on saving; the email keeps the
+// claim; a walk-in carries the scan file whose image is deleted on save.
+function bulinsSwitchContext() {
+  const mode = OpenedFromRequest ? "request" : OpenedFromEmail ? "email" : "walkin";
+  const fields = bulinsSwitchFields();
+  // A walk-in and an email policy go back to make a NEW policy, so the policy
+  // and blanc numbers of the previous visit are not typed into the portal: it
+  // issues its own for this one (the server refuses duplicates anyway). A broker
+  // request keeps the broker's numbers - they belong to his blanc batch.
+  if (mode !== "request") {
+    delete fields.PolicyNumber;
+    delete fields.BlancNumber;
+  }
+  const context = {
+    mode,
+    fields,
+    suspicious: bulinsSuspectKeys.slice(),
+    hint: bulinsHintRows(fields),
+    // The panel lists what the form and the earlier steps know, so its title is
+    // the neutral one (a broker request keeps its own heading regardless).
+    labels: { ...bulinsLabels(), title: t("bulinsScan.infoTitle") },
+  };
+  if (mode === "request" && PendingRequest && PendingRequest.id != null) {
+    context.request = {
+      id: PendingRequest.id,
+      brokerCode:
+        PendingRequest.broker && PendingRequest.broker.code
+          ? PendingRequest.broker.code
+          : "",
+    };
+  }
+  if (ScanFile) context.scanFile = ScanFile;
+  if (mode === "email" && PendingEmail) {
+    context.email = {
+      messageId: PendingEmail.messageId || null,
+      subject: PendingEmail.subject || "",
+      from: PendingEmail.from || "",
+      date: PendingEmail.date || "",
+      body: PendingEmail.body || "",
+    };
+  }
+  return context;
+}
+
+// Open the portal again from this page. The view sits over the form, the worker
+// types the policy as usual, and "← Insurance" brings the form back with the
+// result (see setupBulinsCloseWatcher) - no dashboard in between.
+async function openBulinsFromForm() {
+  if (bulinsSwitchBusy || !bulinsSwitchAvailable()) return;
+  bulinsSwitchBusy = true;
+  if (BulinsButton) BulinsButton.disabled = true;
+
+  const mode = OpenedFromRequest ? "request" : OpenedFromEmail ? "email" : "walkin";
+  const context = bulinsSwitchContext();
+
+  // The visit downloads a fresh set of policy PDFs, and the Desktop watcher has
+  // stopped itself once it had the first set (see ScanDesktopPdfsOnce). Start it
+  // again for this visit; the form's listeners are already in place.
+  restartDesktopPdfWatch();
+
+  // Set before the call: the view can be closed the moment it opens.
+  bulinsSwitchOpened = true;
+  let started = null;
+  try {
+    started =
+      mode === "email" && PendingEmail
+        ? await window.bridge.BulinsStart(context)
+        : await window.bridge.BulinsOpen(context);
+  } catch (err) {
+    started = { ok: false, error: String((err && err.message) || err) };
+  }
+  bulinsSwitchBusy = false;
+  if (BulinsButton) BulinsButton.disabled = false;
+  if (!started || !started.ok) {
+    bulinsSwitchOpened = false;
+    const message =
+      translateError((started && started.error) || "") || t("serverError");
+    toast(`${t("errorPrefix")}: ${message}`, "error");
+  }
+}
+
+// Put the button in the header, once. The certificate picker has its own way to
+// the portal and hides the form, so the button appears when the form does.
+function setupBulinsSwitch() {
+  if (!BulinsButton || bulinsSwitchReady || !bulinsSwitchAvailable()) return;
+  if (CERTIFICATE_MODE && document.getElementById("CertificatePanel")) return;
+  bulinsSwitchReady = true;
+  bulinsBaseline = bulinsFormValues();
+  BulinsButton.hidden = false;
+  BulinsButton.addEventListener("click", () => void openBulinsFromForm());
+}
+
+// The Bulins view was opened over this page by the certificate step or by the
+// header's "Bulins →" button: when it closes, the picker gives way to the form,
+// filled with what the portal produced.
+function setupBulinsCloseWatcher() {
+  if (!window.bridge || typeof window.bridge.OnBulinsClosed !== "function") return;
+  window.bridge.OnBulinsClosed((context = {}) => {
+    const fromCertificate = certificateOpened;
+    if (!certificateOpened && !bulinsSwitchOpened) return; // another page opened it
+    certificateOpened = false;
+    bulinsSwitchOpened = false;
+
+    if (fromCertificate) leaveCertificateMode();
+
+    // The result of THIS visit replaces what this page wrote into the fields
+    // itself (the earlier visit's numbers included); a value the worker typed
+    // stays. It is also kept for the next switch.
+    bulinsRememberRecord(context.record || {});
+    if (Array.isArray(context.suspicious) && context.suspicious.length) {
+      bulinsSuspectKeys = [
+        ...new Set([...bulinsSuspectKeys, ...context.suspicious]),
+      ];
+    }
+    applyBulinsResult(context.record || {});
+
+    // Back on the form: it can go to the portal again (the picker has just gone,
+    // so the button is set up here).
+    setupBulinsSwitch();
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Form helpers
 // ---------------------------------------------------------------------------
 function setMessage(text, isError) {
@@ -3207,6 +3657,21 @@ InsuranceForm.addEventListener("submit", async function (e) {
       }
       toast(flash.text, flash.type);
 
+      // The policy exists (saved or in the outbox), so the scan it was made from
+      // is done with: remove it. A cancelled form or a failed save keeps it.
+      if (ScanFile && !OpenedFromEmail) {
+        try {
+          const removed = await window.bridge.DeleteScanFile(ScanFile);
+          if (removed && removed.ok) {
+            localStorage.removeItem("pendingScanFile");
+          } else {
+            console.warn("The scan was not removed:", removed && removed.error);
+          }
+        } catch (err) {
+          console.error("Failed to remove the scan:", err);
+        }
+      }
+
       // The form is complete (email policy or walk-in): return the worker to the
       // dashboard with the unread email cards. The toast is handed over through
       // localStorage because it would otherwise be lost on navigation; WorkPage
@@ -3523,7 +3988,20 @@ function setupCertificateMode() {
   const status = el("p", "", { class: "cert-panel-status muted" });
   const continueBtn = el("button", t("pickCert.printOpen"), { type: "button" });
   continueBtn.disabled = true;
-  actions.appendChild(continueBtn);
+  // The printer can be out of paper, offline or out of toner: the worker must be
+  // able to get on with the policy. The paper copy is then printed by hand.
+  const skipBtn = el("button", t("pickCert.openWithoutPrint"), {
+    type: "button",
+    class: "secondary small",
+  });
+  skipBtn.disabled = true;
+  // Nothing about Bulins is reachable (no network, the portal is down): the
+  // form itself is still there, so the worker can fill it in by hand.
+  const fillBtn = el("button", t("pickCert.fillMyself"), {
+    type: "button",
+    class: "secondary small",
+  });
+  actions.append(continueBtn, skipBtn, fillBtn);
 
   const rows = certificateRows();
   let selected = null;
@@ -3566,6 +4044,7 @@ function setupCertificateMode() {
       if (!radio.checked) return;
       selected = row;
       continueBtn.disabled = false;
+      skipBtn.disabled = false;
       status.textContent = "";
     });
 
@@ -3588,21 +4067,27 @@ function setupCertificateMode() {
   };
   refresh();
   const refreshTimer = setInterval(refresh, 700);
+  certificateRefreshTimer = refreshTimer;
   setTimeout(() => clearInterval(refreshTimer), 180000);
 
-  continueBtn.addEventListener("click", async () => {
+  // The flow: check the certificate (print it), open Bulins in a view over this
+  // page, and come back to this form once it closes - the email, its files and
+  // the claim never leave this page.
+  const openBulins = async ({ print }) => {
     if (!selected) return;
     continueBtn.disabled = true;
+    skipBtn.disabled = true;
     status.textContent = t("pickCert.checking");
 
     const bytes = await certificateBytes(selected);
     if (!bytes) {
       status.textContent = t("pickCert.unavailable");
       continueBtn.disabled = false;
+      skipBtn.disabled = false;
       return;
     }
 
-    if (PRINT_CERTIFICATE_FOR_REAL) {
+    if (print && PRINT_CERTIFICATE_FOR_REAL) {
       status.textContent = t("pickCert.printing");
       let printed = null;
       try {
@@ -3616,14 +4101,20 @@ function setupCertificateMode() {
             ? t("pickCert.notPrinted")
             : t("pickCert.printFailed");
         continueBtn.disabled = false;
+        skipBtn.disabled = false;
         return;
       }
     }
 
     status.textContent = t("pickCert.opening");
     let started = null;
+    // Set before the call: the view can be closed the moment it opens.
+    certificateOpened = true;
     try {
+      // The certificate is printed and never attached: the broker's own paper
+      // must not come back to them (only the policy/invoice PDFs do).
       started = await window.bridge.BulinsStart({
+        mode: "email",
         email: {
           messageId: PendingEmail.messageId || null,
           subject: PendingEmail.subject || "",
@@ -3631,27 +4122,61 @@ function setupCertificateMode() {
           date: PendingEmail.date || "",
           body: PendingEmail.body || "",
         },
-        certificate: bytes,
+        labels: bulinsLabels(),
       });
     } catch (err) {
       started = { ok: false, error: String((err && err.message) || err) };
     }
     if (!started || !started.ok) {
+      certificateOpened = false;
       status.textContent = (started && started.error) || t("serverError");
       continueBtn.disabled = false;
+      skipBtn.disabled = false;
       return;
     }
 
-    // Bulins is open over the dashboard and this page is done. The claim now
-    // belongs to the Bulins view, which releases it when the form is closed.
-    leavingEmail = true;
-    redirecting = true;
-    clearPendingEmail();
-    window.bridge.LoadNewPage("renderer/WorkPage/WorkPage.html");
+    // The view is over this page; closing it brings the form back with what the
+    // portal produced (see setupBulinsCloseWatcher). The email stays claimed.
+    status.textContent = "";
+  };
+
+  continueBtn.addEventListener("click", () => openBulins({ print: true }));
+  skipBtn.addEventListener("click", () => openBulins({ print: false }));
+  fillBtn.addEventListener("click", () => {
+    leaveCertificateMode();
+    // The form is what the worker fills in now; the header button is still the
+    // way back to the portal if it starts working.
+    setupBulinsSwitch();
   });
 
   panel.append(list, actions, status);
   layout.insertBefore(panel, form);
+}
+
+// The certificate picker gives way to the form: the worker fills it in (the
+// portal could not be opened, or it has just been closed).
+function leaveCertificateMode() {
+  if (certificateRefreshTimer) clearInterval(certificateRefreshTimer);
+  certificateRefreshTimer = null;
+  const panel = document.getElementById("CertificatePanel");
+  if (panel) panel.remove();
+  const form = document.getElementById("InsuranceForm");
+  if (form) form.style.display = "";
+}
+
+// The injected panel's own words, in the worker's language.
+function bulinsLabels() {
+  return {
+    title: t("bulinsScan.title"),
+    requestTitle: t("bulinsScan.requestTitle"),
+    infoTitle: t("bulinsScan.infoTitle"),
+    fillAgain: t("bulinsScan.fillAgain"),
+    clear: t("bulinsScan.clear"),
+    hide: t("bulinsScan.hide"),
+    show: t("bulinsScan.show"),
+    prev: t("bulinsScan.prev"),
+    next: t("bulinsScan.next"),
+  };
 }
 
 trimOnPaste(document.getElementById("PolicyNumberInput"));
@@ -3665,6 +4190,20 @@ renderEmailSide();
 // dashboard shows the card as being worked on (see startRequestClaim).
 startRequestClaim();
 setupCertificateMode();
+setupBulinsCloseWatcher();
+// What the step before this form already knows (a scan, or the portal's own
+// result page) goes in only where the field is still empty, so a broker
+// request's values always win over it. An email policy never takes it: those
+// values belong to another insurance.
+if (BulinsPrefill && !OpenedFromEmail) {
+  applyBulinsPrefill(
+    BulinsPrefill.fields || BulinsPrefill,
+    Array.isArray(BulinsPrefill.suspicious) ? BulinsPrefill.suspicious : []
+  );
+}
+// With the form filled in, its values are the base of the next portal visit, and
+// the header gets the way back to the portal (see setupBulinsSwitch).
+setupBulinsSwitch();
 setupEmailSocket();
 setupPresenceSocket();
 startDesktopPdfWatch();

@@ -10,14 +10,26 @@
 //   Client name: Иван Иванов
 //   Address: София, ул. „Витоша“ 12
 //   Chassis number: WVWZZZ1JZ3W386752
-//   Car brand: Volkswagen
-//   Color: Черен
+//   Car brand: BMW
+//   Color: ЧЕРЕН
+//   Country: Турция
+//   Car model: X1
+//   Engine number: ABC123
+//   Vehicle type by volume: Леки автомобили от 1601 см3 до 1800 см3
+//   Engine capacity: 1798
+//   Coupe: Седан
+//   Vehicle kind: Лек автомобил до 120 Kw
+//   Seats: 5
+//   Doors: 4
+//   Alarm: Да
+//   Mode: express
 //
 //   <the broker's own message, optional>
 //
 // The labels are FIXED ENGLISH KEYS, never translated, so they can be matched
-// whatever language the broker's client is set to. This file only parses them:
-// the dashboard and the add-insurance side panel decide how to show them.
+// whatever language the broker's client is set to. Standard requests carry only
+// the Mode line. This file only parses them: the dashboard and the add-insurance
+// side panel decide how to show them.
 //
 // Keep in step with BrokerClient/renderer/requestFields.js (the writer), and
 // see test/client/requestInfo.test.cjs.
@@ -29,6 +41,26 @@ const REQUEST_INFO_KEYS = [
   ["chassisNumber", "Chassis number"],
   ["carBrand", "Car brand"],
   ["color", "Color"],
+  // Appended, never inserted: a body written by an older broker client has no
+  // Country/Car model lines, and this parser still reads the five above.
+  ["country", "Country"],
+  ["carModel", "Car model"],
+  // The vehicle facts the Bulins form asks for. Keep this list identical to
+  // BrokerClient/renderer/requestFields.js: the writer and this parser are two
+  // halves of one format.
+  ["engineNumber", "Engine number"],
+  ["carBrandOther", "Other car brand"],
+  ["carModelOther", "Other car model"],
+  ["vehicleTypeVolume", "Vehicle type by volume"],
+  ["engineCapacity", "Engine capacity"],
+  ["coupe", "Coupe"],
+  ["vehicleKind", "Vehicle kind"],
+  ["seats", "Seats"],
+  ["doors", "Doors"],
+  ["alarm", "Alarm"],
+  // Last on purpose: an older office client stops at the first label it does
+  // not know, and must still read every fact above it.
+  ["mode", "Mode"],
 ];
 
 function requestInfoLabelMap() {
@@ -46,7 +78,7 @@ function requestInfoLabelMap() {
  *
  * @param {string} body
  * @returns {{clientName: string, address: string, chassisNumber: string,
- *   carBrand: string, color: string}}
+ *   carBrand: string, color: string, country: string, carModel: string}}
  */
 function parseBrokerInfo(body) {
   const info = {};

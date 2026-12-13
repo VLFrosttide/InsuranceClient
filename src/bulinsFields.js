@@ -1,0 +1,978 @@
+"use strict";
+// What the app types into the Bulins form, and the script that does it.
+//
+// Besides the values we hold, the script keeps the page usable: the
+// declaration is ticked and the country defaults to Турция while the field is
+// still empty, the back button sits where our own form puts it, and the
+// portal's own page arrows get fixed copies so the worker never has to scroll
+// to the bottom of the form to move on.
+//
+// Kept free of Electron (and of any other import) so the keyword tables and the
+// injected script can be checked with plain Node (see
+// test/client/bulinsFill.test.cjs), the same way ./desktopPdfWatch.js is.
+
+// Where a value we already hold (a scan, or a broker request) may be typed into
+// the Bulins form: one keyword list per value. Each keyword is compared with the
+// input's label / name / id / placeholder / surrounding cell, lowercased.
+// Turkish, Bulgarian and English words are all listed because the portal mixes
+// them.
+//
+// The lists must not steal each other's fields: the plate is "plaka" and the
+// first-registration date is "tescil", so a bare "reg" would match both and is
+// never used on its own.
+export const FILL_TARGETS = [
+  ["CarNumber", ["plaka", "plate", "car number", "tescil plaka", "рег. номер", "гос номер", "регистрационен номер"]],
+  // The portal's label is "Рама:" - the old list had only the Turkish/English
+  // words, so the VIN was never typed into the Bulins form.
+  ["Vin", ["şasi", "sasi", "şase", "sase", "vin", "шаси", "рама"]],
+  ["EngineNumber", ["motor no", "motor numara", "motor numarası", "номер на двигател"]],
+  ["Make", ["marka", "markasi", "markası", "make", "марка"]],
+  ["OtherMark", ["друга марка", "other mark", "other brand"]],
+  ["Model", ["ticari adi", "ticari adı", "model", "tip", "модел"]],
+  ["OtherModel", ["друг модел", "other model"]],
+  ["ModelYear", ["model yili", "model yılı", "model year", "year", "година"]],
+  ["Colour", ["renk", "colour", "color", "цвят"]],
+  ["RegistrationDate", ["tescil tarihi", "ilk tescil", "registration date", "first registration", "дата на регистрация"]],
+  ["VehicleClass", ["araç sınıfı", "arac sinifi", "sınıf", "sinif", "vehicle class"]],
+  ["Fuel", ["yakit", "yakıt", "fuel", "гориво"]],
+  ["EngineCapacity", ["motor hacmi", "hacim", "engine capacity", "cm3", "обем на двигателя"]],
+  // The vehicle form's own selects, in the order the portal shows them.
+  ["VehicleTypeVolume", ["вид мпс по обем", "тонаж", "vehicle type by volume"]],
+  ["Coupe", ["купе", "coupe", "body type"]],
+  ["VehicleKind", ["вид мпс:", "vehicle kind"]],
+  ["Seats", ["брой места", "seats", "koltuk"]],
+  ["Doors", ["брой врати", "doors", "kapi", "kapı"]],
+  ["Alarm", ["аларма", "alarm"]],
+  ["OwnerName", ["ad soyad", "adi soyadi", "adı soyadı", "isim", "sahibi", "owner", "име", "собственик"]],
+  ["OwnerAddress", ["adres", "address", "адрес"]],
+  ["PolicyNumber", ["poliçe", "police", "policy", "полица"]],
+  ["BlancNumber", ["blanc", "formul", "бланка"]],
+  ["StartDate", ["başlangıç", "baslangic", "start", "valid from", "начало"]],
+  ["Duration", ["süre", "sure", "duration", "period", "срок"]],
+  ["Otomobil", ["araç cinsi", "arac cinsi", "otomobil", "vehicle type", "вид"]],
+  ["CurrencyType", ["döviz", "doviz", "currency", "валута"]],
+  // The country select on the first page. Its options are in Bulgarian (the
+  // broker client sends the Bulgarian name, e.g. "Турция"), so the visible text
+  // and the value are both matched by the overlay as usual.
+  ["Country", ["ülke", "ulke", "country", "държава", "страна"]],
+];
+
+// The panel's own words. The renderer passes the worker's language; these are
+// the fallback for a page that opened without it.
+const DEFAULT_LABELS = {
+  title: "От скана / From the scan",
+  requestTitle: "От заявката / From the request",
+  infoTitle: "Инфо / Info",
+  fillAgain: "Попълни пак / Fill again",
+  clear: "Изчисти / Clear filled",
+  hide: "Скрий инфо / Hide info",
+  show: "Покажи инфо / Show info",
+  prev: "Предишна страница / Previous page",
+  next: "Следваща страница / Next page",
+};
+
+// The country a border policy is written for, used only while the portal's
+// country field is still empty. A value from a scan, a request or the worker
+// always wins (see the injected script below).
+export const DEFAULT_COUNTRY = "Турция";
+
+// Everything the injected script needs, as plain JSON. Exported so the payload
+// shape can be checked without Electron.
+export function overlayPayload(context = {}, { fill = false, ready = true } = {}) {
+  const source = context && typeof context === "object" ? context : {};
+  return {
+    // "email" | "walkin" | "request": a broker request opens with its info
+    // panel collapsed, the other flows with it on show (see the script).
+    mode: typeof source.mode === "string" ? source.mode : "",
+    fields: source.fields && typeof source.fields === "object" ? source.fields : {},
+    // Keys whose value does not look like what the field expects: outlined in
+    // orange, still typed in (the worker checks it).
+    suspicious: Array.isArray(source.suspicious) ? source.suspicious : [],
+    // Rows shown in the panel: [{ label, value, key }].
+    hint: Array.isArray(source.hint) ? source.hint : [],
+    targets: FILL_TARGETS,
+    fill: Boolean(fill),
+    // True once the document has finished loading: the declaration and country
+    // defaults are applied then, not while the portal is still building its
+    // form (an own start-up handler could reset a checkbox we ticked).
+    ready: Boolean(ready),
+    // The values the page should never be left without, applied only where
+    // the field is still empty.
+    defaults: { country: DEFAULT_COUNTRY },
+    labels: {
+      ...DEFAULT_LABELS,
+      ...(source.labels && typeof source.labels === "object" ? source.labels : {}),
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Injected into the Bulins page on every load. Runs in the page's main world:
+// draws the top-left "← Insurance" button, the top-right info toggle/panel and
+// the fixed page arrows, types the values into the page's own empty inputs, and
+// applies the declaration / country defaults. Deliberately defensive - a page
+// we do not control must never break the flow - and free of template literals,
+// because this string is a template literal itself.
+// ---------------------------------------------------------------------------
+export const OVERLAY_SCRIPT = String.raw`
+(() => {
+  try {
+    var PAYLOAD = __PAYLOAD__;
+    var HOST_ID = "__insurance_overlay__";
+    var STYLE_ID = "__insurance_scan_style__";
+    var SUSPECT = "insurance-scan-suspect";
+
+    var norm = function (value) {
+      // The Turkish dotted i: "CİNSİ".toLowerCase() is "ci\u0307nsi\u0307", which
+      // would never match "cinsi", so the combining dot is dropped.
+      return String(value == null ? "" : value)
+        .toLowerCase()
+        .replace(/\u0307/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+    };
+
+    // The one piece of styling this script adds: an orange OUTLINE on a value
+    // that does not look like what the field expects. Never a filled background
+    // (the page's own colours are left exactly as they are), and never on a
+    // value that looks fine.
+    if (!document.getElementById(STYLE_ID)) {
+      var style = document.createElement("style");
+      style.id = STYLE_ID;
+      style.textContent =
+        "." + SUSPECT + "{outline:2px solid rgba(210,153,34,.85)!important;" +
+        "outline-offset:1px!important;}";
+      (document.head || document.documentElement).appendChild(style);
+    }
+
+    var host = document.getElementById(HOST_ID);
+    var shadow = null;
+    if (!host) {
+      host = document.createElement("div");
+      host.id = HOST_ID;
+      shadow = host.attachShadow({ mode: "open" });
+      (document.body || document.documentElement).appendChild(host);
+    } else {
+      shadow = host.shadowRoot;
+    }
+    if (!shadow) return;
+
+    // A second injection into the same page (dom-ready, then did-finish-load)
+    // must reuse what the first one drew and typed.
+    var state = shadow.__insuranceState || { filled: {}, touched: [] };
+    shadow.__insuranceState = state;
+
+    var labelOf = function (el) {
+      var parts = [];
+      try {
+        if (el.id) {
+          var lab = document.querySelector('label[for="' + el.id + '"]');
+          if (lab) parts.push(lab.innerText || lab.textContent);
+        }
+        var wrap = el.closest ? el.closest("label") : null;
+        if (wrap) parts.push(wrap.innerText || wrap.textContent);
+        var cell = el.closest ? el.closest("td, th, div, li, p") : null;
+        if (cell) parts.push(cell.innerText || cell.textContent);
+      } catch (e) {}
+      ["aria-label", "placeholder", "name", "id", "title"].forEach(function (attr) {
+        try {
+          var value = el.getAttribute(attr);
+          if (value) parts.push(value);
+        } catch (e) {}
+      });
+      return norm(parts.join(" "));
+    };
+
+    var fillable = function (el) {
+      if (!el || el.disabled || el.readOnly) return false;
+      var tag = el.tagName;
+      if (tag === "SELECT") return true;
+      if (tag !== "INPUT" && tag !== "TEXTAREA") return false;
+      var type = String(el.type || "text").toLowerCase();
+      return (
+        type !== "hidden" && type !== "checkbox" && type !== "radio" &&
+        type !== "file" && type !== "submit" && type !== "button" &&
+        type !== "reset" && type !== "image"
+      );
+    };
+
+    var visible = function (el) {
+      try {
+        if (window.getComputedStyle) {
+          var cs = window.getComputedStyle(el);
+          if (cs && (cs.display === "none" || cs.visibility === "hidden")) return false;
+        }
+        var box = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+        if (box && box.width === 0 && box.height === 0) return false;
+      } catch (e) {}
+      return true;
+    };
+
+    var notify = function (el) {
+      ["input", "change", "blur"].forEach(function (name) {
+        try {
+          el.dispatchEvent(new Event(name, { bubbles: true }));
+        } catch (e) {}
+      });
+    };
+
+    // The portal's selects open on a "choose..." option that has a REAL value
+    // ("0" on the first form's country select, "-" on the vehicle make/model),
+    // so the browser reports the field as filled even though nothing was
+    // chosen. These words are that "nothing chosen"; the portal decorates some
+    // of them with dashes ("--- изберете ---", "- изберете -"), which
+    // bareChoiceText strips. "- няма -" is a real choice of "none", not in the
+    // list, so it is never treated as empty.
+    var EMPTY_VALUES = [
+      "",
+      "0",
+      "seçiniz",
+      "seciniz",
+      "seçin",
+      "secin",
+      "select",
+      "choose",
+      "изберете",
+      "избор",
+      "-",
+    ];
+
+    var bareChoiceText = function (text) {
+      return norm(text).replace(/^[-–—\s]+|[-–—\s]+$/g, "");
+    };
+
+    var selectedOption = function (el) {
+      var options = el.options || [];
+      if (!options.length) return null;
+      var index = Number(el.selectedIndex);
+      if (Number.isFinite(index) && index >= 0 && options[index]) {
+        return options[index];
+      }
+      var value = norm(el.value);
+      for (var i = 0; i < options.length; i++) {
+        if (norm(options[i].value) === value) return options[i];
+      }
+      return index === 0 && options[0] ? options[0] : null;
+    };
+
+    // Whether nothing has been chosen in a field yet. A select still sitting on
+    // its "choose..." option counts as EMPTY, so a value we hold (and the
+    // country default) may still be typed into it - the portal's first form
+    // opens its country select on value "0" / "--- изберете ---", and skipping
+    // it left the country neither typed nor defaulted.
+    var fieldIsEmpty = function (el) {
+      if (!el) return true;
+      if (el.tagName !== "SELECT") return !String(el.value || "").trim();
+      var option = selectedOption(el);
+      if (!option) return true;
+      return (
+        EMPTY_VALUES.indexOf(norm(option.value)) !== -1 &&
+        EMPTY_VALUES.indexOf(bareChoiceText(option.text)) !== -1
+      );
+    };
+
+    // Type one value. A <select> is only touched when one of its options really
+    // matches; an input whose maxlength is shorter than the value is left alone
+    // (a cut VIN is worse than an empty one).
+    var setValue = function (el, value) {
+      var max = Number(el.maxLength);
+      if (Number.isFinite(max) && max > 0 && value.length > max) return false;
+      if (el.tagName === "SELECT") {
+        var want = norm(value);
+        var options = el.options || [];
+        // Exact first, over the WHOLE list: "ЧЕРЕН" must pick "ЧЕРЕН", not
+        // "ЧЕРЕН - ПЕРЛА" just because that option comes first. Only when no
+        // exact value/text exists is a partial match used.
+        var partial = null;
+        for (var i = 0; i < options.length; i++) {
+          var option = options[i];
+          var text = norm(option.text);
+          if (norm(option.value) === want || text === want) {
+            el.value = option.value;
+            notify(el);
+            return true;
+          }
+          if (partial === null && want.length > 2 && text.indexOf(want) !== -1) {
+            partial = option;
+          }
+        }
+        if (partial) {
+          el.value = partial.value;
+          notify(el);
+          return true;
+        }
+        return false;
+      }
+      el.value = value;
+      notify(el);
+      return true;
+    };
+
+    var markSuspect = function (el, key) {
+      if ((PAYLOAD.suspicious || []).indexOf(key) === -1) return;
+      try {
+        el.classList.add(SUSPECT);
+      } catch (e) {}
+    };
+
+    // Click a control the way the worker would: the portal often binds its
+    // work to the click, not to a plain checked/value assignment.
+    var clickEl = function (el) {
+      if (!el) return;
+      try {
+        if (typeof el.click === "function") {
+          el.click();
+          return;
+        }
+      } catch (e) {}
+      try {
+        el.dispatchEvent(
+          new MouseEvent("click", { bubbles: true, cancelable: true, view: window })
+        );
+      } catch (e) {}
+    };
+
+    // A word match that ignores "feedback" matching "back", "nextstep" matching
+    // "next" and the like. Turkish and Cyrillic letters count as letters.
+    var isLetter = function (ch) {
+      return /[a-z0-9а-яıçğöşü]/.test(ch);
+    };
+    var hasWord = function (text, word) {
+      var at = text.indexOf(word);
+      while (at !== -1) {
+        var before = at === 0 ? " " : text.charAt(at - 1);
+        var after = text.charAt(at + word.length) || " ";
+        if (!isLetter(before) && !isLetter(after)) return true;
+        at = text.indexOf(word, at + 1);
+      }
+      return false;
+    };
+
+    // ------------------------------------------------------------------
+    // Page navigation: fixed copies of the portal's own arrows. Clicking one
+    // clicks the page's control, so its validation and submission still run.
+    // ------------------------------------------------------------------
+    var NAV_WORDS = {
+      prev: ["previous", "prev", "back", "geri", "onceki", "önceki", "назад", "предиш", "обратно"],
+      next: ["next", "continue", "devam", "ileri", "sonraki", "напред", "продължи", "следващ"],
+    };
+    var NAV_GLYPHS = {
+      prev: ["←", "◀", "«", "‹"],
+      next: ["→", "▶", "»", "›"],
+    };
+
+    var navText = function (el) {
+      var visible = [];
+      var attrs = [];
+      try {
+        visible.push(el.innerText || el.textContent || "");
+      } catch (e) {}
+      ["value", "alt", "title", "name", "id", "aria-label", "src"].forEach(function (attr) {
+        try {
+          var value = el.getAttribute(attr);
+          if (value) attrs.push(value);
+        } catch (e) {}
+      });
+      try {
+        if (window.getComputedStyle) {
+          var cs = window.getComputedStyle(el);
+          if (cs && cs.backgroundImage && cs.backgroundImage !== "none") {
+            attrs.push(cs.backgroundImage);
+          }
+        }
+      } catch (e) {}
+      return { vis: norm(visible.join(" ")), attr: norm(attrs.join(" ")) };
+    };
+
+    var navCandidates = function () {
+      var out = [];
+      var nodes = document.querySelectorAll("a, button, input, img, [role=button]");
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        var tag = el.tagName;
+        if (tag === "INPUT") {
+          var type = String(el.type || "").toLowerCase();
+          if (type !== "image" && type !== "submit" && type !== "button") continue;
+        } else if (tag !== "A" && tag !== "BUTTON" && tag !== "IMG") {
+          continue;
+        }
+        if (!visible(el)) continue;
+        out.push(el);
+      }
+      return out;
+    };
+
+    var findNavTarget = function (dir) {
+      var words = NAV_WORDS[dir] || [];
+      var glyphs = NAV_GLYPHS[dir] || [];
+      var viewport =
+        window.innerHeight ||
+        (document.documentElement && document.documentElement.clientHeight) ||
+        0;
+      var candidates = navCandidates();
+      var best = null;
+      var bestScore = 0;
+      for (var i = 0; i < candidates.length; i++) {
+        var el = candidates[i];
+        var text = navText(el);
+        if (!text.vis && !text.attr) continue;
+        var score = 0;
+        for (var w = 0; w < words.length; w++) {
+          // Visible words need boundaries ("feedback" is not "back"), while
+          // attribute names are often written as btnNext / btn_ileri and are
+          // matched inside the value.
+          if (hasWord(text.vis, words[w]) || text.attr.indexOf(words[w]) !== -1) {
+            score += 2;
+          }
+        }
+        for (var g = 0; g < glyphs.length; g++) {
+          if (text.vis.indexOf(glyphs[g]) !== -1 || text.attr.indexOf(glyphs[g]) !== -1) {
+            score += 4;
+          }
+        }
+        if (!score) continue;
+        try {
+          var box = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+          // The portal's arrows sit under the form, so a control in the lower
+          // half wins when two labels look alike.
+          if (box && viewport && box.top > viewport / 2) score += 1;
+        } catch (e) {}
+        if (score > bestScore) {
+          bestScore = score;
+          best = el;
+        }
+      }
+      if (!best) return null;
+      try {
+        return best.closest ? best.closest("a") || best : best;
+      } catch (e) {
+        return best;
+      }
+    };
+
+    var activateNav = function (dir) {
+      var target = findNavTarget(dir);
+      if (target) clickEl(target);
+    };
+
+    // ------------------------------------------------------------------
+    // Defaults that keep the page usable: the declaration is ticked and the
+    // country is filled with Турция while it is still empty. Each control is
+    // marked once handled, so unticking/rewriting it by hand is never undone.
+    // ------------------------------------------------------------------
+    var nearLabel = function (el) {
+      var parts = [];
+      try {
+        if (el.id) {
+          var lab = document.querySelector('label[for="' + el.id + '"]');
+          if (lab) parts.push(lab.innerText || lab.textContent);
+        }
+        var wrap = el.closest ? el.closest("label") : null;
+        if (wrap) parts.push(wrap.innerText || wrap.textContent);
+        var cell = el.closest ? el.closest("td, li, p") : null;
+        if (cell) parts.push(cell.innerText || cell.textContent);
+      } catch (e) {}
+      ["aria-label", "name", "id", "title"].forEach(function (attr) {
+        try {
+          var value = el.getAttribute(attr);
+          if (value) parts.push(value);
+        } catch (e) {}
+      });
+      return norm(parts.join(" "));
+    };
+
+    var DECLARATION_WORDS = [
+      "декларирам",
+      "декларац",
+      "declar",
+      "beyan",
+      "taahhüt",
+      "taahhut",
+    ];
+
+    var applyDeclaration = function () {
+      var nodes = document.querySelectorAll("input, textarea, select");
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        if (String(el.type || "").toLowerCase() !== "checkbox") continue;
+        if (el.disabled) continue;
+        if (el.getAttribute("data-insurance-declared") === "1") continue;
+        var text = nearLabel(el);
+        var hit = false;
+        for (var w = 0; w < DECLARATION_WORDS.length; w++) {
+          if (text.indexOf(DECLARATION_WORDS[w]) !== -1) {
+            hit = true;
+            break;
+          }
+        }
+        if (!hit) continue;
+        if (!el.checked) {
+          clickEl(el);
+          if (!el.checked) {
+            try {
+              el.checked = true;
+              notify(el);
+            } catch (e) {}
+          }
+        }
+        try {
+          el.setAttribute("data-insurance-declared", "1");
+        } catch (e) {}
+        state.declared = true;
+      }
+    };
+
+    var COUNTRY_WORDS = ["ülke", "ulke", "country", "държава", "страна"];
+    var COUNTRY_NAMES = [
+      "türkiye",
+      "turkiye",
+      "turkey",
+      "турция",
+      "türkiye cumhuriyeti",
+      "turkiye cumhuriyeti",
+      "republic of turkey",
+    ];
+    var COUNTRY_CODES = ["tr", "tur"];
+
+    var setCountryDefault = function (el) {
+      var fallback =
+        PAYLOAD.defaults && PAYLOAD.defaults.country
+          ? String(PAYLOAD.defaults.country)
+          : "Турция";
+      if (el.tagName === "SELECT") {
+        var options = el.options || [];
+        var passes = [COUNTRY_NAMES, COUNTRY_CODES];
+        for (var p = 0; p < passes.length; p++) {
+          for (var i = 0; i < options.length; i++) {
+            var option = options[i];
+            var text = norm(option.text);
+            var value = norm(option.value);
+            for (var j = 0; j < passes[p].length; j++) {
+              if (text === passes[p][j] || value === passes[p][j]) {
+                el.value = option.value;
+                notify(el);
+                return true;
+              }
+            }
+          }
+        }
+        return false;
+      }
+      el.value = fallback;
+      notify(el);
+      return true;
+    };
+
+    var applyCountryDefault = function () {
+      var nodes = document.querySelectorAll("input, textarea, select");
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        if (!fillable(el) || !visible(el)) continue;
+        var tag = el.tagName;
+        if (tag !== "SELECT" && tag !== "INPUT") continue;
+        // nearLabel deliberately skips a generic container, so the country
+        // words must come from this field's own label - never from a wrapper
+        // that happens to hold the whole form.
+        var text = nearLabel(el);
+        var hit = false;
+        for (var w = 0; w < COUNTRY_WORDS.length; w++) {
+          if (text.indexOf(COUNTRY_WORDS[w]) !== -1) {
+            hit = true;
+            break;
+          }
+        }
+        if (!hit || !fieldIsEmpty(el)) continue;
+        if (setCountryDefault(el)) {
+          try {
+            el.setAttribute("data-insurance-country", "1");
+          } catch (e) {}
+        }
+      }
+    };
+
+    // Longest keyword first: "model yılı" must claim its input before the
+    // shorter "model" does, and "tescil tarihi" before "tescil".
+    var pairs = [];
+    (PAYLOAD.targets || []).forEach(function (entry) {
+      (entry[1] || []).forEach(function (keyword) {
+        pairs.push({ key: entry[0], keyword: norm(keyword) });
+      });
+    });
+    pairs.sort(function (a, b) {
+      return b.keyword.length - a.keyword.length;
+    });
+    // Rows of the panel, and the marker each one carries: ✓ typed into the form,
+    // • not typed (or nothing to type it into), orange when it looks wrong.
+    var rowNodes = shadow.__insuranceRows || [];
+    var list = shadow.__insuranceList || null;
+    var refreshRows = function () {
+      rowNodes.forEach(function (row) {
+        var filled = Boolean(row.key && state.filled[row.key]);
+        var suspect = (PAYLOAD.suspicious || []).indexOf(row.key) !== -1;
+        row.mark.textContent = filled ? "✓" : "•";
+        row.mark.style.color = suspect ? "#d29922" : filled ? "#3fb950" : "#8b949e";
+        row.value.style.color = suspect ? "#e8b341" : "";
+      });
+    };
+
+    var runFill = function (isRetry) {
+      if (!PAYLOAD.fields) return;
+      if (!isRetry) {
+        // A fresh fill (the load pass, or "Fill again") starts a new sequence.
+        state.fillPasses = 0;
+        if (state.fillTimer) {
+          clearTimeout(state.fillTimer);
+          state.fillTimer = null;
+        }
+      }
+      var elements = [];
+      var nodes = document.querySelectorAll("input, textarea, select");
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        if (!fillable(el) || !visible(el)) continue;
+        if (el.getAttribute("data-insurance-filled") === "1") continue;
+        elements.push({ el: el, text: labelOf(el), used: false });
+      }
+      pairs.forEach(function (pair) {
+        var value = PAYLOAD.fields[pair.key];
+        if (value == null || value === "") return;
+        for (var j = 0; j < elements.length; j++) {
+          var item = elements[j];
+          if (item.used) continue;
+          if (item.text.indexOf(pair.keyword) === -1) continue;
+          // Never overwrite a value that is already there: it may be the
+          // worker's own, or one the portal generated. A select still on its
+          // "choose..." option counts as empty (see fieldIsEmpty), so a value
+          // we hold can replace the country select's "--- изберете ---".
+          //
+          // The alarm is the exception: the portal opens it on "Да", so an
+          // empty-check would never let a "Не" from the request through.
+          if (!fieldIsEmpty(item.el) && pair.key !== "Alarm") continue;
+          // Where a select sat before we change it (its "choose..." option),
+          // so "Clear filled" can put it back there.
+          var previousIndex = Number(item.el.selectedIndex);
+          if (!setValue(item.el, String(value))) continue;
+          item.used = true;
+          state.filled[pair.key] = true;
+          // What the control now HOLDS - for a select that is the chosen
+          // option's value ("59"), not the label we typed - so "Clear filled"
+          // can tell our value from the worker's later choice.
+          state.touched.push({
+            el: item.el,
+            value: String(item.el.value || ""),
+            previousIndex: Number.isFinite(previousIndex) ? previousIndex : -1,
+          });
+          try {
+            item.el.setAttribute("data-insurance-filled", "1");
+          } catch (e) {}
+          markSuspect(item.el, pair.key);
+          break;
+        }
+      });
+      refreshRows();
+
+      // The portal loads the model list AFTER the make is chosen, and only then
+      // reveals the "other model" input. A single pass would therefore leave
+      // Модел empty. Re-run a few times (never for ever) so those fields are
+      // filled as soon as the page has drawn them.
+      state.fillPasses = (state.fillPasses || 0) + 1;
+      var outstanding = pairs.some(function (pair) {
+        var value = PAYLOAD.fields[pair.key];
+        return value != null && value !== "" && !state.filled[pair.key];
+      });
+      if (outstanding && state.fillPasses < 6) {
+        state.fillTimer = setTimeout(function () {
+          state.fillTimer = null;
+          runFill(true);
+        }, 700);
+      }
+    };
+
+    // Put back what was there before we typed. A field the worker has changed
+    // since is left exactly as they left it.
+    var clearFilled = function () {
+      state.touched.forEach(function (entry) {
+        try {
+          if (String(entry.el.value || "") !== entry.value) return;
+          if (entry.el.tagName === "SELECT") {
+            // Back to the option the select opened with (the portal's
+            // "--- изберете ---"), never a blank select with nothing chosen.
+            entry.el.selectedIndex =
+              Number.isFinite(entry.previousIndex) && entry.previousIndex >= 0
+                ? entry.previousIndex
+                : 0;
+          } else {
+            entry.el.value = "";
+          }
+          entry.el.classList.remove(SUSPECT);
+          entry.el.removeAttribute("data-insurance-filled");
+          notify(entry.el);
+        } catch (e) {}
+      });
+      state.touched = [];
+      state.filled = {};
+      // A retry that is still waiting must not put everything back.
+      state.fillPasses = 0;
+      if (state.fillTimer) {
+        clearTimeout(state.fillTimer);
+        state.fillTimer = null;
+      }
+      refreshRows();
+    };
+
+    var copy = function (text) {
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text);
+          return;
+        }
+      } catch (e) {}
+      try {
+        var area = document.createElement("textarea");
+        area.value = text;
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        (document.body || document.documentElement).appendChild(area);
+        area.select();
+        document.execCommand("copy");
+        area.remove();
+      } catch (e) {}
+    };
+    if (!shadow.getElementById("bar")) {
+      // Back to the app, top-left like the in-app form's own header.
+      var back = document.createElement("button");
+      back.id = "back";
+      back.type = "button";
+      back.textContent = "← Insurance";
+      back.style.cssText =
+        "position:fixed;top:10px;left:10px;z-index:2147483647;padding:8px 14px;" +
+        "background:#3a4250;color:#e8ecf3;border:1px solid #3a4250;border-radius:6px;" +
+        "font-family:system-ui,-apple-system,Segoe UI,sans-serif;font-size:13px;" +
+        "cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.35);";
+      back.addEventListener("click", function () {
+        try {
+          if (window.bulinsBridge && window.bulinsBridge.close) window.bulinsBridge.close();
+        } catch (e) {}
+      });
+      shadow.appendChild(back);
+
+      // The info toggle and its panel stay top-right, out of the form's way.
+      var card = document.createElement("div");
+      card.style.cssText =
+        "position:fixed;top:10px;right:10px;z-index:2147483647;width:340px;" +
+        "font-family:system-ui,-apple-system,Segoe UI,sans-serif;font-size:13px;" +
+        "color:#e8ecf3;pointer-events:none;";
+
+      var bar = document.createElement("div");
+      bar.id = "bar";
+      bar.style.cssText = "display:flex;gap:8px;justify-content:flex-end;";
+
+      var toggle = document.createElement("button");
+      toggle.id = "toggle";
+      toggle.type = "button";
+      toggle.textContent = PAYLOAD.labels.hide;
+      toggle.style.cssText =
+        "padding:8px 12px;background:#272d38;color:#e8ecf3;border:1px solid #3a4250;" +
+        "border-radius:6px;font-size:13px;cursor:pointer;pointer-events:auto;";
+
+      bar.appendChild(toggle);
+
+      var panel = document.createElement("div");
+      panel.id = "panel";
+      panel.style.cssText =
+        "display:none;margin-top:8px;background:#1e222a;border:1px solid #3a4250;" +
+        "border-radius:8px;box-shadow:0 6px 22px rgba(0,0,0,.45);overflow:hidden;" +
+        "pointer-events:auto;";
+
+      var rowCount = 0;
+      (PAYLOAD.hint || []).forEach(function (entry) {
+        if (entry && entry.value != null && entry.value !== "") rowCount += 1;
+      });
+
+      var title = document.createElement("div");
+      title.id = "panelTitle";
+      title.textContent =
+        PAYLOAD.mode === "request"
+          ? PAYLOAD.labels.requestTitle
+          : rowCount
+            ? PAYLOAD.labels.title
+            : PAYLOAD.labels.infoTitle;
+      title.style.cssText =
+        "padding:8px 10px;background:#272d38;border-bottom:1px solid #3a4250;" +
+        "font-weight:600;";
+
+      list = document.createElement("div");
+      list.style.cssText = "max-height:46vh;overflow:auto;padding:4px 0;";
+      shadow.__insuranceList = list;
+
+      (PAYLOAD.hint || []).forEach(function (entry) {
+        if (!entry || entry.value == null || entry.value === "") return;
+        var row = document.createElement("div");
+        row.style.cssText =
+          "display:flex;gap:8px;align-items:flex-start;padding:5px 10px;cursor:pointer;";
+        var mark = document.createElement("span");
+        mark.style.cssText = "width:14px;flex:0 0 14px;font-weight:700;";
+        var wrap = document.createElement("div");
+        wrap.style.cssText = "flex:1;display:flex;flex-direction:column;gap:2px;";
+        var label = document.createElement("span");
+        label.textContent = entry.label || "";
+        label.style.cssText = "color:#9aa3b2;font-size:11px;text-transform:uppercase;";
+        var value = document.createElement("span");
+        value.textContent = String(entry.value);
+        value.style.cssText = "color:#e8ecf3;word-break:break-word;font-weight:600;";
+        wrap.appendChild(label);
+        wrap.appendChild(value);
+        row.appendChild(mark);
+        row.appendChild(wrap);
+        row.addEventListener("click", function () {
+          copy(String(entry.value));
+          mark.textContent = "⧉";
+          setTimeout(refreshRows, 700);
+        });
+        list.appendChild(row);
+        rowNodes.push({ key: entry.key || "", mark: mark, value: value });
+      });
+      shadow.__insuranceRows = rowNodes;
+
+      if (!rowNodes.length) {
+        var empty = document.createElement("div");
+        empty.textContent = "—";
+        empty.style.cssText = "padding:10px;color:#8b949e;text-align:center;";
+        list.appendChild(empty);
+      }
+
+      var foot = document.createElement("div");
+      foot.style.cssText =
+        "display:flex;gap:6px;padding:8px 10px;border-top:1px solid #3a4250;";
+
+      var again = document.createElement("button");
+      again.id = "fillAgain";
+      again.type = "button";
+      again.textContent = PAYLOAD.labels.fillAgain;
+      again.style.cssText =
+        "flex:1;padding:6px 8px;background:#272d38;color:#e8ecf3;" +
+        "border:1px solid #3a4250;border-radius:5px;font-size:12px;cursor:pointer;";
+      again.addEventListener("click", runFill);
+
+      var clear = document.createElement("button");
+      clear.id = "clear";
+      clear.type = "button";
+      clear.textContent = PAYLOAD.labels.clear;
+      clear.style.cssText = again.style.cssText;
+      clear.addEventListener("click", clearFilled);
+
+      foot.appendChild(again);
+      foot.appendChild(clear);
+      if (rowNodes.length) panel.appendChild(foot);
+
+      // A scan walk-in and the email flow open with the panel on show; a broker
+      // request keeps it collapsed, so its values take no space on the right
+      // until the worker asks for them.
+      var panelShown = PAYLOAD.mode !== "request";
+      var setPanel = function () {
+        panel.style.display = panelShown ? "block" : "none";
+        toggle.textContent = panelShown ? PAYLOAD.labels.hide : PAYLOAD.labels.show;
+      };
+      toggle.addEventListener("click", function () {
+        panelShown = !panelShown;
+        setPanel();
+      });
+      setPanel();
+      shadow.__insuranceSetPanel = setPanel;
+
+      panel.appendChild(title);
+      panel.appendChild(list);
+      card.appendChild(bar);
+      card.appendChild(panel);
+      shadow.appendChild(card);
+
+      // Fixed page arrows: the portal's own ones live under its form, so the
+      // worker would have to scroll to the bottom to move on. These copies sit
+      // at the bottom-right and click the portal's controls themselves.
+      var nav = document.createElement("div");
+      nav.id = "nav";
+      nav.style.cssText =
+        "position:fixed;right:14px;bottom:14px;z-index:2147483647;display:none;" +
+        "gap:8px;padding:6px;background:#1e222a;border:1px solid #3a4250;" +
+        "border-radius:10px;box-shadow:0 6px 22px rgba(0,0,0,.45);" +
+        "font-family:system-ui,-apple-system,Segoe UI,sans-serif;";
+
+      var makeNavButton = function (id, glyph, label, dir) {
+        var button = document.createElement("button");
+        button.id = id;
+        button.type = "button";
+        button.textContent = glyph;
+        button.title = label;
+        button.setAttribute("aria-label", label);
+        button.style.cssText =
+          "width:38px;height:34px;display:inline-flex;align-items:center;" +
+          "justify-content:center;background:#4f8cff;color:#fff;border:none;" +
+          "border-radius:6px;font-size:16px;line-height:1;cursor:pointer;";
+        button.addEventListener("click", function () {
+          activateNav(dir);
+        });
+        return button;
+      };
+
+      var prevBtn = makeNavButton("prevPage", "←", PAYLOAD.labels.prev, "prev");
+      var nextBtn = makeNavButton("nextPage", "→", PAYLOAD.labels.next, "next");
+      nav.appendChild(prevBtn);
+      nav.appendChild(nextBtn);
+      shadow.appendChild(nav);
+
+      var syncNav = function () {
+        var prev = findNavTarget("prev");
+        var next = findNavTarget("next");
+        prevBtn.style.display = prev ? "inline-flex" : "none";
+        nextBtn.style.display = next ? "inline-flex" : "none";
+        nav.style.display = prev || next ? "inline-flex" : "none";
+      };
+      shadow.__insuranceNav = { prev: prevBtn, next: nextBtn, sync: syncNav };
+      syncNav();
+    }
+    if (PAYLOAD.fill) {
+      runFill();
+    } else {
+      refreshRows();
+    }
+
+    // Defaults run on every load (an email flow carries no fields to type, so
+    // they cannot hang off the fill pass) and again shortly after, for pages
+    // that draw their controls after the document is ready.
+    var syncAll = function () {
+      if (PAYLOAD.ready) {
+        applyDeclaration();
+        applyCountryDefault();
+      }
+      if (shadow.__insuranceNav && shadow.__insuranceNav.sync) {
+        shadow.__insuranceNav.sync();
+      }
+    };
+    shadow.__insuranceSync = syncAll;
+    syncAll();
+    setTimeout(syncAll, 500);
+    setTimeout(syncAll, 1500);
+
+    // The portal may draw the arrows / country select late; re-check when its
+    // DOM changes, but only once per burst.
+    try {
+      if (!shadow.__insuranceObserver && typeof MutationObserver === "function") {
+        var pending = null;
+        var observer = new MutationObserver(function () {
+          if (pending) return;
+          pending = setTimeout(function () {
+            pending = null;
+            if (shadow.__insuranceSync) shadow.__insuranceSync();
+          }, 400);
+        });
+        observer.observe(document.body || document.documentElement, {
+          childList: true,
+          subtree: true,
+        });
+        shadow.__insuranceObserver = observer;
+      }
+    } catch (e) {}
+
+  } catch (e) {}
+})()
+`;

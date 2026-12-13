@@ -98,6 +98,8 @@ function fakeDb() {
         Status,
         SeenAtMs,
         UpdatedAtMs,
+        AnsweredAtMs,
+        AnsweredBy,
       ] = params;
       const k = key(Account, MessageId);
       const existing = rows.get(k);
@@ -115,6 +117,8 @@ function fakeDb() {
         // ON DUPLICATE KEY UPDATE does not touch the first sighting.
         SeenAtMs: existing ? existing.SeenAtMs : SeenAtMs,
         UpdatedAtMs,
+        AnsweredAtMs,
+        AnsweredBy,
       });
       return [{ affectedRows: 1 }, undefined];
     }
@@ -132,6 +136,17 @@ function fakeDb() {
     if (/FROM information_schema\.STATISTICS/i.test(text)) {
       // The table is created by this fake with its index, so nothing to add.
       return [[{ INDEX_NAME: "idx_mail_cards_status_finished" }], undefined];
+    }
+
+    if (/FROM information_schema\.COLUMNS/i.test(text)) {
+      // The table is created by this fake with every column, so nothing to add.
+      return [
+        [
+          { COLUMN_NAME: "AnsweredAtMs" },
+          { COLUMN_NAME: "AnsweredBy" },
+        ],
+        undefined,
+      ];
     }
 
     if (/^SELECT COUNT\(\*\) AS n FROM mail_cards/i.test(text)) {
@@ -274,6 +289,54 @@ function card(account, messageId, overrides) {
 
     // Opening the store twice must not register a card twice.
     eq(restarted.listAll().length, 1, "still one card");
+  });
+
+  await check("a replied-to card stays answered across a restart", async () => {
+    const db = fakeDb();
+    const first = loadStore();
+    first.setDb(db);
+    first.add(card("Account1", "m1", { threadId: "t1" }));
+    await first.flushCardWrites();
+
+    // The worker sends the reply: the card is parked as answered, not finished.
+    const answeredAt = Date.now() - 60 * 1000;
+    first.markAnswered("m1", "worker1", "On its way", answeredAt);
+    await first.flushCardWrites();
+
+    const row = db.rows.get(key("Account1", "m1"));
+    eq(row.AnsweredAtMs, answeredAt, "the answer time is in the row");
+    eq(row.AnsweredBy, "worker1", "and who answered");
+
+    // A restart is what used to lose the state: the card looked unanswered to
+    // every client that did not send the reply itself.
+    const restarted = loadStore();
+    restarted.setDb(db);
+    await restarted.openStore();
+    const loadCall = db.calls.find(
+      (call) =>
+        /^SELECT/i.test(call.text) &&
+        /FROM mail_cards/i.test(call.text) &&
+        !/COUNT\(/i.test(call.text)
+    );
+    ok(
+      loadCall && loadCall.text.includes("AnsweredAtMs"),
+      "the row query reads the answer state"
+    );
+    const pooled = restarted.listAll();
+    eq(pooled.length, 1, "the card is back");
+    eq(pooled[0].answeredAt, answeredAt, "still answered");
+    eq(pooled[0].answeredBy, "worker1", "by the same worker");
+
+    // The broker answers: the thread is active again, and that change is durable
+    // too (a later restart must not park it as answered).
+    restarted.clearAnsweredForThread("Account1", "t1");
+    await restarted.flushCardWrites();
+    eq(db.rows.get(key("Account1", "m1")).AnsweredAtMs, 0, "cleared in the row");
+
+    const third = loadStore();
+    third.setDb(db);
+    await third.openStore();
+    eq(third.listAll()[0].answeredAt, undefined, "and after the next restart");
   });
 
   await check("the X hides a card, it does not delete it", async () => {

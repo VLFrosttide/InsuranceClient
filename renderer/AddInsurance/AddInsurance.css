@@ -661,6 +661,19 @@ button.reply-button.reply-empty:hover {
   color: rgba(240, 162, 157, 0.9);
 }
 
+/* A value a scan typed in that does not look like what the field expects (a VIN
+   that is not 17 characters, a plate that is not a plate). An outline only -
+   never a filled background - so a form of auto-filled values is not painted
+   amber. The outline goes away with the first keystroke (AddInsurance.js). */
+.field.scan-suspect input,
+.field.scan-suspect select {
+  border-color: rgba(210, 153, 34, 0.75);
+}
+.field.scan-suspect input:focus,
+.field.scan-suspect select:focus {
+  border-color: var(--warning);
+}
+
 /* The side panel of a form opened from a request. */
 .request-side-meta {
   margin: 0 0 8px;

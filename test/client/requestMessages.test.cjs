@@ -114,34 +114,76 @@ check("the conversation is cleaned, ordered and skips empty messages", () => {
   eq(requestConversationEntries(null), []);
 });
 
-check("an unanswered broker message is unread for the office", () => {
+check("only a message written after the request is unread", () => {
+  // The request arrived at 09:00; the broker wrote again at 10:00.
   const brokerWrote = {
+    createdAt: "2026-12-06T09:00:00Z",
+    messages: [
+      { direction: "client", at: "2026-12-06T09:00:00Z" },
+      { direction: "client", at: "2026-12-06T10:00:00Z" },
+    ],
     lastMessage: { direction: "client", at: "2026-12-06T10:00:00Z" },
     seenByOfficeAt: null,
   };
-  eq(requestUnreadForOffice(brokerWrote), true);
+  eq(requestUnreadForOffice(brokerWrote), true, "a follow-up is announced");
   // Read after it arrived: nothing to announce.
   eq(
     requestUnreadForOffice({
       ...brokerWrote,
       seenByOfficeAt: "2026-12-06T10:05:00Z",
     }),
-    false
+    false,
+    "read after it arrived"
   );
   // Opened before the message arrived: still unread.
   eq(
     requestUnreadForOffice({
       ...brokerWrote,
-      seenByOfficeAt: "2026-12-06T09:00:00Z",
+      seenByOfficeAt: "2026-12-06T09:30:00Z",
     }),
-    true
+    true,
+    "opened before it arrived"
+  );
+  // The list endpoint may send no thread: the request's own timestamps decide.
+  eq(
+    requestUnreadForOffice({
+      createdAt: "2026-12-06T09:00:00Z",
+      lastMessage: { direction: "client", at: "2026-12-06T10:00:00Z" },
+      seenByOfficeAt: null,
+    }),
+    true,
+    "a follow-up timed against createdAt"
+  );
+  // A request that has just ARRIVED is not a new message: its own opening body
+  // is the card, and the card keeps its plain request chip.
+  eq(
+    requestUnreadForOffice({
+      createdAt: "2026-12-06T10:00:00Z",
+      messages: [{ direction: "client", at: "2026-12-06T10:00:00Z" }],
+      lastMessage: { direction: "client", at: "2026-12-06T10:00:00Z" },
+      seenByOfficeAt: null,
+    }),
+    false,
+    "a request that has just arrived"
+  );
+  // Same, when the list carries no thread at all.
+  eq(
+    requestUnreadForOffice({
+      createdAt: "2026-12-06T10:00:00Z",
+      lastMessage: { direction: "client", at: "2026-12-06T10:00:00Z" },
+      seenByOfficeAt: null,
+    }),
+    false,
+    "a request that has just arrived (no thread sent)"
   );
   // The office wrote last, so no broker message is waiting.
   eq(
     requestUnreadForOffice({
+      createdAt: "2026-12-06T09:00:00Z",
       lastMessage: { direction: "employee", at: "2026-12-06T10:00:00Z" },
     }),
-    false
+    false,
+    "the office wrote last"
   );
   eq(requestUnreadForOffice({ lastMessage: null }), false);
   eq(requestUnreadForOffice(null), false);

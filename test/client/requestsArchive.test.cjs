@@ -398,6 +398,13 @@ function loadDashboard() {
       "utf8"
     ) +
     "\n" +
+    // The request card reads its mode (and the panel reads every fact) through
+    // the shared parser, exactly as WorkPage.html loads it.
+    fs.readFileSync(
+      path.join(__dirname, "..", "..", "renderer", "requestInfo.js"),
+      "utf8"
+    ) +
+    "\n" +
     SECTION +
     "\n;globalThis.__dashboard = {" +
     " get cards() { return requestCards; }," +
@@ -462,18 +469,60 @@ async function checkAsync(name, fn) {
     const entry = page.__dashboard.cards.get(7);
     ok(entry, "the card exists");
     ok(
+      entry.node.classes.indexOf("email-card-request") !== -1,
+      "the card wears the violet request mark"
+    );
+    ok(
       entry.node.classes.indexOf("email-card-reply") !== -1,
-      "the card wears the same unread look an email reply wears"
+      "and the broker's follow-up adds the amber reply edge as well"
     );
     const text = textOf(entry.node);
     ok(text.indexOf("requests.unreadBrokerMessage") !== -1, "the badge says a message arrived");
     ok(
       text.indexOf("requests.cardChip") === -1,
-      "one badge only: no second violet chip"
+      "one badge only: the request badge names the state"
     );
     ok(
       text.indexOf("requests.status.pending") === -1,
       "and no awaiting-approval pill"
+    );
+  });
+
+  await checkAsync("a request that has just arrived wears its plain request chip", async () => {
+    const arrivedAt = minutesAgo(30);
+    const page = loadDashboard();
+    page.api = async () => ({
+      requests: [
+        brokerRequest({
+          // The request's own opening body: nothing has been written since.
+          createdAt: arrivedAt,
+          updatedAt: arrivedAt,
+          lastMessage: {
+            direction: "client",
+            author: "broker1",
+            text: "Моля, издайте полицата.",
+            at: arrivedAt,
+          },
+          seenByOfficeAt: null,
+        }),
+      ],
+    });
+    await page.__dashboard.loadBrokerRequests();
+    const entry = page.__dashboard.cards.get(7);
+    ok(entry, "the card exists");
+    const text = textOf(entry.node);
+    ok(text.indexOf("requests.cardChip") !== -1, "the request chip names the card");
+    ok(
+      text.indexOf("requests.unreadBrokerMessage") === -1,
+      "no new-message pill on the request's own arrival"
+    );
+    ok(
+      entry.node.classes.indexOf("email-card-reply") === -1,
+      "and no amber reply edge - the broker wrote nothing after sending it"
+    );
+    ok(
+      entry.node.classes.indexOf("email-card-request") !== -1,
+      "it is still a plain violet request card"
     );
   });
 
@@ -489,8 +538,13 @@ async function checkAsync(name, fn) {
     await page.__dashboard.loadBrokerRequests();
     const before = page.__dashboard.cards.get(7).node;
     ok(
-      before.classes.indexOf("email-card-reply") !== -1,
-      "a pending request is an amber request card"
+      before.classes.indexOf("email-card-request") !== -1,
+      "a pending request is a violet request card"
+    );
+    eq(
+      before.classes.indexOf("email-card-reply"),
+      -1,
+      "and the office wrote last, so no amber reply edge"
     );
     eq(
       before.classes.some((name) => /answer|revive|pulse/.test(name)),
@@ -506,8 +560,12 @@ async function checkAsync(name, fn) {
     );
     const node = page.__dashboard.cards.get(7).node;
     ok(
+      node.classes.indexOf("email-card-request") !== -1,
+      "the new message keeps the violet request mark"
+    );
+    ok(
       node.classes.indexOf("email-card-reply") !== -1,
-      "the new message turns it into an unread reply card"
+      "and the broker's new message marks it amber as well"
     );
     eq(
       node.classes.some((name) => /answer|revive|pulse/.test(name)),
@@ -585,7 +643,7 @@ async function checkAsync(name, fn) {
     eq(page.renders > 0, true, "the dashboard is re-rendered");
     const card = page.__dashboard.cards.get(7).node;
     const text = textOf(card);
-    ok(text.indexOf("requests.cardChip") !== -1, "one amber badge names the request");
+    ok(text.indexOf("requests.cardChip") !== -1, "one violet badge names the request");
     eq(text.indexOf("requests.status.pending"), -1, "no awaiting-approval pill");
     eq(findByClass(card, "email-card-badge").length, 1, "and no second chip");
     eq(findByClass(card, "request-card-note").length, 0, "and no note box");
@@ -751,10 +809,17 @@ function loadCardsView() {
     refreshEmailCardAges() {},
     isLowPriorityEmailHidden: () => false,
     compareEmailArrival: (a, b) => a - b,
+    // createRequestCard writes the same arrival row an email card carries.
+    formatEmailArrival: (ms) => String(ms || ""),
+    emailWaitingLabel: () => "",
+    formatDateTime: (value) => String(value || ""),
+    toast() {},
+    appConfirm: async () => false,
   };
   vm.createContext(ctx);
   const helpers = [
     "requestMessages.js",
+    "requestInfo.js",
     "emailThread.js",
     "emailConversation.js",
     "emailAge.js",
@@ -772,6 +837,7 @@ function loadCardsView() {
     "\n;globalThis.__cards = {" +
     " build() { return emailCardsContainer(); }," +
     " setQuery(value) { emailSearchQuery = value; }," +
+    " upsertRequestCard," +
     " get requestCards() { return requestCards; } };\n";
   vm.runInContext(source, ctx, { filename: "WorkPage.js (dashboard cards)" });
   return ctx.__cards;
@@ -785,6 +851,7 @@ async function runCardsViewChecks() {
     page.requestCards.set(1, {
       request: brokerRequest({ subject: "Pending policy" }),
       node: node("div", "pending-card"),
+      parked: false,
     });
     page.requestCards.set(2, {
       request: brokerRequest({
@@ -811,6 +878,7 @@ async function runCardsViewChecks() {
         claimExpiresAt: minutesAgo(-2),
       }),
       node: node("div", "claimed-card"),
+      parked: true,
     });
     const container = page.build();
     const text = textOf(container);
@@ -823,11 +891,70 @@ async function runCardsViewChecks() {
     eq(text.includes("requests.lowPrioritySection"), true, "with its own heading");
   });
 
+  await checkAsync("a lease that runs out frees the card without a reload", async () => {
+    const page = loadCardsView();
+    page.upsertRequestCard(
+      brokerRequest({ claimedBy: "office", claimExpiresAt: minutesAgo(-2) })
+    );
+    const entry = page.requestCards.get(7);
+    const blocked = findByClass(entry.node, "email-card-open")[0];
+    eq(Boolean(blocked && blocked.disabled), true, "the live lease blocks the card");
+    eq(entry.parked, true, "and it is parked");
+
+    // The holder's PC died (or the portal was closed without a word): the lease
+    // stops being renewed and no server message arrives. The next dashboard
+    // render must free the card - the same node used to stay disabled until the
+    // page was reloaded.
+    entry.request.claimExpiresAt = minutesAgo(5);
+    const container = page.build();
+    const openBtn = findByClass(container, "email-card-open")[0];
+    eq(Boolean(openBtn && openBtn.disabled), false, "the card is clickable again");
+    eq(entry.parked, false, "and it is queue work again");
+    eq(
+      findByClass(container, "email-cards-answered").length,
+      0,
+      "it left the low-priority block"
+    );
+    eq(
+      textOf(container).includes("requests.claimed"),
+      false,
+      "the badge no longer says Claimed"
+    );
+  });
+
+  await checkAsync("a lease taken while the card is on screen parks it", async () => {
+    const page = loadCardsView();
+    page.upsertRequestCard(brokerRequest());
+    const entry = page.requestCards.get(7);
+    const open = findByClass(entry.node, "email-card-open")[0];
+    eq(Boolean(open && open.disabled), false, "queue work at first");
+
+    // The broker opens the request to correct it: no server message needed, the
+    // next render must park the card and stop it from being opened.
+    entry.request.claimedBy = "broker";
+    entry.request.claimExpiresAt = minutesAgo(-2);
+    const container = page.build();
+    const openBtn = findByClass(container, "email-card-open")[0];
+    eq(Boolean(openBtn && openBtn.disabled), true, "the card cannot be opened");
+    eq(entry.parked, true, "and it is parked");
+    eq(
+      findByClass(container, "email-cards-answered").length,
+      1,
+      "it sits in the low-priority block"
+    );
+    eq(
+      textOf(container).includes("requests.brokerEditing"),
+      true,
+      "the badge names the broker's edit"
+    );
+  });
+
   await checkAsync("searching finds today's decided request", async () => {
     const page = loadCardsView();
     page.requestCards.set(1, {
       request: brokerRequest({ subject: "Pending policy" }),
       node: node("div", "pending-card"),
+      parked: false,
     });
     page.requestCards.set(2, {
       request: brokerRequest({

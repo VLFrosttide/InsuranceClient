@@ -47,7 +47,7 @@ contextBridge.exposeInMainWorld("bridge", {
   // Desktop and either streams the new PDFs back here (email policies, where
   // only the invoice is printed) or prints them both - the policy file first,
   // then the invoice - and deletes them (walk-in insurances).
-  // options: { mode: "email" | "walkin" }
+  // options: { mode: "email" | "walkin" | "request" }
   StartDesktopPdfWatch: (sinceMs, options) =>
     ipcRenderer.invoke("StartDesktopPdfWatch", sinceMs, options),
   StopDesktopPdfWatch: () => ipcRenderer.invoke("StopDesktopPdfWatch"),
@@ -129,6 +129,8 @@ contextBridge.exposeInMainWorld("bridge", {
   // walk-in insurance shows this form instead of the in-app form; the main
   // process scrapes every page the worker visits.
   BulinsOpen: (context) => ipcRenderer.invoke("BulinsOpen", context),
+  // The certificate step of the email flow: printed by the form, opened here.
+  BulinsStart: (context) => ipcRenderer.invoke("BulinsStart", context),
   BulinsClose: () => ipcRenderer.invoke("BulinsClose"),
   BulinsGetState: () => ipcRenderer.invoke("BulinsGetState"),
   BulinsListScrapes: (limit) => ipcRenderer.invoke("BulinsListScrapes", limit),
@@ -141,6 +143,24 @@ contextBridge.exposeInMainWorld("bridge", {
     const listener = (event, context) => callback(context);
     ipcRenderer.on("BulinsClosed", listener);
     return () => ipcRenderer.removeListener("BulinsClosed", listener);
+  },
+
+  // Scans folder (Desktop\Scans). A scan is read with OCR and waits in the main
+  // process until the dashboard starts its walk-in form; the file is deleted
+  // only once that policy was saved.
+  ScansListPending: () => ipcRenderer.invoke("ScansListPending"),
+  ScansTakePending: (id) => ipcRenderer.invoke("ScansTakePending", id),
+  ScansDismissPending: (id) => ipcRenderer.invoke("ScansDismissPending", id),
+  DeleteScanFile: (file) => ipcRenderer.invoke("DeleteScanFile", file),
+  OnScanCaptured: (callback) => {
+    const listener = (event, scan) => callback(scan);
+    ipcRenderer.on("ScanCaptured", listener);
+    return () => ipcRenderer.removeListener("ScanCaptured", listener);
+  },
+  OnScanFailed: (callback) => {
+    const listener = (event, info) => callback(info);
+    ipcRenderer.on("ScanFailed", listener);
+    return () => ipcRenderer.removeListener("ScanFailed", listener);
   },
 });
 // GetIconPath: (callback) => ipcRenderer.on("GetIconPath", callback),

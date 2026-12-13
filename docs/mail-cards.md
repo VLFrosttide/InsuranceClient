@@ -76,6 +76,7 @@ client keeps it in its durable queue and sends it at the next login
 | Call | Written |
 | --- | --- |
 | `mailStore.add(email)` | Upsert as `waiting` - before the card is broadcast and before the Gmail message is marked read |
+| `mailStore.markAnswered(id, by, text, at)` | `AnsweredAtMs` / `AnsweredBy` on every email of the thread (it stays `waiting`, parked); a new broker email clears them again (`clearAnsweredForThread`) |
 | `mailStore.remove(id, "completed" \| "dismissed")` | Status update (the X sends `dismissed`) |
 | `mailStore.evict(id)` (broker cut off, mail already read elsewhere) | Status update to `read`; the mail is handed back to Gmail as unread, so it can come back through the inbox |
 
@@ -138,9 +139,21 @@ file - a lost card that can still be recovered beats an empty dashboard.
 ```
 mail_cards
   Account, MessageId, ThreadId, Sender, Subject, SentAt, MessageIdHeader,
-  Body, Attachments (JSON), Status, SeenAtMs, UpdatedAtMs
+  Body, Attachments (JSON), Status, SeenAtMs, UpdatedAtMs,
+  AnsweredAtMs, AnsweredBy
   UNIQUE (Account, MessageId)
 ```
+
+`AnsweredAtMs` / `AnsweredBy` keep the "replied to, waiting for the broker"
+state with the card. It used to live only in `Mail/mailStore.js`'s memory, so a
+restart made every answered conversation look like new work to a client that
+had not sent the reply itself (another PC, or the dev profile). The row now
+carries it, a restart restores it, and a new broker email clears it.
+
+A deployment that ran the older code can fill the two columns for the cards
+already answered with `tools/backfill-answered-cards.cjs` (dry run by default;
+`--apply` writes, `--live` targets the live database). It only sets the answer
+state - it completes, dismisses or deletes nothing.
 
 The sender is `Sender` and the policy date is `SentAt` because `From` and `Date`
 are reserved words in MySQL. The two timestamps are **epoch milliseconds**, not

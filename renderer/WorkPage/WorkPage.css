@@ -1,9 +1,34 @@
 /* Broker requests (BrokerClient) on the same dashboard.
-   They are an email card in EVERY respect - size, grid, search, waiting time and
-   colours - because they are read and answered the same way: a pending request
-   wears the amber "reply" edge and badge, a handled one the green "answered"
-   edge. A request somebody is working on right now is parked like a low-priority
-   card. */
+   They are an email card in every respect - size, grid, search and waiting time -
+   with one difference: a violet outline and badge, so an employee can tell a
+   request that came through the server from an email at a glance. Violet is
+   already the "forwarded" accent, so it cannot be confused with the amber reply
+   edge, the green answered edge or the red overdue ring. A broker's follow-up
+   after the request itself adds that amber reply edge and badge AS WELL, so the
+   message is visible without the card stopping to look like a request. A request
+   somebody is working on right now is parked like a low-priority card. */
+/* The violet mark of a broker request: an inset outline that never fights the
+   email card's own edge, plus the matching badge. A decided request keeps the
+   mark, but its badge turns green with the answered card (below). */
+.email-card.email-card-request {
+  box-shadow: inset 0 0 0 1px rgba(163, 113, 247, 0.55);
+}
+.email-card.email-card-request:hover {
+  box-shadow: inset 0 0 0 1px rgba(163, 113, 247, 0.9);
+}
+.email-card.email-card-request .email-card-badge {
+  color: #c4a5fb;
+  background: rgba(163, 113, 247, 0.16);
+  border-color: rgba(163, 113, 247, 0.45);
+}
+/* A request the broker has written on since sending it: the email reply's amber
+   badge joins the violet mark (the amber edge and tint come from
+   .email-card-reply further down). */
+.email-card.email-card-request.email-card-reply .email-card-badge {
+  color: var(--warning);
+  background: rgba(210, 153, 34, 0.16);
+  border-color: rgba(210, 153, 34, 0.45);
+}
 /* A request somebody is working on RIGHT NOW - an employee in the form, or the
    broker correcting it: the details are about to change, so nobody else must
    start on it. It is parked in the low-priority block (dimmed and dashed, see
@@ -772,48 +797,32 @@ tr.row-numeric-reason td {
   }
 }
 
-/* Brokers table: the "Name" column header doubles as a broker-name filter.
-   Clicking the label replaces it with an input; matching rows stay visible and
-   the rest are hidden in place (rows are never rebuilt, so the caret keeps its
-   position while typing). */
-.broker-name-filter {
+/* A table column header that is a text input at all times (the brokers table's
+   "Name" column, the users table's "Username" column). What is typed narrows the
+   rows below it: matching rows stay visible and the rest are hidden in place
+   (rows are never rebuilt, so the caret keeps its position while typing). */
+.table-header-filter {
   display: flex;
   align-items: center;
   width: 100%;
   min-width: 0;
 }
-.broker-name-filter-label {
-  flex: 1 1 auto;
-  padding: 0;
-  background: transparent;
-  border: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.broker-name-filter-label:hover {
-  color: var(--accent);
-}
-.broker-name-filter-field {
+.table-header-filter-field {
   position: relative;
-  display: none;
+  display: flex;
   align-items: center;
   flex: 1 1 auto;
+  min-width: 0;
 }
-.broker-name-filter.open .broker-name-filter-label {
-  display: none;
-}
-.broker-name-filter.open .broker-name-filter-field {
-  display: flex;
-}
-.broker-name-filter-input {
+.table-header-filter-input {
   width: 100%;
   min-width: 120px;
   padding: 3px 24px 3px 6px;
   font-size: 12px;
+  letter-spacing: 0;
+  text-transform: none;
 }
-.broker-name-filter-clear {
+.table-header-filter-clear {
   position: absolute;
   right: 2px;
   top: 50%;
@@ -832,16 +841,22 @@ tr.row-numeric-reason td {
   line-height: 1;
   cursor: pointer;
 }
-.broker-name-filter-clear:hover {
+.table-header-filter-clear:hover {
   background: var(--bg-soft);
   color: var(--text);
 }
-/* A broker row hidden by the header filter. `display: none` on a table row
-   removes it from the layout without rebuilding the table. */
-tr.broker-name-filtered-out {
+/* The sort arrow of a column whose header is a filter input. */
+.table-header-sort-arrow {
+  margin-left: 4px;
+  font-size: 10px;
+  opacity: 0.75;
+}
+/* A row hidden by a header filter. `display: none` on a table row removes it
+   from the layout without rebuilding the table. */
+tr.table-filtered-out {
   display: none;
 }
-.broker-name-filter-status {
+.table-filter-status {
   margin: 8px 8px 4px;
 }
 
@@ -987,7 +1002,7 @@ button.brokers-add:hover {
   vertical-align: middle;
 }
 /* The name filter is typed input, not a label: it keeps its own case. */
-.brokers-table-card .broker-name-filter-input {
+.brokers-table-card .table-header-filter-input {
   font-size: 12px;
   letter-spacing: 0;
   text-transform: none;
@@ -1494,6 +1509,30 @@ pre {
   color: #c4a5fb;
   background: rgba(163, 113, 247, 0.16);
   border-color: rgba(163, 113, 247, 0.45);
+}
+/* Express / Standard: how much the broker sent, and how much work is left. */
+.email-card-mode {
+  display: inline-block;
+  margin: 0 0 6px 6px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  color: #c9d1d9;
+  background: rgba(139, 148, 158, 0.16);
+  border: 1px solid rgba(139, 148, 158, 0.4);
+}
+.email-card-mode.is-express {
+  color: #8ef2bd;
+  background: rgba(63, 185, 80, 0.14);
+  border-color: rgba(63, 185, 80, 0.4);
+}
+.email-card-mode.is-standard {
+  color: #ffd27d;
+  background: rgba(240, 180, 41, 0.13);
+  border-color: rgba(240, 180, 41, 0.38);
 }
 /* Broker code: a compact accent chip on its own line above the title, so the
    number stands out from the subject instead of reading as part of it. */

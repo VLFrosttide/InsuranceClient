@@ -50,48 +50,85 @@ const BODY = [
   "Address: София, ул. „Витоша“ 12",
   "Chassis number: WVWZZZ1JZ3W386752",
   "Car brand: Volkswagen",
-  "Color: Черен",
+  "Color: ЧЕРЕН",
+  "Country: Турция",
+  "Car model: Passat",
+  "Engine number: ABC123456",
+  "Seats: 5",
+  "Alarm: Да",
+  "Mode: express",
   "",
   "Моля, издайте полицата.",
 ].join("\n");
 
-check("the five keys are the ones the broker client sends", () => {
-  eq(
-    REQUEST_INFO_KEYS.map(([key]) => key),
-    ["clientName", "address", "chassisNumber", "carBrand", "color"]
-  );
+/** Every fact empty - what a plain message parses to. */
+function emptyInfo() {
+  return parseBrokerInfo("");
+}
+
+check("the keys are the ones the broker client sends", () => {
+  eq(REQUEST_INFO_KEYS.map(([key]) => key), [
+    "clientName",
+    "address",
+    "chassisNumber",
+    "carBrand",
+    "color",
+    "country",
+    "carModel",
+    "engineNumber",
+    "carBrandOther",
+    "carModelOther",
+    "vehicleTypeVolume",
+    "engineCapacity",
+    "coupe",
+    "vehicleKind",
+    "seats",
+    "doors",
+    "alarm",
+    "mode",
+  ]);
 });
 
 check("the facts are parsed out of the body", () => {
-  eq(parseBrokerInfo(BODY), {
+  const expected = emptyInfo();
+  Object.assign(expected, {
     clientName: "Иван Иванов",
     address: "София, ул. „Витоша“ 12",
     chassisNumber: "WVWZZZ1JZ3W386752",
     carBrand: "Volkswagen",
-    color: "Черен",
+    color: "ЧЕРЕН",
+    country: "Турция",
+    carModel: "Passat",
+    engineNumber: "ABC123456",
+    seats: "5",
+    alarm: "Да",
+    mode: "express",
   });
+  eq(parseBrokerInfo(BODY), expected);
 });
 
 check("a body without a block yields nothing", () => {
-  eq(parseBrokerInfo("Моля, издайте полицата."), {
-    clientName: "",
-    address: "",
-    chassisNumber: "",
-    carBrand: "",
-    color: "",
-  });
-  eq(parseBrokerInfo(""), { clientName: "", address: "", chassisNumber: "", carBrand: "", color: "" });
+  eq(parseBrokerInfo("Моля, издайте полицата."), emptyInfo());
+  eq(parseBrokerInfo(""), emptyInfo());
   eq(parseBrokerInfo(null).address, "");
 });
 
 check("a block with some lines missing still parses the rest", () => {
-  eq(parseBrokerInfo("[Broker info]\nClient name: Мария\nColor: Червен"), {
-    clientName: "Мария",
-    address: "",
-    chassisNumber: "",
-    carBrand: "",
-    color: "Червен",
-  });
+  const expected = emptyInfo();
+  expected.clientName = "Мария";
+  expected.color = "Червен";
+  eq(parseBrokerInfo("[Broker info]\nClient name: Мария\nColor: Червен"), expected);
+});
+
+check("a body from before the new facts still parses the old ones", () => {
+  const old = parseBrokerInfo(
+    "[Broker info]\nClient name: Иван\nCar brand: BMW\nCar model: X1"
+  );
+  eq(old.clientName, "Иван");
+  eq(old.carBrand, "BMW");
+  eq(old.carModel, "X1");
+  eq(old.engineNumber, "");
+  eq(old.mode, "");
 });
 
 check("an old message that merely starts with a colon line is not a block", () => {
@@ -102,6 +139,7 @@ check("hasBrokerInfo says whether anything was provided", () => {
   eq(hasBrokerInfo(parseBrokerInfo(BODY)), true);
   eq(hasBrokerInfo(parseBrokerInfo("")), false);
   eq(hasBrokerInfo(parseBrokerInfo("[Broker info]\nColor: Бял")), true);
+  eq(hasBrokerInfo(parseBrokerInfo("[Broker info]\nMode: standard")), true);
 });
 
 check("the broker's own words are what is left", () => {

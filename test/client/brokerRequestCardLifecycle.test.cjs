@@ -105,19 +105,41 @@ check("an unread broker message is on the card", () => {
   const body = functionBody("createRequestCard");
   ok(body.includes("card.dataset.requestId = String(request.id)"), "the card carries its id");
   ok(body.includes("requestUnreadForOffice(request)"), "the unread rule is asked");
+  ok(
+    /let badgeText = t\("requests\.cardChip"\)/.test(body),
+    "a request that has just arrived keeps its plain chip"
+  );
   ok(body.includes("requests.unreadBrokerMessage"), "the badge says a message arrived");
-  // The card is an email card: one amber badge, no second note box and no
-  // separate "awaiting approval" pill.
-  ok(body.includes('class: "email-card-badge"'), "one badge, in the email card's amber");
+  // The card is an email card: one badge and the request's own violet mark, no
+  // second note box and no separate "awaiting approval" pill.
+  ok(body.includes('class: "email-card-badge"'), "one badge");
   ok(!body.includes("request-card-note"), "no note box of its own");
   ok(!body.includes("request-status"), "no awaiting-approval pill");
   ok(
-    body.includes('classList.add("email-card-reply")'),
-    "the card wears the email card's own unread reply colours"
+    body.includes("requestHasBrokerReply(request)"),
+    "a broker's follow-up is asked about"
   );
   ok(
-    /\.email-card\.email-card-reply,/.test(CSS),
-    "which the stylesheet already knows (amber edge and tint)"
+    /if \(!decided && requestHasBrokerReply\(request\)\)[\s\S]{0,120}classList\.add\("email-card-reply"\)/.test(
+      body
+    ),
+    "only a broker's follow-up adds the amber reply edge, next to the violet mark"
+  );
+  ok(
+    /\.email-card\.email-card-request\.email-card-reply \.email-card-badge \{[\s\S]{0,160}rgba\(210, 153, 34/.test(
+      CSS
+    ),
+    "and its badge turns amber with the reply"
+  );
+  ok(
+    /\.email-card\.email-card-request \{[\s\S]{0,200}rgba\(163, 113, 247/.test(CSS),
+    "the stylesheet marks a broker request violet"
+  );
+  ok(
+    /\.email-card\.email-card-request \.email-card-badge \{[\s\S]{0,200}rgba\(163, 113, 247/.test(
+      CSS
+    ),
+    "and its badge is violet too"
   );
   ok(!/request-card-note/.test(CSS), "and no note styles left behind");
 });

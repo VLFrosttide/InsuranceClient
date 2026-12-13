@@ -25,7 +25,7 @@ import crypto from "node:crypto";
 import electronUpdater from "electron-updater";
 import { Outbox } from "./outbox.js";
 import { BulinsController } from "./bulins.js";
-import { ScanWatcher, ensureOcrLanguages } from "./scans.js";
+import { ScanWatcher, ensureOcrLanguages, SCAN_EXTENSIONS } from "./scans.js";
 import { pdfFields, policyPdfName } from "./pdfFields.js";
 import {
   desktopPdfAlreadyHandled,
@@ -1701,11 +1701,10 @@ async function ScanDesktopPdfsOnce() {
       continue;
     }
 
-    // Email mode: push the bytes to the form immediately so the upload is never
-    // blocked by printing, and mark the file handled. The policy PDF has done its
-    // job once it is attached (it is uploaded, never auto-printed), so its
-    // Desktop copy is removed; the invoice's copy stays until its paper copy has
-    // really settled (see the print queue below).
+    // Broker policies - an email policy and a broker request - get both PDFs
+    // attached to the form and only the invoice printed. They share this path
+    // today, but each is its own mode (email / request) so a future request-only
+    // rule has an obvious place to live.
     if (win && !win.isDestroyed()) {
       win.webContents.send("DesktopPdfFound", {
         filename: entry.name,
@@ -2191,7 +2190,12 @@ ipcMain.handle("StartDesktopPdfWatch", (event, sinceMs, options) => {
   if (!dir) return { ok: false };
 
   const opts = options && typeof options === "object" ? options : {};
-  const mode = opts.mode === "walkin" ? "walkin" : "email";
+  // Three modes: a walk-in prints both PDFs and keeps nothing; an email policy
+  // and a broker request attach both PDFs and print only the invoice. "request"
+  // is its own mode (not "email") so the two can drift apart later without one
+  // changing the other (see ScanDesktopPdfsOnce).
+  const mode =
+    opts.mode === "walkin" ? "walkin" : opts.mode === "request" ? "request" : "email";
   const since = Number(sinceMs) || Date.now();
   StopDesktopPdfWatch();
   DesktopPdfWatch = {
@@ -2270,7 +2274,64 @@ const GuardWindowClose = (window) => {
 // each new scan overwrites. Each field is saved as its label, a tab, then its
 // data. The Turkish OCR language pack is checked on every start and installed
 // when missing, which makes Windows ask for permission.
+//
+// A scan also starts a walk-in form by itself: what the paper says is typed into
+// the Bulins form (see ./bulinsFields.js), so the worker checks it instead of
+// retyping. The scans wait in a small queue here until the dashboard takes one,
+// which is what keeps a long VIN out of the worker's hands.
 let scanWatcher = null;
+
+// Scans that were read but not started yet. The dashboard takes them one at a
+// time; anything older than the TTL is dropped, so a scan from an hour ago never
+// pops a form under the worker.
+const PENDING_SCAN_MAX = 5;
+const PENDING_SCAN_TTL_MS = 10 * 60 * 1000;
+let pendingScans = [];
+let pendingScanSeq = 0;
+
+function TrimPendingScans() {
+  const cutoff = Date.now() - PENDING_SCAN_TTL_MS;
+  pendingScans = pendingScans.filter((scan) => scan.at >= cutoff);
+  if (pendingScans.length > PENDING_SCAN_MAX) {
+    pendingScans = pendingScans.slice(-PENDING_SCAN_MAX);
+  }
+}
+
+// Delete the scan a saved insurance came from. Only a file that really sits in
+// the scans folder is ever removed, whatever path the renderer sends.
+async function DeleteScanFile(file) {
+  let target;
+  try {
+    const root = path.resolve(path.join(app.getPath("desktop"), "Scans"));
+    target = path.resolve(String(file || ""));
+    const relative = path.relative(root, target);
+    if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
+      return { ok: false, error: "Not a scan file." };
+    }
+    if (!SCAN_EXTENSIONS.has(path.extname(target).toLowerCase())) {
+      return { ok: false, error: "Not a scan file." };
+    }
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+
+  // A file a scanner or an indexer still holds cannot be removed this instant.
+  for (let attempt = 1; attempt <= 8; attempt += 1) {
+    try {
+      await fs.promises.unlink(target);
+      console.log(`[Scans] Removed the scan of a saved insurance: ${target}`);
+      return { ok: true };
+    } catch (err) {
+      if (err && err.code === "ENOENT") return { ok: true };
+      if (attempt === 8) {
+        console.error("[Scans] Failed to remove the scan:", err);
+        return { ok: false, error: String((err && err.message) || err) };
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
+    }
+  }
+  return { ok: true };
+}
 
 const SetupScans = () => {
   try {
@@ -2278,6 +2339,23 @@ const SetupScans = () => {
     scanWatcher = new ScanWatcher({
       dir: path.join(desktop, "Scans"),
       outFile: path.join(desktop, "OCRScans.txt"),
+      onScan: (scan) => {
+        pendingScanSeq += 1;
+        const entry = {
+          ...scan,
+          id: `${Date.now()}-${pendingScanSeq}`,
+          at: Date.now(),
+        };
+        pendingScans.push(entry);
+        TrimPendingScans();
+        const filled = Object.keys(scan.fields || {}).length;
+        console.log(`[Scans] "${scan.name}" is ready for the walk-in form (${filled} field(s)).`);
+        BroadcastToWindows("ScanCaptured", entry);
+      },
+      onError: (info) => {
+        console.error(`[Scans] "${info.name}" could not be read.`);
+        BroadcastToWindows("ScanFailed", { name: info.name });
+      },
     });
     scanWatcher.start();
   } catch (err) {
@@ -2287,6 +2365,25 @@ const SetupScans = () => {
     console.error("[Scans] Failed to check the OCR language packs:", err);
   });
 };
+
+ipcMain.handle("ScansListPending", () => {
+  TrimPendingScans();
+  return pendingScans;
+});
+
+ipcMain.handle("ScansTakePending", (event, id) => {
+  TrimPendingScans();
+  const index = pendingScans.findIndex((scan) => scan.id === id);
+  if (index === -1) return null;
+  return pendingScans.splice(index, 1)[0];
+});
+
+ipcMain.handle("ScansDismissPending", (event, id) => {
+  pendingScans = pendingScans.filter((scan) => scan.id !== id);
+  return { ok: true };
+});
+
+ipcMain.handle("DeleteScanFile", (event, file) => DeleteScanFile(file));
 
 app.whenReady().then(() => {
   // A second launch quit above: it must not open a window of its own.
@@ -2324,10 +2421,14 @@ const SetupBulins = () => {
   });
 
   ipcMain.handle("BulinsOpen", (event, context) => bulins.open(context));
+  // The email certificate step: the file is printed by the renderer first, so
+  // this only opens the form with the email it belongs to.
+  ipcMain.handle("BulinsStart", (event, context) => bulins.start(context));
   ipcMain.handle("BulinsClose", () => bulins.close());
   ipcMain.handle("BulinsGetState", () => bulins.getState());
   ipcMain.handle("BulinsListScrapes", (event, limit) => bulins.listScrapes(limit));
-  // Sent from the floating "← Insurance" button injected into the Bulins page.
+  // Sent from the "← Insurance" button injected into the Bulins page (top-left,
+  // like the in-app form's own back button).
   ipcMain.on("BulinsViewCloseRequest", () => bulins.close());
 };
 

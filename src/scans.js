@@ -30,6 +30,7 @@
 import fs from "fs";
 import path from "path";
 import { spawn } from "child_process";
+import { carNumberFromText } from "./pdfFields.js";
 
 // File types a scanner produces that Windows can decode.
 export const SCAN_EXTENSIONS = new Set([
@@ -620,8 +621,194 @@ export function pageText(page) {
   return rows.map((cells) => cells.join(CELL_SEPARATOR)).join("\n");
 }
 
+// ---------------------------------------------------------------------------
+// What a scan gives the form
+// ---------------------------------------------------------------------------
+// The labels a scanned registration certificate prints, mapped onto the same
+// keys the Bulins form uses (see ./bulinsFields.js). The words are Turkish,
+// which is the language the engine reads the scans in.
+//
+// The mapping is deliberately generous: a value is taken whenever its label is
+// recognised, and a value that does not look like what its field expects is
+// still kept - the form outlines that one in orange instead of throwing it away
+// (see scanFieldLooksOff below).
+export const SCAN_FIELD_LABELS = [
+  ["CarNumber", ["plaka"]],
+  ["Vin", ["şasi", "sasi", "şase", "sase"]],
+  ["EngineNumber", ["motor no", "motor numarasi"]],
+  ["Make", ["markasi", "marka"]],
+  ["Model", ["ticari adi", "tipi"]],
+  ["ModelYear", ["model yili"]],
+  ["Colour", ["renk"]],
+  ["RegistrationDate", ["tescil tarihi", "ilk tescil", "tescil"]],
+  ["VehicleClass", ["arac sinifi", "arac cinsi", "cinsi"]],
+  ["Fuel", ["yakit"]],
+  ["EngineCapacity", ["motor hacmi", "hacmi"]],
+  ["OwnerName", ["adi soyadi", "ad soyad", "sahibi"]],
+  ["OwnerAddress", ["adres"]],
+];
+
+// The value a scan typed into the form is checked against these shapes only to
+// decide whether to outline it in orange. Nothing is refused for failing them:
+// a misread VIN is still typed in, because retyping 17 characters is exactly
+// the work this flow exists to remove.
+// A plate is a short run of letters and digits that contains both ("34CGR718",
+// "CA1234AB", a plate read with a stray character). The range is deliberately
+// generous: the check only decides whether to outline the field, and a real
+// foreign plate must not be flagged as wrong.
+const PLATE_SHAPE = /^(?=.*[A-Z])(?=.*\d)[A-Z0-9]{6,9}$/;
+const VIN_SHAPE = /^[A-HJ-NPR-Z0-9]{17}$/;
+const DATE_SHAPE =
+  /^(\d{2}[./-]\d{2}[./-]\d{4}|\d{4}-\d{2}-\d{2}|\d{2}[./-]\d{2}[./-]\d{2})$/;
+const YEAR_SHAPE = /^(19|20)\d{2}$/;
+const CAPACITY_SHAPE = /^\d{3,5}$/;
+
+/** True when a scanned value does not look like what its field expects. */
+export function scanFieldLooksOff(key, value) {
+  const text = String(value == null ? "" : value).trim();
+  if (!text) return false;
+  switch (key) {
+    case "CarNumber":
+      return !PLATE_SHAPE.test(text.toUpperCase().replace(/[\s.-]/g, ""));
+    case "Vin":
+      return !VIN_SHAPE.test(text.toUpperCase().replace(/[\s-]/g, ""));
+    case "RegistrationDate": {
+      if (!DATE_SHAPE.test(text)) return true;
+      const parts = text.split(/[./-]/).map((part) => Number(part));
+      if (parts.length !== 3) return true;
+      const [a, b] = parts;
+      if (text.startsWith("19") || text.startsWith("20")) {
+        return !(a >= 1950 && a <= new Date().getFullYear() + 1) || b < 1 || b > 12;
+      }
+      return a < 1 || a > 31 || b < 1 || b > 12;
+    }
+    case "ModelYear": {
+      if (!YEAR_SHAPE.test(text)) return true;
+      const year = Number(text);
+      return year < 1950 || year > new Date().getFullYear() + 1;
+    }
+    case "EngineCapacity":
+      return !CAPACITY_SHAPE.test(text.replace(/\s/g, ""));
+    default:
+      return false;
+  }
+}
+
+// The vehicle class our form (and the portal) understands, from the words the
+// certificate prints. Anything else is left for the worker to pick.
+const VEHICLE_CLASSES = [
+  ["Motor", ["motosiklet", "motorsiklet", "moped"]],
+  ["Bus", ["otobüs", "otobus", "midibüs", "midibus"]],
+  ["Trailer", ["römork", "romork", "dorse"]],
+  ["Automobile", ["otomobil", "binek", "hususi"]],
+];
+
+/** The form's vehicle type ("Automobile" / "Motor" / "Bus" / "Trailer"), or "". */
+export function vehicleClassFromText(text) {
+  // The Turkish dotted/dotless i: "OTOMOBİL".toLowerCase() is "otomobi\u0307l",
+  // which would never match "otomobil", so the combining dot is dropped.
+  const plain = String(text || "")
+    .toLowerCase()
+    .replace(/\u0307/g, "");
+  for (const [label, words] of VEHICLE_CLASSES) {
+    if (words.some((word) => plain.includes(word))) return label;
+  }
+  return "";
+}
+
+/**
+ * Everything a scan gives us, ready for the walk-in flow:
+ *   { fields, suspicious, hint, rows, text }
+ *
+ * `fields` uses the form's own keys (see ./bulinsFields.js), so the same object
+ * is typed into the portal and merged into our own form's prefill.
+ */
+export function scanRecord(pages) {
+  const rows = [];
+  for (const page of pages || []) {
+    for (const row of pageFieldRows(page)) {
+      if (!Array.isArray(row) || row.length < 2) continue;
+      const label = String(row[0] || "").trim();
+      const value = String(row[1] || "").replace(/\s+/g, " ").trim();
+      if (label && value) rows.push({ label, value });
+    }
+  }
+
+  const text = (pages || [])
+    .map((page) => pageText(page))
+    .filter(Boolean)
+    .join("\n\n");
+  const fields = {};
+  const hint = [];
+
+  // Longest keyword first, so "motor no" claims its row before "motor hacmi"
+  // could, and "model yili" before "model".
+  const pairs = [];
+  for (const [key, keywords] of SCAN_FIELD_LABELS) {
+    for (const keyword of keywords) pairs.push({ key, keyword: keyword.toLowerCase() });
+  }
+  pairs.sort((a, b) => b.keyword.length - a.keyword.length);
+
+  const used = new Set();
+  for (const pair of pairs) {
+    if (fields[pair.key]) continue; // the first (most specific) row wins
+    for (let i = 0; i < rows.length; i += 1) {
+      if (used.has(i)) continue;
+      // Labels are Turkish: "TESCİL".toLowerCase() is "tesci\u0307l", which would
+      // never match "tescil", so the combining dot is dropped first.
+      const label = rows[i].label.toLowerCase().replace(/\u0307/g, "");
+      if (!label.includes(pair.keyword)) continue;
+      fields[pair.key] = rows[i].value;
+      used.add(i);
+      hint.push({ label: rows[i].label, value: rows[i].value, key: pair.key });
+      break;
+    }
+  }
+
+  // Rows we did not map are still worth showing: the worker can copy them.
+  rows.forEach((row, index) => {
+    if (used.has(index)) return;
+    hint.push({ label: row.label, value: row.value, key: "" });
+  });
+
+  // The plate is the one value with a reader behind it (the same rule the policy
+  // PDFs use). That reader is applied to the plate's OWN row - never to the whole
+  // page, where the VIN (also eight characters, also letters and digits) would be
+  // read as the plate. When it finds nothing, the row's text is kept as it was
+  // read and the field is outlined in orange.
+  if (fields.CarNumber) {
+    fields.CarNumber =
+      carNumberFromText(fields.CarNumber) ||
+      fields.CarNumber.toUpperCase().replace(/[\s.-]/g, "");
+  } else {
+    const plate = carNumberFromText(text);
+    if (plate) fields.CarNumber = plate;
+  }
+
+  const suspicious = Object.keys(fields).filter((key) =>
+    scanFieldLooksOff(key, fields[key])
+  );
+
+  // The vehicle class also tells our own form what to pick; it is never typed
+  // into a text box, so it carries no "looks off" check.
+  const vehicle = vehicleClassFromText(
+    [fields.VehicleClass, fields.Make, fields.Model, text].filter(Boolean).join(" ")
+  );
+  if (vehicle) fields.Otomobil = vehicle;
+
+  return { fields, suspicious, hint, rows, text };
+}
+
+function pageFieldRows(page) {
+  const texts = (page && page.texts) || [];
+  const engine = texts.find((entry) => entry.lines && entry.lines.length) || texts[0];
+  if (!engine) return [];
+  return fieldRows(engine.lines);
+}
+
 // Write via a temp file + rename so an interrupted save never leaves half the
 // text behind. On Windows the rename can fail while an antivirus/indexer briefly
+// holds the target; fall back to a direct write (same as ./outbox.js).
 // holds the target; fall back to a direct write (same as ./outbox.js).
 async function writeTextFile(file, text) {
   const tmp = `${file}.tmp`;
@@ -635,6 +822,11 @@ async function writeTextFile(file, text) {
 }
 
 // Watches the Scans folder and runs OCR on every scan that appears in it.
+//
+// The folder is treated as something that can disappear: a worker may delete or
+// rename it, OneDrive may move it, and fs.watch dies silently on some network
+// folders. A heartbeat re-creates the folder, re-attaches the listener and runs
+// the normal scan pass, so a missed event can never leave scans unread.
 export class ScanWatcher {
   constructor({
     dir,
@@ -642,6 +834,9 @@ export class ScanWatcher {
     log = console,
     settleMs = 1000,
     outFile = path.join(path.dirname(dir), "OCRScans.txt"),
+    pollMs = 5000,
+    onScan = null,
+    onError = null,
   }) {
     this.dir = dir;
     // Where the recognised text goes: next to the scans folder by default.
@@ -651,37 +846,126 @@ export class ScanWatcher {
     // A scan counts as complete once its size held steady for this long.
     this.settleMs = settleMs;
     this.settleTimeoutMs = 2 * 60 * 1000;
+    this.pollMs = pollMs;
+    // Called with { file, name, fields, suspicious, hint, rows, text } for every
+    // scan that was read. A scan whose OCR failed never reaches it.
+    this.onScan = typeof onScan === "function" ? onScan : null;
+    this.onError = typeof onError === "function" ? onError : null;
     this.watcher = null;
+    this.pollTimer = null;
     this.seen = new Map(); // file name -> "size:mtime" of the handled version
     this.pending = new Set(); // file names still being written
     this.queue = Promise.resolve(); // OCR runs one scan at a time
     this.stopped = true;
+    this.watchErrorLogged = false;
+    this.folderMissingLogged = false;
+  }
+
+  // Create the folder when it is missing; true when it had to be created.
+  ensureFolder() {
+    if (fs.existsSync(this.dir)) return false;
+    try {
+      fs.mkdirSync(this.dir, { recursive: true });
+      this.log.log(`[Scans] Created the scans folder: ${this.dir}`);
+      return true;
+    } catch (err) {
+      // No Desktop, no permission, a disconnected drive: the app keeps running
+      // and the heartbeat tries again.
+      this.log.error(`[Scans] Could not create the scans folder ${this.dir}:`, err);
+      return false;
+    }
+  }
+
+  // Remember what is already in the folder: those files are old, and an old scan
+  // must never open a form. Used on start and whenever the folder is re-created.
+  rememberExisting() {
+    this.seen.clear();
+    for (const name of this.list()) {
+      const sig = this.signature(name);
+      if (sig) this.seen.set(name, sig);
+    }
+  }
+
+  attach() {
+    if (this.watcher) {
+      try {
+        this.watcher.close();
+      } catch {
+        // already closed
+      }
+      this.watcher = null;
+    }
+    try {
+      this.watcher = fs.watch(this.dir, () => this.scan());
+      this.watcher.on("error", (err) => {
+        if (!this.watchErrorLogged) {
+          this.watchErrorLogged = true;
+          this.log.error("[Scans] The folder listener failed; watching again:", err);
+        }
+        this.watcher = null; // the heartbeat re-attaches
+      });
+      this.watchErrorLogged = false;
+    } catch (err) {
+      if (!this.watchErrorLogged) {
+        this.watchErrorLogged = true;
+        this.log.error("[Scans] Failed to watch the scans folder:", err);
+      }
+      this.watcher = null; // the heartbeat retries
+    }
   }
 
   // Create the folder when it is missing and attach the listener. Files that
   // are already in the folder are not read: only new scans are.
   start() {
-    const created = !fs.existsSync(this.dir);
-    fs.mkdirSync(this.dir, { recursive: true });
-    this.log.log(
-      `[Scans] ${created ? "Created" : "Found"} the scans folder: ${this.dir}`
-    );
-    this.stopped = false;
-    for (const name of this.list()) {
-      const sig = this.signature(name);
-      if (sig) this.seen.set(name, sig);
+    const created = this.ensureFolder();
+    if (!created) {
+      this.log.log(`[Scans] Found the scans folder: ${this.dir}`);
     }
-    this.watcher = fs.watch(this.dir, () => this.scan());
-    this.watcher.on("error", (err) => {
-      this.log.error("[Scans] The folder listener failed:", err);
-    });
+    this.stopped = false;
+    this.rememberExisting();
+    this.attach();
+
+    if (this.pollMs > 0) {
+      this.pollTimer = setInterval(() => this.tick(), this.pollMs);
+      // Never keep the app alive for the heartbeat.
+      if (typeof this.pollTimer.unref === "function") this.pollTimer.unref();
+    }
     return created;
   }
 
   stop() {
     this.stopped = true;
-    if (this.watcher) this.watcher.close();
+    if (this.pollTimer) clearInterval(this.pollTimer);
+    this.pollTimer = null;
+    if (this.watcher) {
+      try {
+        this.watcher.close();
+      } catch {
+        // already closed
+      }
+    }
     this.watcher = null;
+  }
+
+  // The heartbeat: the folder may have been deleted, the listener may have died,
+  // and a notification may simply have been missed. All three look the same from
+  // here, and all three are fixed the same way.
+  tick() {
+    if (this.stopped) return;
+    if (!fs.existsSync(this.dir)) {
+      if (!this.folderMissingLogged) {
+        this.folderMissingLogged = true;
+        this.log.error(`[Scans] The scans folder is gone; creating it again: ${this.dir}`);
+      }
+      if (!this.ensureFolder()) return;
+      // Whatever a rename or a restore put back is old: ignore it.
+      this.rememberExisting();
+      this.attach();
+      return;
+    }
+    this.folderMissingLogged = false;
+    if (!this.watcher) this.attach();
+    this.scan();
   }
 
   // Scans (by file type) currently in the folder.
@@ -760,9 +1044,27 @@ export class ScanWatcher {
         }
       });
       await this.save(pages);
+
+      // What the scan gives the form. A scan with no readable text opens
+      // nothing: an empty walk-in form would only be in the worker's way.
+      const scan = scanRecord(pages);
+      if (this.onScan && scan.text) {
+        try {
+          this.onScan({ file, name, ...scan });
+        } catch (err) {
+          this.log.error(`[Scans] The scan handler failed for "${name}":`, err);
+        }
+      }
     } catch (err) {
       // The text file keeps the previous scan: there is nothing to save.
       this.log.error(`[Scans] OCR failed for "${name}":`, err);
+      if (this.onError) {
+        try {
+          this.onError({ file, name, error: err });
+        } catch (handlerError) {
+          this.log.error("[Scans] The scan error handler failed:", handlerError);
+        }
+      }
     }
   }
 

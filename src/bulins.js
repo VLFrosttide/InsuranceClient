@@ -11,6 +11,7 @@
 import { app, WebContentsView } from "electron";
 import path from "path";
 import fs from "fs";
+import { OVERLAY_SCRIPT, overlayPayload } from "./bulinsFields.js";
 
 export const BULINS_START_URL =
   "https://online.bulins.bg/ims/tpl/BorderClientStep.isc?instype=border";
@@ -99,16 +100,24 @@ const SCRAPE_SCRIPT = String.raw`
 // mapping is best-effort: Bulins may rename fields, so it is deliberately
 // lenient and easy to extend. Each hint list is checked against the input's
 // label / name / id / placeholder text (lowercased).
+//
+// The PRICE is deliberately absent: our form always computes the tariff price
+// itself, so a price read off the portal is never stored, shown or sent, and
+// the saved scrape files carry no price either (see scrape() below).
 const FIELD_TARGETS = [
-  ["PolicyNumber", ["polic", "polisa", "policy", "полица"]],
+  ["PolicyNumber", ["polic", "polisa", "policy", "poliçe", "полица"]],
   ["BlancNumber", ["blanc", "formul", "бланка", "бланк", "блан"]],
-  ["CarNumber", ["reg", "plate", "car number", "рег", "автомобил", "номер автомобил"]],
-  ["StartDate", ["start", "begin", "valid from", "начал", "дата"]],
-  ["Duration", ["duration", "period", "validity", "срок", "дни", "месец"]],
-  ["Otomobil", ["otomobil", "vehicle", "превозно", "тип", "вид", "mps"]],
-  ["Price", ["price", "amount", "total", "premia", "цена", "сума", "общо"]],
-  ["CurrencyType", ["currency", "валута", "curr"]],
+  ["CarNumber", ["reg", "plate", "car number", "plaka", "рег", "автомобил", "номер автомобил"]],
+  ["StartDate", ["start", "begin", "valid from", "начал", "дата", "başlangıç", "baslangic"]],
+  ["Duration", ["duration", "period", "validity", "срок", "дни", "месец", "süre", "sure"]],
+  ["Otomobil", ["otomobil", "vehicle", "превозно", "тип", "вид", "mps", "araç cinsi"]],
+  ["CurrencyType", ["currency", "валута", "curr", "döviz", "doviz"]],
 ];
+
+// Where a value we already hold (a scan, or the dashboard's request) may be
+// typed into the Bulins form lives in ./bulinsFields.js, together with the
+// script that does the typing and the panel that shows what was typed.
+
 
 function normalize(text) {
   return String(text || "").toLowerCase().replace(/\s+/g, " ").trim();
@@ -153,13 +162,38 @@ export class BulinsController {
     this.onClosed = typeof onClosed === "function" ? onClosed : () => {};
     this.view = null;
     this.isOpen = false;
-    this.context = null; // { mode: "email" | "walkin", email? }
+    // { mode: "email" | "walkin" | "request", email?, request?,
+    //   fields?, suspicious?, hint?, scanFile? }
+    this.context = null;
     this.dataDir = path.join(app.getPath("userData"), "bulins-scrapes");
     this.lastSnapshots = [];
+    this.overlayUrls = new Set();
   }
 
   getState() {
-    return { open: this.isOpen, context: this.context, startUrl: BULINS_START_URL };
+    return {
+      open: this.isOpen,
+      context: this.context,
+      startUrl: BULINS_START_URL,
+      lastRecord: this.lastRecord(),
+    };
+  }
+
+  // The newest scrape of this session, as our insurance fields.
+  lastRecord() {
+    for (let i = this.lastSnapshots.length - 1; i >= 0; i -= 1) {
+      const record = this.lastSnapshots[i] && this.lastSnapshots[i].record;
+      if (record && Object.keys(record).length) return record;
+    }
+    return {};
+  }
+
+  // Open the form for a flow that already did its own checks: the email
+  // certificate mode (printed already) and the phone-scanner flow both end here.
+  // No bytes are stored - a certificate is printed from the file the broker
+  // sent and never kept or sent back (see renderer/AddInsurance).
+  start(context) {
+    return this.open(context);
   }
 
   ensureView() {
@@ -196,14 +230,20 @@ export class BulinsController {
       return { action: "deny" };
     });
 
+    // Every finished page is typed into: moving forward, back, or to a page the
+    // portal has redrawn fills its empty inputs again, so the worker never has
+    // to retype what the app already knows. A corrected value is non-empty and
+    // is never overwritten (see the injected script in ./bulinsFields.js).
     wc.on("did-finish-load", () => {
-      this.injectBackButton();
+      this.injectOverlay({ fill: this.hasFillValues(), ready: true });
       this.scrape();
     });
     wc.on("dom-ready", () => {
-      // Belt-and-braces: make sure the back button exists even on pages that
-      // never report did-finish-load with a usable document.
-      this.injectBackButton();
+      // Belt-and-braces: make sure the bar exists even on pages that never
+      // report did-finish-load with a usable document. The values are typed
+      // only once the document is complete (see did-finish-load), and so are
+      // the declaration/country defaults.
+      this.injectOverlay({ fill: false, ready: false });
     });
     wc.on("did-navigate", (_event, url) => {
       console.log(`[Bulins] navigated to ${url}`);
@@ -214,11 +254,11 @@ export class BulinsController {
           errorDescription ? ": " + errorDescription : ""
         })`
       );
-      // The error page can still host the back button so the worker can return.
-      this.injectBackButton();
+      // The error page can still host the overlay so the worker can return.
+      this.injectOverlay({ fill: false, ready: false });
     });
     // Ctrl/Cmd+Shift+B closes the Bulins form - a fallback for pages where the
-    // floating button cannot be injected.
+    // injected button cannot be shown.
     wc.on("before-input-event", (event, input) => {
       if (
         input.type === "keyDown" &&
@@ -238,6 +278,14 @@ export class BulinsController {
     });
 
     return this.view;
+  }
+
+  // True when this flow holds anything to type into the portal. Every page load
+  // is filled; there is no per-page ledger, so a page the worker comes back to
+  // (or one the portal redraws) is filled again - only its empty inputs.
+  hasFillValues() {
+    const fields = this.context && this.context.fields;
+    return Boolean(fields && Object.keys(fields).length);
   }
 
   layout() {
@@ -260,6 +308,10 @@ export class BulinsController {
 
     this.context =
       context && typeof context === "object" ? context : { mode: "walkin" };
+
+    // A new visit: a record from the previous one (the worker went back to the
+    // portal from the form) must not come back if this visit produced none.
+    this.lastSnapshots = [];
 
     const view = this.ensureView();
     if (!this.isOpen) {
@@ -291,48 +343,34 @@ export class BulinsController {
         console.error("[Bulins] failed to remove the view:", err);
       }
     }
-    const context = this.context;
+    // The page under the view decides what happens next (the form, the request
+    // lease, the scan file), so it gets the context back with what the form
+    // itself produced.
+    const context = { ...(this.context || {}) };
+    context.record = this.lastRecord();
     this.context = null;
     console.log(`[Bulins] closed (${reason || "user"})`);
     this.onClosed(context);
   }
 
-  injectBackButton() {
+  // The overlay injected into every page: the back button sits top-left like
+  // the in-app form's own header, the info toggle/panel top-right (collapsed
+  // for broker requests), and fixed page arrows sit bottom-right. The
+  // declaration and country defaults are in ./bulinsFields.js. Values are
+  // typed into the page's own empty inputs on every load of every page, so
+  // moving around never means retyping and the worker just checks them; a value
+  // that does not look like what its field expects is outlined in orange (never
+  // filled with an amber background); the rest are left exactly as the page drew
+  // them.
+  injectOverlay({ fill = false, ready = false } = {}) {
     const wc = this.view && this.view.webContents;
     if (!wc || wc.isDestroyed()) return;
 
-    const script = String.raw`
-(() => {
-  try {
-    if (document.getElementById("__insurance_back_button__")) return;
-    var host = document.createElement("div");
-    host.id = "__insurance_back_button__";
-    var shadow = host.attachShadow({ mode: "open" });
-
-    var bar = document.createElement("div");
-    bar.style.cssText =
-      "position:fixed;top:10px;right:10px;z-index:2147483647;" +
-      "display:flex;gap:8px;font-family:system-ui,-apple-system,Segoe UI,sans-serif;";
-
-    var back = document.createElement("button");
-    back.type = "button";
-    back.textContent = "← Insurance";
-    back.style.cssText =
-      "padding:8px 14px;background:#0b6efd;color:#fff;border:none;" +
-      "border-radius:6px;font-size:14px;cursor:pointer;" +
-      "box-shadow:0 2px 8px rgba(0,0,0,.35);";
-    back.addEventListener("click", function () {
-      try { if (window.bulinsBridge && window.bulinsBridge.close) window.bulinsBridge.close(); }
-      catch (e) { console.error(e); }
-    });
-
-    bar.appendChild(back);
-    shadow.appendChild(bar);
-    (document.body || document.documentElement).appendChild(host);
-  } catch (e) {}
-})()
-`;
-    wc.executeJavaScript(script, true).catch(() => {});
+    const payload = overlayPayload(this.context || {}, { fill, ready });
+    wc.executeJavaScript(
+      OVERLAY_SCRIPT.replace("__PAYLOAD__", JSON.stringify(payload)),
+      true
+    ).catch(() => {});
   }
 
   async scrape() {
@@ -349,6 +387,9 @@ export class BulinsController {
     if (!snapshot || typeof snapshot !== "object") return null;
 
     const record = extractInsuranceRecord(snapshot);
+    // Only the mapped fields and the page's identity are kept. The raw snapshot
+    // would carry every value on the page - the price included - and nothing
+    // reads it, so it is neither stored nor written to disk.
     const entry = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       capturedAt: new Date().toISOString(),
@@ -364,7 +405,6 @@ export class BulinsController {
       url: snapshot.url || "",
       title: snapshot.title || "",
       record,
-      snapshot,
     };
 
     await this.persist(entry);
@@ -381,7 +421,19 @@ export class BulinsController {
     try {
       await fs.promises.mkdir(this.dataDir, { recursive: true });
       const file = path.join(this.dataDir, `${entry.id}.json`);
-      await fs.promises.writeFile(file, JSON.stringify(entry, null, 2), "utf8");
+      // An explicit shape, so a field added to the entry later can never leak a
+      // price (or the raw page) onto the disk by accident.
+      const saved = {
+        id: entry.id,
+        capturedAt: entry.capturedAt,
+        mode: entry.mode,
+        emailFrom: entry.emailFrom,
+        messageId: entry.messageId,
+        url: entry.url,
+        title: entry.title,
+        record: entry.record,
+      };
+      await fs.promises.writeFile(file, JSON.stringify(saved, null, 2), "utf8");
 
       // Bound the on-disk history: older snapshots are dropped first.
       const files = (await fs.promises.readdir(this.dataDir))

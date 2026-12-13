@@ -1,18 +1,22 @@
 "use strict";
 
-// Node test for the brokers table's Name-column filter:
+// Node test for the always-visible header filters of the tables:
 //
-//   1. brokerNameMatches / brokerRowMatchesNameFilter - the matching rules cut
-//      out of renderer/WorkPage/WorkPage.js (script- and case-insensitive, so
+//   1. brokerNameMatches / rowMatchesHeaderFilter - the matching rules cut out
+//      of renderer/WorkPage/WorkPage.js (script- and case-insensitive, so
 //      "lesovo" finds "ГКПП Лесово"; an empty filter shows every row);
-//   2. brokerNameFilterHeader - the REAL header component: the "Name" label
-//      becomes an input when clicked and drives the filter through onChange.
+//   2. applyHeaderFilterToRows - matching rows stay visible and the rest are
+//      hidden in place (rows are never removed, so the caret keeps its place);
+//   3. tableHeaderFilter / brokerNameFilterHeader / userNameFilterHeader - the
+//      REAL header component: a text input shown at all times whose placeholder
+//      is the column's own label ("Name" for brokers, "Username" for users),
+//      with a ✕ that clears it.
 //
 // The DOM-touching code is cut out of WorkPage.js (which cannot be loaded
 // directly) and run in a vm with `el` / `t` stubbed, like the other WorkPage
 // tests do.
 //
-// Run with:  node test/client/brokerNameFilter.test.cjs   (or: npm test)
+// Run with:  node test/client/tableHeaderFilter.test.cjs   (or: npm test)
 
 const fs = require("fs");
 const path = require("path");
@@ -58,15 +62,15 @@ function cutFunction(marker) {
   return tail.slice(0, closing.index + closing[0].length);
 }
 
-// The transliteration map + brokerNameMatches live together; cut the whole block.
+// The transliteration map, brokerNameMatches and rowMatchesHeaderFilter live
+// together; cut that whole block. applyHeaderFilterToRows sits with the other
+// table helpers, further down the file.
 const matchingBlock =
   between("const BROKER_CYR_TO_LAT = {", "async function adminInsurancesByDate(") +
   "\n" +
-  cutFunction("function brokerRowMatchesNameFilter(name, query) {") +
-  "\n" +
-  cutFunction("function applyBrokerNameFilterToRows(rows, query) {");
+  cutFunction("function applyHeaderFilterToRows(rows, query) {");
 
-// --- fake DOM just rich enough for brokerNameFilterHeader --------------------
+// --- fake DOM just rich enough for the header component ----------------------
 function makeNode(tag, text, attrs) {
   const node = {
     tag,
@@ -134,27 +138,33 @@ vm.createContext(CTX);
 vm.runInContext(
   [
     "let brokerNameFilter = '';",
-    "let brokerNameFilterInputOpen = false;",
+    "let userUsernameFilter = '';",
     matchingBlock,
+    cutFunction("function tableHeaderFilter(options) {"),
     cutFunction("function brokerNameFilterHeader(onChange) {"),
+    cutFunction("function userNameFilterHeader(onChange) {"),
     "globalThis.__filterState = function () {",
-    "  return { query: brokerNameFilter, open: brokerNameFilterInputOpen };",
+    "  return { broker: brokerNameFilter, user: userUsernameFilter };",
     "};",
     "globalThis.__resetFilter = function () {",
     "  brokerNameFilter = '';",
-    "  brokerNameFilterInputOpen = false;",
+    "  userUsernameFilter = '';",
+    "};",
+    "globalThis.__setBrokerQuery = function (value) {",
+    "  brokerNameFilter = value;",
     "};",
   ].join("\n"),
   CTX,
-  { filename: "WorkPage.js#brokerNameFilter" }
+  { filename: "WorkPage.js#headerFilters" }
 );
 const {
   brokerNameMatches,
-  brokerRowMatchesNameFilter,
+  rowMatchesHeaderFilter,
   brokerCodeMatchesQuery,
   brokerNameFilterHeader,
+  userNameFilterHeader,
 } = CTX;
-const applyBrokerNameFilterToRows = CTX.applyBrokerNameFilterToRows;
+const applyHeaderFilterToRows = CTX.applyHeaderFilterToRows;
 const state = CTX.__filterState;
 
 let passed = 0;
@@ -179,10 +189,10 @@ function ok(value, label) {
   if (!value) throw new Error(label || "expected a truthy value");
 }
 
-console.log("Brokers table - Name column filter");
+console.log("Table header filters (brokers Name / users Username)");
 
 // --- matching rules ----------------------------------------------------------
-check("broker names match regardless of script and case", () => {
+check("names match regardless of script and case", () => {
   ok(brokerNameMatches("ГКПП Лесово", "Lesovo"), "Latin query, Cyrillic name");
   ok(brokerNameMatches("ГКПП Лесово", "lesovo"), "lower case");
   ok(brokerNameMatches("ГКПП Лесово", "Лесово"), "Cyrillic query");
@@ -191,7 +201,7 @@ check("broker names match regardless of script and case", () => {
   ok(brokerNameMatches("ГКПП Капитан Андреево", "kap andreevo"), "two words");
 });
 
-check("broker names that do not match are rejected", () => {
+check("names that do not match are rejected", () => {
   ok(!brokerNameMatches("ГКПП Лесово", "Harmanli"), "other name");
   ok(!brokerNameMatches("", "Lesovo"), "empty name");
   ok(!brokerNameMatches("Euroins", "   "), "blank query");
@@ -199,16 +209,17 @@ check("broker names that do not match are rejected", () => {
 });
 
 check("an empty filter keeps every row", () => {
-  eq(brokerRowMatchesNameFilter("ГКПП Лесово", ""), true, "empty");
-  eq(brokerRowMatchesNameFilter("ГКПП Лесово", "   "), true, "spaces");
-  eq(brokerRowMatchesNameFilter("ГКПП Лесово", null), true, "null");
-  eq(brokerRowMatchesNameFilter("ГКПП Лесово", undefined), true, "undefined");
+  eq(rowMatchesHeaderFilter("ГКПП Лесово", ""), true, "empty");
+  eq(rowMatchesHeaderFilter("ГКПП Лесово", "   "), true, "spaces");
+  eq(rowMatchesHeaderFilter("ГКПП Лесово", null), true, "null");
+  eq(rowMatchesHeaderFilter("ГКПП Лесово", undefined), true, "undefined");
 });
 
-check("a typed filter narrows the rows by name", () => {
-  eq(brokerRowMatchesNameFilter("ГКПП Лесово", "lesovo"), true, "match");
-  eq(brokerRowMatchesNameFilter("ГКПП Лесово", " harmanli "), false, "no match");
-  eq(brokerRowMatchesNameFilter("", "a"), false, "empty name");
+check("a typed filter narrows the rows by their own text", () => {
+  eq(rowMatchesHeaderFilter("ГКПП Лесово", "lesovo"), true, "match");
+  eq(rowMatchesHeaderFilter("ГКПП Лесово", " harmanli "), false, "no match");
+  eq(rowMatchesHeaderFilter("", "a"), false, "empty value");
+  eq(rowMatchesHeaderFilter("worker1", "WORK"), true, "usernames match too");
 });
 
 // The insurance lookup's Broker field accepts a typed broker ID too ("2.1"), so
@@ -231,9 +242,9 @@ function filterEntry(name) {
 
 check("an empty filter leaves every row visible", () => {
   const rows = [filterEntry("ГКПП Лесово"), filterEntry("Euroins")];
-  eq(applyBrokerNameFilterToRows(rows, ""), 2, "all shown");
+  eq(applyHeaderFilterToRows(rows, ""), 2, "all shown");
   for (const entry of rows) {
-    eq(entry.row.classList.contains("broker-name-filtered-out"), false, "shown");
+    eq(entry.row.classList.contains("table-filtered-out"), false, "shown");
   }
 });
 
@@ -243,100 +254,93 @@ check("a typed filter hides the rows that do not match", () => {
     filterEntry("Euroins"),
     filterEntry("ГКПП Капитан Андреево"),
   ];
-  eq(applyBrokerNameFilterToRows(rows, "lesovo"), 1, "one match");
-  eq(rows[0].row.classList.contains("broker-name-filtered-out"), false, "match kept");
-  eq(rows[1].row.classList.contains("broker-name-filtered-out"), true, "hidden");
-  eq(rows[2].row.classList.contains("broker-name-filtered-out"), true, "hidden");
+  eq(applyHeaderFilterToRows(rows, "lesovo"), 1, "one match");
+  eq(rows[0].row.classList.contains("table-filtered-out"), false, "match kept");
+  eq(rows[1].row.classList.contains("table-filtered-out"), true, "hidden");
+  eq(rows[2].row.classList.contains("table-filtered-out"), true, "hidden");
 });
 
 check("rows come back when the filter is widened or cleared", () => {
   const rows = [filterEntry("ГКПП Лесово"), filterEntry("Euroins")];
-  applyBrokerNameFilterToRows(rows, "lesovo");
-  eq(rows[1].row.classList.contains("broker-name-filtered-out"), true, "hidden");
-  eq(applyBrokerNameFilterToRows(rows, "euro"), 1, "other match");
-  eq(rows[0].row.classList.contains("broker-name-filtered-out"), true, "hidden now");
-  eq(rows[1].row.classList.contains("broker-name-filtered-out"), false, "shown now");
-  eq(applyBrokerNameFilterToRows(rows, ""), 2, "all back");
-  eq(rows[0].row.classList.contains("broker-name-filtered-out"), false, "shown");
+  applyHeaderFilterToRows(rows, "lesovo");
+  eq(rows[1].row.classList.contains("table-filtered-out"), true, "hidden");
+  eq(applyHeaderFilterToRows(rows, "euro"), 1, "other match");
+  eq(rows[0].row.classList.contains("table-filtered-out"), true, "hidden now");
+  eq(rows[1].row.classList.contains("table-filtered-out"), false, "shown now");
+  eq(applyHeaderFilterToRows(rows, ""), 2, "all back");
+  eq(rows[0].row.classList.contains("table-filtered-out"), false, "shown");
 });
 
 check("no matches is reported as zero while the rows stay in the table", () => {
   const rows = [filterEntry("Euroins")];
-  eq(applyBrokerNameFilterToRows(rows, "zzz"), 0, "none shown");
+  eq(applyHeaderFilterToRows(rows, "zzz"), 0, "none shown");
   eq(rows.length, 1, "the row is only hidden, never removed");
 });
 
 check("malformed row lists are tolerated", () => {
-  eq(applyBrokerNameFilterToRows(null, "x"), 0, "null");
-  eq(applyBrokerNameFilterToRows([null, {}, { row: null }], "x"), 0, "bad entries");
+  eq(applyHeaderFilterToRows(null, "x"), 0, "null");
+  eq(applyHeaderFilterToRows([null, {}, { row: null }], "x"), 0, "bad entries");
 });
 
 // --- the header component ----------------------------------------------------
 // Every header test starts from an empty filter, so the shared state cannot
 // leak between checks.
-function freshHeader(onChange) {
+function freshBrokerHeader(onChange) {
   CTX.__resetFilter();
   return brokerNameFilterHeader(onChange);
 }
-
-function parts(header) {
-  const label = header.children[0];
-  const field = header.children[1];
-  const searchInput = field.children[0];
-  const clearBtn = field.children[1];
-  return { label, field, searchInput, clearBtn };
+function freshUserHeader(onChange) {
+  CTX.__resetFilter();
+  return userNameFilterHeader(onChange);
 }
 
-check("the header starts as the plain Name label", () => {
-  const header = freshHeader(() => {});
-  const { label, searchInput, clearBtn } = parts(header);
-  eq(label.text, "T:name", "label");
-  eq(label.attrs.title, "T:brokerNameFilterHint", "tooltip");
-  eq(header.className.includes("open"), false, "input hidden");
+function parts(header) {
+  const field = header.children[0];
+  const searchInput = field.children[0];
+  const clearBtn = field.children[1];
+  return { field, searchInput, clearBtn };
+}
+
+check("the brokers header is an input at all times, labelled Name", () => {
+  const header = freshBrokerHeader(() => {});
+  const { searchInput, clearBtn } = parts(header);
+  eq(header.children.length, 1, "the input is the whole header (no label)");
+  eq(header.className, "table-header-filter", "the filter holder");
   eq(searchInput.value, "", "empty input");
-  eq(searchInput.attrs.placeholder, "T:brokerNameFilterPlaceholder", "placeholder");
-  eq(clearBtn.style.display, "none", "clear hidden");
+  eq(searchInput.attrs.placeholder, "T:name", "the column label is the preview");
+  eq(searchInput.attrs["aria-label"], "T:name", "screen readers hear it too");
+  eq(searchInput.attrs.title, "T:brokerNameFilterHint", "the hover hint explains it");
+  eq(clearBtn.style.display, "none", "clear hidden while empty");
 });
 
-check("clicking the label turns the header into an input", () => {
-  const header = freshHeader(() => {});
-  const { label, searchInput } = parts(header);
-  label.dispatch("click");
-  ok(header.className.includes("open"), "input shown");
-  ok(searchInput.focused, "input focused");
-  eq(state().open, true, "open state remembered");
-});
-
-check("typing updates the filter and calls onChange", () => {
+check("typing filters the brokers rows through onChange", () => {
   let calls = 0;
-  const header = freshHeader(() => calls++);
-  const { label, searchInput, clearBtn } = parts(header);
-  label.dispatch("click");
+  const header = freshBrokerHeader(() => calls++);
+  const { searchInput, clearBtn } = parts(header);
   searchInput.value = "les";
   searchInput.dispatch("input");
-  eq(state().query, "les", "query");
+  eq(state().broker, "les", "query");
   eq(calls, 1, "onChange calls");
   eq(clearBtn.style.display, "", "clear shown");
 });
 
-check("the ✕ clears the filter and keeps the input ready", () => {
+check("the ✕ clears the brokers filter and keeps the input ready", () => {
   let calls = 0;
-  const header = freshHeader(() => calls++);
+  const header = freshBrokerHeader(() => calls++);
   const { searchInput, clearBtn } = parts(header);
   searchInput.value = "les";
   searchInput.dispatch("input");
   clearBtn.dispatch("click");
-  eq(state().query, "", "query cleared");
+  eq(state().broker, "", "query cleared");
   eq(calls, 2, "onChange calls");
   eq(searchInput.value, "", "input cleared");
   eq(clearBtn.style.display, "none", "clear hidden");
   ok(searchInput.focused, "input still focused");
 });
 
-check("Escape clears the filter and restores the label", () => {
-  const header = freshHeader(() => {});
-  const { label, searchInput } = parts(header);
-  label.dispatch("click");
+check("Escape clears the brokers filter", () => {
+  const header = freshBrokerHeader(() => {});
+  const { searchInput } = parts(header);
   searchInput.value = "euro";
   searchInput.dispatch("input");
   let prevented = false;
@@ -346,32 +350,23 @@ check("Escape clears the filter and restores the label", () => {
       prevented = true;
     },
   });
-  eq(state().query, "", "query cleared");
-  eq(state().open, false, "closed");
+  eq(state().broker, "", "query cleared");
   ok(prevented, "default prevented");
-  eq(header.className.includes("open"), false, "label back");
+  eq(searchInput.value, "", "input cleared");
 });
 
-check("other keys leave the filter alone", () => {
-  const header = freshHeader(() => {});
+check("other keys leave the brokers filter alone", () => {
+  const header = freshBrokerHeader(() => {});
   const { searchInput } = parts(header);
   searchInput.value = "euro";
   searchInput.dispatch("input");
   searchInput.dispatch("keydown", { key: "Enter", preventDefault: () => {} });
-  eq(state().query, "euro", "query kept");
+  eq(state().broker, "euro", "query kept");
+  eq(searchInput.value, "euro", "the input still shows it");
 });
 
-check("leaving an empty field restores the label", () => {
-  const header = freshHeader(() => {});
-  const { label, searchInput } = parts(header);
-  label.dispatch("click");
-  searchInput.blur();
-  eq(state().open, false, "closed");
-  eq(header.className.includes("open"), false, "label back");
-});
-
-check("a rebuilt header keeps the active query open", () => {
-  const first = freshHeader(() => {});
+check("a rebuilt brokers header keeps the active query", () => {
+  const first = freshBrokerHeader(() => {});
   const firstParts = parts(first);
   firstParts.searchInput.value = "euro";
   firstParts.searchInput.dispatch("input");
@@ -379,9 +374,81 @@ check("a rebuilt header keeps the active query open", () => {
   const rebuilt = brokerNameFilterHeader(() => {});
   const rebuiltParts = parts(rebuilt);
   eq(rebuiltParts.searchInput.value, "euro", "query restored");
-  ok(rebuilt.className.includes("open"), "input shown");
   eq(rebuiltParts.clearBtn.style.display, "", "clear shown");
+});
+
+check("the users header is an input at all times, labelled Username", () => {
+  const header = freshUserHeader(() => {});
+  const { searchInput, clearBtn } = parts(header);
+  eq(header.children.length, 1, "the input is the whole header (no label)");
+  eq(searchInput.attrs.placeholder, "T:username", "the column label is the preview");
+  eq(searchInput.attrs["aria-label"], "T:username", "screen readers hear it too");
+  eq(searchInput.attrs.title, "T:userNameFilterHint", "the hover hint explains it");
+  eq(clearBtn.style.display, "none", "clear hidden while empty");
+});
+
+check("typing filters the users rows and leaves the brokers query alone", () => {
+  CTX.__resetFilter();
+  CTX.__setBrokerQuery("les");
+  let calls = 0;
+  const header = userNameFilterHeader(() => calls++);
+  const { searchInput } = parts(header);
+  searchInput.value = "worker";
+  searchInput.dispatch("input");
+  eq(state().user, "worker", "username query");
+  eq(state().broker, "les", "the brokers query is untouched");
+  eq(calls, 1, "onChange calls");
+});
+
+check("clicks inside the input do not reach the sortable header", () => {
+  const header = freshUserHeader(() => {});
+  const { searchInput, clearBtn } = parts(header);
+  let stopped = 0;
+  const event = { stopPropagation: () => stopped++ };
+  searchInput.dispatch("click", event);
+  clearBtn.dispatch("click", event);
+  eq(stopped, 2, "the table header never re-sorts while the field is used");
+});
+
+// --- wiring ------------------------------------------------------------------
+check("the users table puts the filter in its Username header", () => {
+  const start = source.indexOf("async function adminUsers() {");
+  const end = source.indexOf("\nfunction registerUserForm()", start);
+  ok(start >= 0 && end > start, "adminUsers is present");
+  const block = source.slice(start, end);
+  ok(
+    block.includes("headerRender: () => userNameFilterHeader(applyUsernameFilter)"),
+    "the Username header is the filter input"
+  );
+  ok(
+    block.includes("applyHeaderFilterToRows(userFilterRows, query)"),
+    "the rows are filtered in place"
+  );
+  ok(
+    block.includes("onRender: (sorted, holder) =>"),
+    "a sort re-applies the filter to the rebuilt rows"
+  );
+  ok(block.includes("userFilterStatus"), "a no-match message is shown");
+});
+
+check("the brokers table puts the filter in its Name header", () => {
+  const start = source.indexOf("async function brokersView() {");
+  const end = source.indexOf(
+    "\n// Movement types the server writes FROM a policy",
+    start
+  );
+  ok(start >= 0 && end > start, "brokersView is present");
+  const block = source.slice(start, end);
+  ok(
+    block.includes("headerRender: () => brokerNameFilterHeader(applyBrokerNameFilter)"),
+    "the Name header is the filter input"
+  );
+  ok(
+    block.includes("applyHeaderFilterToRows(filterRows, query)"),
+    "the rows are filtered in place"
+  );
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);
+

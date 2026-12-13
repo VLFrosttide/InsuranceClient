@@ -104,13 +104,12 @@ async function loadBrokerCodes() {
 }
 
 // The Bulins border-insurance web form (see ../bulins.js and SetupBulins in
-// main.js) replaced the in-app AddInsurance form for new insurances: opening an
-// email or pressing "Add insurance" showed the Bulins site in a WebContentsView
-// instead. It is switched off for now, so both paths use the in-app form again.
-// Nothing was deleted - the whole Bulins integration (bulins.js, the IPC bridge
-// in preload.js / main.js and setupBulinsHandlers below) is left in place; set
-// this to true to bring the web form back.
-const USE_BULINS_WEB_FORM = false;
+// main.js) replaces the in-app typing step: opening an email or pressing
+// "+ Add insurance" shows the Bulins site in a WebContentsView over the
+// dashboard, and the form underneath only *saves* what the portal produced (it
+// is the save that creates the insurance, answers the email and approves a
+// broker request). Set this to false to fall back to the in-app form alone.
+const USE_BULINS_WEB_FORM = true;
 
 function emailTitle(email) {
   return email.subject || email.from || t("email.noSubject");
@@ -403,8 +402,15 @@ function createRequestCard(request) {
 
   // A request is an email card in EVERY respect, so it carries exactly the same
   // pieces as one: one badge, the broker code, the title and the time row. The
-  // badge says what the card is - and what just happened on it - in the email
-  // card's own amber, never in a second, violet language of its own.
+  // badge says what the card is - and what just happened on it. The card keeps
+  // its own violet mark (see WorkPage.css) instead of borrowing the amber reply
+  // edge, so a request that came through the server is never mistaken for an
+  // email at a glance. A decided one wears the answered card's green badge.
+  //
+  // "New message from the broker" is ONLY for a message written after the
+  // request: on the day the request lands, its own opening body is already in,
+  // so the card keeps the plain request chip (requestUnreadForOffice knows the
+  // difference - see requestMessages.js).
   const decided = requestIsDecided(request);
   const claimSide = requestClaimSide(request);
   const unread = requestUnreadForOffice(request);
@@ -415,11 +421,40 @@ function createRequestCard(request) {
   else if (unread) badgeText = t("requests.unreadBrokerMessage");
   openBtn.appendChild(el("span", badgeText, { class: "email-card-badge" }));
 
-  // A pending request wears exactly what an unread reply wears on an email card:
-  // the amber left edge and the tinted background. A decided one wears the
-  // handled card's green dress instead (below). Either way the colours sit on the
-  // same elements the email cards paint.
-  if (!decided) card.classList.add("email-card-reply");
+  // How the broker sent it: Express carries the vehicle facts the office needs,
+  // Standard asks only for the policy and the files. The chip explains why two
+  // requests with the same subject can need very different work.
+  const requestMode = parseBrokerInfo(request.body).mode;
+  if (requestMode === "express" || requestMode === "standard") {
+    openBtn.appendChild(
+      el(
+        "span",
+        t(
+          requestMode === "standard"
+            ? "requests.mode.standardShort"
+            : "requests.mode.expressShort"
+        ),
+        {
+          class: `email-card-mode is-${requestMode}`,
+          title: t(
+            requestMode === "standard"
+              ? "requests.mode.standardHint"
+              : "requests.mode.expressHint"
+          ),
+        }
+      )
+    );
+  }
+
+  // The violet mark lives on the card from the start (the email-card-request
+  // class above); it is deliberately NOT the amber reply edge, which belongs to
+  // an email. A broker's follow-up (a reply or a new message, after the request
+  // itself) adds that amber edge as well, so the message is visible without the
+  // card stopping to look like a request. A decided request adds the handled
+  // card's green dress below instead.
+  if (!decided && requestHasBrokerReply(request)) {
+    card.classList.add("email-card-reply");
+  }
 
   // The broker code, exactly like an email card. A request carries its own
   // broker (and Code), so no sender-address lookup is involved.
@@ -737,7 +772,14 @@ function appendBrokerInfo(host, body) {
   for (const [key] of REQUEST_INFO_KEYS) {
     if (!info[key]) continue;
     list.appendChild(el("dt", t(`requests.fields.${key}`)));
-    list.appendChild(el("dd", info[key]));
+    list.appendChild(
+      el(
+        "dd",
+        key === "mode"
+          ? t(`requests.mode.${info[key]}`)
+          : info[key]
+      )
+    );
   }
   host.appendChild(list);
 }
@@ -915,9 +957,52 @@ async function openRequestInForm(request) {
     // next list refresh.
     markRequestCardSeen(full.id, full);
     localStorage.removeItem("pendingEmail");
+    localStorage.removeItem("bulinsPrefill");
+    localStorage.removeItem("pendingScanFile");
     localStorage.setItem("pendingRequest", JSON.stringify(full));
+    // The form that will save this policy starts the Desktop watcher from this
+    // moment, so the PDFs the portal downloads for it are the ones it picks up.
+    try {
+      localStorage.setItem("desktopPdfWatchSinceMs", String(Date.now()));
+    } catch (err) {
+      console.error("Failed to store the Desktop watch start time:", err);
+    }
     closeModal();
-    window.bridge.LoadNewPage("renderer/AddInsurance/AddInsurance.html");
+
+    if (
+      !USE_BULINS_WEB_FORM ||
+      !window.bridge ||
+      typeof window.bridge.BulinsOpen !== "function"
+    ) {
+      window.bridge.LoadNewPage("renderer/AddInsurance/AddInsurance.html");
+      return;
+    }
+
+    // The form is not loaded while the portal is open, so this page keeps the
+    // lease alive (three-minute lease, renewed every minute).
+    startBulinsRequestClaim(full);
+    const { fields, hint } = requestBulinsValues(full);
+    let started = null;
+    try {
+      started = await window.bridge.BulinsOpen({
+        mode: "request",
+        request: {
+          id: full.id,
+          brokerCode: full.broker && full.broker.code ? full.broker.code : "",
+        },
+        fields,
+        hint,
+        labels: bulinsLabels(),
+      });
+    } catch (err) {
+      started = { ok: false, error: String((err && err.message) || err) };
+    }
+    if (!started || !started.ok) {
+      // Nothing was opened: give the lease back and let the form take it.
+      releaseBulinsRequestClaim();
+      toast((started && started.error) || t("serverError"), "error");
+      window.bridge.LoadNewPage("renderer/AddInsurance/AddInsurance.html");
+    }
   } catch (err) {
     console.error("Failed to open the request in the form:", err);
     toast((err && err.message) || t("serverError"), "error");
@@ -1141,8 +1226,20 @@ function emailCardsContainer() {
       }
       continue;
     }
+    // A lease can lapse (its holder's PC died, the portal was closed without a
+    // word, or the app was quit mid-flow) or be taken while the card sits here,
+    // and neither sends a server message. The card node was built for the state
+    // it had back then, so a lapsed lease used to leave its button disabled and
+    // its "Claimed" badge on it until the page was reloaded - the card was
+    // moved out of the low-priority block but could still not be clicked.
+    // Rebuild it from the request so the button, badge and classes follow the
+    // lease as it is now.
+    const claimed = requestClaimedByAnyone(entry.request, now);
+    if (claimed !== Boolean(entry.parked)) {
+      upsertRequestCard(entry.request);
+    }
     if (searching && !requestCardMatchesQuery(entry)) continue;
-    if (requestClaimedByAnyone(entry.request, now)) parkedRequests.push(entry);
+    if (claimed) parkedRequests.push(entry);
     else liveRequests.push(entry);
   }
   // Oldest first: the card that has waited longest is the one to work next.
@@ -1509,6 +1606,10 @@ function createEmailCard(key, email) {
 
 function addEmailCard(email) {
   if (!email || !email.messageId) return;
+  // A card must come from a real email. `messageId` alone (the old release
+  // fallback) would paint an empty card nobody can recognise or open: ask the
+  // server for the current list instead of inventing one.
+  if (!email.from && !email.subject && !email.date && !email.body) return;
   // Its policy is already queued in the outbox (saved offline, waiting to be
   // sent): the email is handled, so it must not be offered again.
   if (outboxEmailIds().has(email.messageId)) return;
@@ -1803,70 +1904,75 @@ function openClaimedEmail(email) {
     console.error("Failed to clear the pending request:", err);
   }
 
-  // Disabled for now (USE_BULINS_WEB_FORM): while it is on, the Bulins web form
-  // opens in a WebContentsView over the dashboard instead of the in-app form.
-  // The claim then stays alive because the dashboard is never unloaded, and
-  // closing the view releases the email again (see setupBulinsHandlers).
-  if (
-    USE_BULINS_WEB_FORM &&
-    window.bridge &&
-    typeof window.bridge.BulinsOpen === "function"
-  ) {
-    window.bridge
-      .BulinsOpen({ mode: "email", email: email || null })
-      .catch((err) => {
-        console.error("Failed to open the Bulins web form:", err);
-        const message =
-          translateError(err && err.message ? err.message : "") ||
-          t("serverError");
-        toast(`${t("errorPrefix")}: ${message}`, "error");
-        releaseClaimedEmail(email && email.messageId);
-      });
-    return;
+  // A different insurance: nothing from a scan or an earlier walk-in may leak
+  // into this form.
+  try {
+    localStorage.removeItem("bulinsPrefill");
+    localStorage.removeItem("pendingScanFile");
+  } catch (err) {
+    console.error("Failed to clear the previous flow's values:", err);
   }
 
-  // Also used when the Bulins bridge is unavailable (e.g. an older preload).
+  // The email flow keeps this page's form: it prints the chosen certificate and
+  // opens the portal over itself, and comes back here to save. The picker is
+  // switched on through localStorage so a plain open is never affected.
+  if (USE_BULINS_WEB_FORM && window.bridge && typeof window.bridge.BulinsStart === "function") {
+    try {
+      localStorage.setItem("addInsuranceMode", "certificate");
+    } catch (err) {
+      console.error("Failed to store the form mode:", err);
+    }
+  }
+
   window.bridge.LoadNewPage("renderer/AddInsurance/AddInsurance.html");
 }
 
-function releaseClaimedEmail(messageId) {
-  if (!messageId) return;
-  try {
-    if (emailSocket && emailSocket.isReady()) {
-      emailSocket.send({ type: "release_email", messageId });
-      return;
-    }
-  } catch (err) {
-    // Fall through to the durable queue: the release must still reach the
-    // server once the socket is back.
-  }
-  queueDurableEmailWsAction({ type: "release_email", messageId });
-  if (emailSocket) emailSocket.ensureConnected();
-}
-
 // Subscribe to Bulins web-form events. When the worker closes the Bulins view
-// (the floating "← Insurance" button), release the claimed email back into the
-// pool so its card reappears, and remember the latest scraped data.
+// (the floating "← Insurance" button), the flow that is under it takes over: a
+// walk-in and a broker request go on to our own form (which saves the policy and
+// approves the request), while an email form is already under the view and only
+// needs the picker to give way.
 function setupBulinsHandlers() {
   if (!window.bridge || typeof window.bridge.OnBulinsClosed !== "function") {
     return;
   }
 
   window.bridge.OnBulinsClosed((context = {}) => {
-    console.log("[Bulins] web form closed:", context.mode || "walkin");
-    if (context.mode === "email" && context.email && context.email.messageId) {
-      releaseClaimedEmail(context.email.messageId);
-    }
+    const mode = context.mode || "walkin";
+    console.log("[Bulins] web form closed:", mode);
+
+    // The email flow runs entirely in the form page under the view: it listens
+    // for the same event and must not have its claim released here.
+    if (mode === "email") return;
+
+    if (mode === "walkin" && !bulinsOpenedWalkIn) return; // not our view
+    bulinsOpenedWalkIn = false;
+
+    // A request keeps the lease it took before the portal was opened: the form
+    // renews it the moment it loads, so it is not given back here.
+    if (mode === "request") stopBulinsRequestClaim();
+
+    // What the portal produced, on top of what the flow already knew (a scan):
+    // the result page wins over the paper it was made from.
+    const prefill = {
+      fields: { ...(context.fields || {}), ...(context.record || {}) },
+      suspicious: Array.isArray(context.suspicious) ? context.suspicious : [],
+    };
     try {
+      localStorage.setItem("bulinsPrefill", JSON.stringify(prefill));
+      if (context.scanFile) {
+        localStorage.setItem("pendingScanFile", String(context.scanFile));
+      }
+      // The form starts the Desktop watcher from this moment, so the PDFs the
+      // portal downloads for THIS policy are the ones it picks up.
+      localStorage.setItem("desktopPdfWatchSinceMs", String(Date.now()));
+      if (mode === "walkin") localStorage.removeItem("pendingRequest");
       localStorage.removeItem("pendingEmail");
     } catch (err) {
-      /* ignore */
+      console.error("[Bulins] Failed to hand the form its values:", err);
     }
-    try {
-      localStorage.removeItem("desktopPdfWatchSinceMs");
-    } catch (err) {
-      /* ignore */
-    }
+
+    window.bridge.LoadNewPage("renderer/AddInsurance/AddInsurance.html");
   });
 
   if (typeof window.bridge.OnBulinsScraped === "function") {
@@ -1884,6 +1990,330 @@ function setupBulinsHandlers() {
       } catch (err) {
         /* ignore */
       }
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Bulins: the lease a broker request needs while the portal is open
+// ---------------------------------------------------------------------------
+// A request is locked to whoever opens it for three minutes, and the form that
+// normally renews it is not loaded while the portal is over the dashboard. The
+// dashboard renews it here and stops (without giving it back) just before the
+// form loads, which renews it again straight away.
+const REQUEST_VIEW_RENEW_MS = 60000;
+let bulinsRequestTimer = null;
+let bulinsRequestId = null;
+// Set while a walk-in view this dashboard opened is over it.
+let bulinsOpenedWalkIn = false;
+// One "open the scanned form?" question at a time.
+let bulinsScanPromptBusy = false;
+
+async function renewBulinsRequestClaim(id) {
+  try {
+    await api(`/requests/${id}/claim`, { method: "POST" });
+  } catch (err) {
+    // A lease that lapsed just means another worker may take the card; the form
+    // reports that itself when it saves.
+    console.warn("[Bulins] Could not renew the request lease:", err);
+  }
+}
+
+function startBulinsRequestClaim(request) {
+  if (!request || !request.id) return;
+  bulinsRequestId = request.id;
+  void renewBulinsRequestClaim(request.id);
+  if (bulinsRequestTimer) clearInterval(bulinsRequestTimer);
+  bulinsRequestTimer = setInterval(
+    () => void renewBulinsRequestClaim(request.id),
+    REQUEST_VIEW_RENEW_MS
+  );
+}
+
+function stopBulinsRequestClaim() {
+  if (bulinsRequestTimer) clearInterval(bulinsRequestTimer);
+  bulinsRequestTimer = null;
+  bulinsRequestId = null;
+}
+
+// The flow was dropped for good (the portal could not open): give the lease back
+// instead of leaving the card blocked for three minutes.
+function releaseBulinsRequestClaim() {
+  const id = bulinsRequestId;
+  stopBulinsRequestClaim();
+  if (!id) return;
+  api(`/requests/${id}/claim`, { method: "DELETE" }).catch(() => {});
+}
+
+// A plain walk-in: the portal opens over the dashboard and the form that saves
+// the policy opens when it closes.
+async function startWalkInBulins() {
+  let started = null;
+  try {
+    started = await window.bridge.BulinsOpen({
+      mode: "walkin",
+      labels: bulinsLabels(),
+    });
+  } catch (err) {
+    started = { ok: false, error: String((err && err.message) || err) };
+  }
+  if (!started || !started.ok) {
+    const message =
+      translateError((started && started.error) || "") || t("serverError");
+    toast(`${t("errorPrefix")}: ${message}`, "error");
+    // The in-app form is still there: the worker can do it by hand.
+    window.bridge.LoadNewPage("renderer/AddInsurance/AddInsurance.html");
+    return;
+  }
+  bulinsOpenedWalkIn = true;
+}
+
+// The values a request already holds, in the portal's own keys (see
+// src/bulinsFields.js), plus the rows the worker sees in the panel.
+const REQUEST_BULINS_KEYS = [
+  ["CarNumber", "carNumber"],
+  ["PolicyNumber", "policyNumber"],
+  ["BlancNumber", "blancNumber"],
+  ["Duration", "duration"],
+  ["Otomobil", "vehicleType"],
+  ["StartDate", "startDate"],
+  ["CurrencyType", "currency"],
+  // The client/vehicle facts the broker wrote into the body (renderer/requestInfo.js).
+  ["OwnerName", "clientName"],
+  ["OwnerAddress", "address"],
+  ["Vin", "chassisNumber"],
+  ["Make", "carBrand"],
+  ["Model", "carModel"],
+  ["Country", "country"],
+  ["Colour", "color"],
+  // The vehicle form's own fields: the rest of what Bulins asks for.
+  ["EngineNumber", "engineNumber"],
+  ["OtherMark", "carBrandOther"],
+  ["OtherModel", "carModelOther"],
+  ["VehicleTypeVolume", "vehicleTypeVolume"],
+  ["EngineCapacity", "engineCapacity"],
+  ["Coupe", "coupe"],
+  ["VehicleKind", "vehicleKind"],
+  ["Seats", "seats"],
+  ["Doors", "doors"],
+  ["Alarm", "alarm"],
+];
+
+// The keys above that live in the body, not in the request's policy fields.
+const REQUEST_BULINS_INFO_KEYS = new Set([
+  "clientName",
+  "address",
+  "chassisNumber",
+  "carBrand",
+  "carModel",
+  "country",
+  "color",
+  "engineNumber",
+  "carBrandOther",
+  "carModelOther",
+  "vehicleTypeVolume",
+  "engineCapacity",
+  "coupe",
+  "vehicleKind",
+  "seats",
+  "doors",
+  "alarm",
+]);
+
+function requestBulinsValues(request) {
+  const fields = {};
+  const hint = [];
+  if (!request) return { fields, hint };
+  const source = request.fields || {};
+  const info = parseBrokerInfo(request.body);
+  for (const [key, field] of REQUEST_BULINS_KEYS) {
+    const value =
+      (REQUEST_BULINS_INFO_KEYS.has(field) ? info[field] : "") || source[field];
+    const text = value == null ? "" : String(value).trim();
+    if (!text) continue;
+    fields[key] = text;
+    hint.push({ label: t(`requests.fields.${field}`), value: text, key });
+  }
+  return { fields, hint };
+}
+
+// The injected panel's own words, in the worker's language.
+function bulinsLabels() {
+  return {
+    title: t("bulinsScan.title"),
+    requestTitle: t("bulinsScan.requestTitle"),
+    infoTitle: t("bulinsScan.infoTitle"),
+    fillAgain: t("bulinsScan.fillAgain"),
+    clear: t("bulinsScan.clear"),
+    hide: t("bulinsScan.hide"),
+    show: t("bulinsScan.show"),
+    prev: t("bulinsScan.prev"),
+    next: t("bulinsScan.next"),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Scans folder: a picture of a document starts a walk-in form
+// ---------------------------------------------------------------------------
+// The main process reads every scan with OCR and keeps it until this dashboard
+// takes it. A scan that arrives while the worker is free opens by itself; one
+// that arrives while a form is up waits, and is asked about when the dashboard is
+// back - the worker is never pulled out of what they are doing.
+
+async function bulinsViewIsOpen() {
+  if (!window.bridge || typeof window.bridge.BulinsGetState !== "function") {
+    return false;
+  }
+  try {
+    const state = await window.bridge.BulinsGetState();
+    return Boolean(state && state.open);
+  } catch (err) {
+    console.warn("[Bulins] Could not read the view state:", err);
+    return false;
+  }
+}
+
+// Hand the scan's values to the form page, for the builds that keep the web
+// form switched off.
+function openScannedFormWithoutBulins(scan) {
+  try {
+    localStorage.removeItem("pendingEmail");
+    localStorage.removeItem("pendingRequest");
+    localStorage.setItem(
+      "bulinsPrefill",
+      JSON.stringify({ fields: scan.fields || {}, suspicious: scan.suspicious || [] })
+    );
+    if (scan.file) localStorage.setItem("pendingScanFile", String(scan.file));
+    localStorage.setItem("desktopPdfWatchSinceMs", String(Date.now()));
+  } catch (err) {
+    console.error("[Scans] Failed to store the scanned values:", err);
+  }
+  window.bridge.LoadNewPage("renderer/AddInsurance/AddInsurance.html");
+}
+
+// Start the walk-in flow for one scan. False when a portal form is already open:
+// the scan then stays in the main process's queue.
+async function startScannedWalkIn(scan) {
+  if (!scan || !scan.file) return false;
+  if (await bulinsViewIsOpen()) return false;
+
+  if (!USE_BULINS_WEB_FORM) {
+    openScannedFormWithoutBulins(scan);
+    return true;
+  }
+
+  try {
+    localStorage.removeItem("pendingEmail");
+    localStorage.removeItem("pendingRequest");
+    localStorage.setItem("desktopPdfWatchSinceMs", String(Date.now()));
+  } catch (err) {
+    console.error("[Scans] Failed to clear the hand-off:", err);
+  }
+
+  let started = null;
+  try {
+    started = await window.bridge.BulinsOpen({
+      mode: "walkin",
+      source: "scan",
+      fields: scan.fields || {},
+      suspicious: scan.suspicious || [],
+      hint: scan.hint || [],
+      scanFile: scan.file,
+      labels: bulinsLabels(),
+    });
+  } catch (err) {
+    started = { ok: false, error: String((err && err.message) || err) };
+  }
+  if (!started || !started.ok) {
+    toast((started && started.error) || t("serverError"), "error");
+    return false;
+  }
+  bulinsOpenedWalkIn = true;
+  return true;
+}
+
+async function takePendingScan(scan) {
+  if (!scan || !scan.id) return;
+  try {
+    if (typeof window.bridge.ScansTakePending === "function") {
+      await window.bridge.ScansTakePending(scan.id);
+    }
+  } catch (err) {
+    console.warn("[Scans] Could not take the queued scan:", err);
+  }
+}
+
+async function dismissPendingScan(scan) {
+  if (!scan || !scan.id) return;
+  try {
+    if (typeof window.bridge.ScansDismissPending === "function") {
+      await window.bridge.ScansDismissPending(scan.id);
+    }
+  } catch (err) {
+    console.warn("[Scans] Could not dismiss the queued scan:", err);
+  }
+}
+
+// A scan that just arrived: straight to the form when nothing is open, otherwise
+// a short note that it is waiting.
+async function handleScanCaptured(scan) {
+  if (!scan || !scan.file) return;
+  const plate = scan.fields && scan.fields.CarNumber ? scan.fields.CarNumber : "";
+  if (await startScannedWalkIn(scan)) {
+    await takePendingScan(scan);
+    toast(t("scans.opened"), "success");
+    return;
+  }
+  toast(`${t("scans.queued")}${plate ? ` (${plate})` : ""}`, "info");
+}
+
+// Scans that were read while the dashboard was away: ask before opening one, so
+// a form never appears under a worker who is reading something else.
+async function askPendingScans() {
+  if (!window.bridge || typeof window.bridge.ScansListPending !== "function") return;
+  if (bulinsScanPromptBusy) return;
+
+  let scans = [];
+  try {
+    scans = await window.bridge.ScansListPending();
+  } catch (err) {
+    console.warn("[Scans] Could not read the queued scans:", err);
+    return;
+  }
+  if (!Array.isArray(scans) || scans.length === 0) return;
+  if (await bulinsViewIsOpen()) return; // asked again when the dashboard is back
+
+  const next = scans[0];
+  const plate = next.fields && next.fields.CarNumber ? next.fields.CarNumber : "";
+  bulinsScanPromptBusy = true;
+  let open = false;
+  try {
+    open = await appConfirm(`${t("scans.openConfirm")}${plate ? ` (${plate})` : ""}`);
+  } finally {
+    bulinsScanPromptBusy = false;
+  }
+
+  if (!open) {
+    await dismissPendingScan(next);
+    return;
+  }
+  if (await startScannedWalkIn(next)) {
+    await takePendingScan(next);
+  } else {
+    toast(t("scans.queued"), "info");
+  }
+}
+
+function setupScanHandlers() {
+  if (!window.bridge) return;
+  if (typeof window.bridge.OnScanCaptured === "function") {
+    window.bridge.OnScanCaptured((scan) => {
+      void handleScanCaptured(scan);
+    });
+  }
+  if (typeof window.bridge.OnScanFailed === "function") {
+    window.bridge.OnScanFailed(() => {
+      toast(t("scans.unreadable"), "error");
     });
   }
 }
@@ -2058,9 +2488,12 @@ function setupEmailSocket() {
       const email = msg.data;
       if (email && email.messageId) {
         addEmailCard(email);
-      } else if (msg.messageId) {
-        addEmailCard({ messageId: msg.messageId, subject: "" });
+        return;
       }
+      // No email payload: never build a card from the id alone (it would be a
+      // blank card for a message nobody can see). The server's list is the
+      // source of truth for what still waits.
+      fetchUnreadEmails();
     },
     // A broker balance moved (by this client or another one): refresh the
     // Brokers tab / balance history if it is the view on screen.
@@ -3031,15 +3464,24 @@ function renderTable(items, columns, actions, rowClass, onRowClick, options) {
   const headRow = el("tr");
   columns.forEach((c) => {
     // A column may replace its plain label with a live node: the brokers
-    // table's "Name" header doubles as a filter input. Everything else keeps
-    // the ordinary text label.
+    // table's "Name" header (and the users table's "Username" header) is a
+    // filter input. Everything else keeps the ordinary text label.
     const headerNode =
       typeof c.headerRender === "function" ? c.headerRender() : null;
     const th = el(
       "th",
       headerNode ? null : c.label + (c.headerSuffix ? ` ${c.headerSuffix}` : "")
     );
-    if (headerNode) th.appendChild(headerNode);
+    if (headerNode) {
+      th.appendChild(headerNode);
+      // A filter header replaces the label, but the column can still sort: the
+      // arrow stays next to the input so the current order is visible.
+      if (c.headerSortSuffix) {
+        th.appendChild(
+          el("span", c.headerSortSuffix, { class: "table-header-sort-arrow" })
+        );
+      }
+    }
     if (typeof c.onHeaderClick === "function") {
       th.classList.add("sortable");
       th.addEventListener("click", () => c.onHeaderClick());
@@ -3219,10 +3661,14 @@ function sortableTable(items, columns, actions, rowClass, onRowClick, options) {
     const headerColumns = columns.map((c) => {
       const key = c.sortKey || c.key;
       if (!key || c.sortable === false) return c;
+      const suffix =
+        state.key !== key ? "" : state.dir === "desc" ? "▼" : "▲";
       return {
         ...c,
-        headerSuffix:
-          state.key !== key ? "" : state.dir === "desc" ? "▼" : "▲",
+        headerSuffix: suffix,
+        // A column whose header is a filter input shows the same arrow next to
+        // the input instead of inside the label text (see renderTable).
+        headerSortSuffix: suffix,
         onHeaderClick: () => {
           state.dir =
             state.key === key && state.dir === "desc" ? "asc" : "desc";
@@ -3231,9 +3677,10 @@ function sortableTable(items, columns, actions, rowClass, onRowClick, options) {
         },
       };
     });
+    const sorted = sortTableRows(items, columns, state);
     holder.replaceChildren(
       renderTable(
-        sortTableRows(items, columns, state),
+        sorted,
         headerColumns,
         actions,
         rowClass,
@@ -3241,6 +3688,10 @@ function sortableTable(items, columns, actions, rowClass, onRowClick, options) {
         opts
       )
     );
+    // Let a caller whose header input filters the rows hide/show them after
+    // every (re)render: a sort click rebuilds the table, so the filter has to
+    // be re-applied to the new rows.
+    if (typeof opts.onRender === "function") opts.onRender(sorted, holder);
   };
   render();
   return holder;
@@ -4501,6 +4952,10 @@ async function loadEnabledBranches() {
 // restoring one or switching languages keeps the chosen order.
 let userSort = { key: null, dir: "desc" };
 let deletedUserSort = { key: null, dir: "desc" };
+// Text typed into the users table's "Username" column header, which filters
+// the rows below it (see userNameFilterHeader). Kept outside the DOM so a sort
+// click or a refresh of the list keeps the filter.
+let userUsernameFilter = "";
 
 // The tags of an account, as small chips. Stored as the comma-separated value
 // the server keeps in users.Tags, and only pre-made tags ever appear here (the
@@ -4581,10 +5036,37 @@ async function adminUsers() {
   addUserBtn.addEventListener("click", () => registerUserForm());
   toolbar.appendChild(addUserBtn);
 
+  // The Username header is a filter input: typing narrows the rows in place
+  // (they are only hidden, never rebuilt), so the caret never jumps. Sorting
+  // rebuilds the table, so the rows are remapped and the filter re-applied
+  // after every render (see onRender below).
+  let userFilterRows = [];
+  const userFilterStatus = el("p", null, {
+    class: "muted table-filter-status",
+  });
+  userFilterStatus.style.display = "none";
+  const applyUsernameFilter = () => {
+    const query = userUsernameFilter.trim();
+    const shown = applyHeaderFilterToRows(userFilterRows, query);
+    const noMatches =
+      Boolean(query) && userFilterRows.length > 0 && shown === 0;
+    userFilterStatus.textContent = noMatches
+      ? t("userNameNoMatches").replace("{q}", query)
+      : "";
+    userFilterStatus.style.display = noMatches ? "" : "none";
+  };
+
   const table = sortableTable(
     data.users,
     [
-      { key: "Username", label: t("username"), sortType: "text" },
+      {
+        key: "Username",
+        label: t("username"),
+        sortType: "text",
+        // The header itself is the username filter, exactly like the brokers
+        // table's Name column.
+        headerRender: () => userNameFilterHeader(applyUsernameFilter),
+      },
       {
         key: "Role",
         label: t("role"),
@@ -4852,11 +5334,27 @@ async function adminUsers() {
     ],
     null,
     null,
-    { revealActions: true, sort: userSort }
+    {
+      revealActions: true,
+      sort: userSort,
+      // Sorting rebuilds the table (and its header input), so the rows are
+      // remapped and the username filter re-applied after every render.
+      onRender: (sorted, holder) => {
+        const tbody =
+          holder && holder.querySelector
+            ? holder.querySelector("tbody")
+            : null;
+        const rowNodes = tbody ? Array.from(tbody.rows) : [];
+        userFilterRows = sorted
+          .map((u, index) => ({ name: u.Username, row: rowNodes[index] }))
+          .filter((entry) => entry.row);
+        applyUsernameFilter();
+      },
+    }
   );
   // Live accounts first; the soft-deleted ones (if any) are listed separately so
   // they can be restored without cluttering the table above.
-  const children = [el("h2", t("users")), toolbar, table];
+  const children = [el("h2", t("users")), toolbar, table, userFilterStatus];
   if (deletedUsers.length) {
     children.push(el("h3", t("deletedUsers")));
     children.push(
@@ -6970,8 +7468,6 @@ let brokerSort = { key: null, dir: "desc" };
 // name filter (see brokerNameFilterHeader). Kept outside the DOM so sorting the
 // table or refreshing it (an edited balance, a new broker) keeps the filter.
 let brokerNameFilter = "";
-// Whether the header shows its input while the filter is still empty.
-let brokerNameFilterInputOpen = false;
 
 // Broker IDs (the Code shown in the ID column) are decimal-looking codes such
 // as "1.9" or "1,12" (the comma is the local decimal separator). They have to
@@ -7271,83 +7767,105 @@ async function toggleBrokerCutOff(b) {
   brokersView();
 }
 
-// The "Name" column header of the brokers table doubles as a name filter:
-// clicking the label replaces it with a text input, and the already-rendered
-// rows are narrowed to the brokers whose name matches what is typed (see
-// brokerNameMatches - case- and Cyrillic/Latin-insensitive, so "lesovo" finds
-// "ГКПП Лесово"). Escape or the ✕ clears it and restores the plain label.
-// `onChange` re-applies the filter to the table; the input itself is never
-// rebuilt while typing, so the caret never jumps.
-function brokerNameFilterHeader(onChange) {
-  const opened = brokerNameFilterInputOpen || Boolean(brokerNameFilter);
-  const holder = el("span", null, {
-    class: opened ? "broker-name-filter open" : "broker-name-filter",
-  });
-
-  const label = el("button", t("name"), {
-    class: "broker-name-filter-label",
-    type: "button",
-    title: t("brokerNameFilterHint"),
-    "aria-label": t("brokerNameFilterHint"),
-  });
-
-  const field = el("span", null, { class: "broker-name-filter-field" });
-  const searchInput = el("input", null, {
+// A table column's header as a text input that is shown at all times: what is
+// typed there narrows the rows below it. Used by the brokers table's "Name"
+// column and the users table's "Username" column. The input is only rebuilt
+// when the table itself is rebuilt (a sort or a refresh), so the query lives in
+// module state and the matching rows are hidden in place - the caret never
+// jumps while typing.
+//   - `placeholder` is the text inside the empty input (the column's label),
+//   - `hint` explains the field on hover,
+//   - `clearLabel` names the ✕ button,
+//   - `value` is the current query,
+//   - `onChange(value)` runs on every keystroke and on the ✕.
+function tableHeaderFilter(options) {
+  const opts = options || {};
+  const holder = el("span", null, { class: "table-header-filter" });
+  const field = el("span", null, { class: "table-header-filter-field" });
+  const attrs = {
     type: "text",
-    id: "BrokerNameFilterInput",
-    class: "broker-name-filter-input",
-    placeholder: t("brokerNameFilterPlaceholder"),
-    "aria-label": t("brokerNameFilterPlaceholder"),
+    class: "table-header-filter-input",
+    placeholder: opts.placeholder || "",
+    "aria-label": opts.placeholder || "",
+    title: opts.hint || opts.placeholder || "",
     autocomplete: "off",
     spellcheck: "false",
-  });
-  searchInput.value = brokerNameFilter;
+  };
+  if (opts.id) attrs.id = opts.id;
+  const searchInput = el("input", null, attrs);
+  searchInput.value = opts.value || "";
 
   const clearBtn = el("button", "✕", {
-    class: "broker-name-filter-clear",
+    class: "table-header-filter-clear",
     type: "button",
-    title: t("brokerNameFilterClear"),
-    "aria-label": t("brokerNameFilterClear"),
+    title: opts.clearLabel || "",
+    "aria-label": opts.clearLabel || "",
   });
-  clearBtn.style.display = brokerNameFilter ? "" : "none";
-
-  function setOpen(value) {
-    brokerNameFilterInputOpen = value;
-    holder.classList.toggle("open", value);
-  }
+  clearBtn.style.display = searchInput.value ? "" : "none";
 
   function apply(value) {
-    brokerNameFilter = value;
     searchInput.value = value;
     clearBtn.style.display = value ? "" : "none";
-    if (typeof onChange === "function") onChange();
+    if (typeof opts.onChange === "function") opts.onChange(value);
   }
 
-  label.addEventListener("click", () => {
-    setOpen(true);
-    searchInput.focus();
-  });
+  // A header is also a sort button: clicks inside the field must not sort the
+  // column, which would rebuild the table and take the focus away.
+  const keepClick = (event) => {
+    if (event && typeof event.stopPropagation === "function") {
+      event.stopPropagation();
+    }
+  };
+  searchInput.addEventListener("click", keepClick);
   searchInput.addEventListener("input", () => apply(searchInput.value));
   searchInput.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape") return;
+    if (!event || event.key !== "Escape") return;
     event.preventDefault();
     apply("");
-    setOpen(false);
   });
-  // Leaving an empty field puts the plain "Name" header back.
-  searchInput.addEventListener("blur", () => {
-    if (!brokerNameFilter) setOpen(false);
-  });
-  clearBtn.addEventListener("click", () => {
+  clearBtn.addEventListener("click", (event) => {
+    keepClick(event);
     apply("");
     searchInput.focus();
   });
 
   field.appendChild(searchInput);
   field.appendChild(clearBtn);
-  holder.appendChild(label);
   holder.appendChild(field);
   return holder;
+}
+
+// The brokers table's "Name" header: an always-visible input that filters the
+// rows by name (see brokerNameMatches - case- and Cyrillic/Latin-insensitive,
+// so "lesovo" finds "ГКПП Лесово"). The query is kept in `brokerNameFilter`, so
+// a sort or a refresh rebuilds the same filter instead of clearing it.
+function brokerNameFilterHeader(onChange) {
+  return tableHeaderFilter({
+    id: "BrokerNameFilterInput",
+    placeholder: t("name"),
+    hint: t("brokerNameFilterHint"),
+    clearLabel: t("brokerNameFilterClear"),
+    value: brokerNameFilter,
+    onChange: (value) => {
+      brokerNameFilter = value;
+      if (typeof onChange === "function") onChange();
+    },
+  });
+}
+
+// The users table's "Username" header, with the same always-visible input.
+function userNameFilterHeader(onChange) {
+  return tableHeaderFilter({
+    id: "UserNameFilterInput",
+    placeholder: t("username"),
+    hint: t("userNameFilterHint"),
+    clearLabel: t("userNameFilterClear"),
+    value: userUsernameFilter,
+    onChange: (value) => {
+      userUsernameFilter = value;
+      if (typeof onChange === "function") onChange();
+    },
+  });
 }
 
 // The day the brokers tab reads the balances OF (see brokersView): "" is today's
@@ -7520,7 +8038,7 @@ async function brokersView() {
   // Shown under the table when the Name filter matches no broker. It lives
   // outside the table, so the header input survives an empty result.
   const filterStatus = el("p", null, {
-    class: "muted broker-name-filter-status",
+    class: "muted table-filter-status",
   });
   filterStatus.style.display = "none";
 
@@ -7537,7 +8055,7 @@ async function brokersView() {
 
   const applyBrokerNameFilter = () => {
     const query = brokerNameFilter.trim();
-    const shown = applyBrokerNameFilterToRows(filterRows, query);
+    const shown = applyHeaderFilterToRows(filterRows, query);
     const noMatches = Boolean(query) && filterRows.length > 0 && shown === 0;
     filterStatus.textContent = noMatches
       ? t("brokerNameNoMatches").replace("{q}", query)
@@ -7575,8 +8093,8 @@ async function brokersView() {
         {
           key: "Name",
           label: t("name"),
-          // The header itself is the broker-name filter: clicking the label
-          // opens an input that narrows the table as it is typed.
+          // The header itself is the broker-name filter: an input shown at all
+          // times that narrows the table as it is typed.
           headerRender: () => brokerNameFilterHeader(applyBrokerNameFilter),
           // The name is the row's entry point (admin: pricing, worker: balance
           // history) and carries the cut-off / missing-email tags. Only a user
@@ -9287,13 +9805,14 @@ function brokerNameMatches(storedBroker, query) {
   return true;
 }
 
-// Whether a broker row stays visible for the brokers table's Name filter.
-// An empty filter shows every row; otherwise every typed word must match the
-// broker's name (script- and case-insensitive, see brokerNameMatches).
-function brokerRowMatchesNameFilter(name, query) {
+// Whether a row stays visible for a header filter (the brokers table's Name
+// column, the users table's Username column). An empty filter shows every row;
+// otherwise every typed word must match the row's own text (script- and
+// case-insensitive, see brokerNameMatches).
+function rowMatchesHeaderFilter(value, query) {
   const text = String(query === undefined || query === null ? "" : query).trim();
   if (!text) return true;
-  return brokerNameMatches(name, text);
+  return brokerNameMatches(value, text);
 }
 
 // The lookup's Broker field accepts the broker's ID ("2.1") as well, so the ID
@@ -9442,18 +9961,18 @@ function attachAutocomplete(inputNode, getItems, matches) {
   };
 }
 
-// Hide/show already-rendered broker rows for the Name filter. `rows` holds
+// Hide/show already-rendered table rows for a header filter. `rows` holds
 // { name, row } entries in table order; returns how many rows stay visible. The
 // rows are toggled in place (never rebuilt), so the header input keeps its
 // value and the caret stays where the worker left it.
-function applyBrokerNameFilterToRows(rows, query) {
+function applyHeaderFilterToRows(rows, query) {
   const list = Array.isArray(rows) ? rows : [];
   const text = String(query === undefined || query === null ? "" : query).trim();
   let shown = 0;
   for (const entry of list) {
     if (!entry || !entry.row) continue;
-    const match = brokerRowMatchesNameFilter(entry.name, text);
-    entry.row.classList.toggle("broker-name-filtered-out", !match);
+    const match = rowMatchesHeaderFilter(entry.name, text);
+    entry.row.classList.toggle("table-filtered-out", !match);
     if (match) shown++;
   }
   return shown;
@@ -9601,7 +10120,7 @@ async function adminInsurancesByDate(defaultAuthor = "", titleKey = "nav.insuran
         hint: b.Code ? `${t("brokerIdFilter")} ${b.Code}` : "",
       })),
     (item, query) =>
-      brokerRowMatchesNameFilter(item.value, query) ||
+      rowMatchesHeaderFilter(item.value, query) ||
       !query ||
       String(item.hint || "")
         .toLowerCase()
@@ -11029,7 +11548,7 @@ async function reconcileView() {
         hint: b.Code ? `${t("brokerIdFilter")} ${b.Code}` : "",
       })),
     (item, query) =>
-      brokerRowMatchesNameFilter(item.value, query) ||
+      rowMatchesHeaderFilter(item.value, query) ||
       !query ||
       String(item.hint || "")
         .toLowerCase()
@@ -16040,9 +16559,9 @@ function renderHeader() {
       // approve their request with this customer's policy.
       localStorage.removeItem("pendingRequest");
 
-      // Admins keep the in-app back-fill form. Workers fall through to the
-      // in-app AddInsurance form; the Bulins web form (a WebContentsView over
-      // the dashboard) is disabled for now, see USE_BULINS_WEB_FORM.
+      // Admins keep the in-app back-fill form. A worker gets the Bulins site in a
+      // view over the dashboard, and the form that saves the policy opens when
+      // that view closes.
       if (userRole === "1") {
         window.bridge.LoadNewPage("renderer/AdminInsurance/AdminInsurance.html");
         return;
@@ -16053,15 +16572,16 @@ function renderHeader() {
         window.bridge &&
         typeof window.bridge.BulinsOpen === "function"
       ) {
-        window.bridge
-          .BulinsOpen({ mode: "walkin", email: null })
-          .catch((err) => {
-            console.error("Failed to open the Bulins web form:", err);
-            const message =
-              translateError(err && err.message ? err.message : "") ||
-              t("serverError");
-            toast(`${t("errorPrefix")}: ${message}`, "error");
-          });
+        localStorage.removeItem("bulinsPrefill");
+        localStorage.removeItem("pendingScanFile");
+        // The walk-in form starts the Desktop PDF watcher when it loads, and it
+        // loads after the portal closes: the moment is this click.
+        try {
+          localStorage.setItem("desktopPdfWatchSinceMs", String(Date.now()));
+        } catch (err) {
+          console.error("Failed to store the Desktop watch start time:", err);
+        }
+        void startWalkInBulins();
         return;
       }
 
@@ -16509,6 +17029,7 @@ async function init() {
   showFlashToast();
   setupEmailSocket();
   setupBulinsHandlers();
+  setupScanHandlers();
   setupPresenceSocket();
   fetchUnreadEmails();
   initializeBrokerPricing();
@@ -16540,6 +17061,10 @@ async function init() {
   // If the reminder is already on screen, re-render it now that the dashboard
   // hook exists so it offers the one-click "Finish shift" action.
   if (typeof refreshShiftReminder === "function") refreshShiftReminder();
+
+  // A scan that was read while another form was open waits for this moment: the
+  // worker is asked, never pulled into a form they did not ask for.
+  void askPendingScans();
 }
 
 LogoutButton.addEventListener("click", () => {

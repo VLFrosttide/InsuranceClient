@@ -7,7 +7,9 @@
 // and its files (`documents`, metadata only). `lastMessage` repeats the newest
 // one, and `seenByOfficeAt` says when the office last opened the request - the
 // server clears it whenever the BROKER writes, so the two are enough to know
-// whether a card carries something nobody has read yet.
+// whether a card carries something nobody has read yet. The request's OWN
+// opening message is never news: the card itself is the arrival (see
+// requestHasBrokerReply).
 //
 // Everything here is pure: no DOM and no network, so the rules can be tested
 // (test/client/requestMessages.test.cjs) and both pages share them - the
@@ -87,6 +89,11 @@ function requestConversationEntries(request) {
  * request clears it (the server stamps SeenByOfficeAt, and the dashboard marks
  * the card as read at once).
  *
+ * Only a message written AFTER the request was sent counts. The request's own
+ * opening body is its `lastMessage` the moment it arrives, and that is not a
+ * "new message" - the card itself is the arrival, so it keeps its plain request
+ * chip until the broker writes again (requestHasBrokerReply).
+ *
  * @param {Object} request  A request as the server returns it.
  * @returns {boolean}
  */
@@ -95,6 +102,9 @@ function requestUnreadForOffice(request) {
   if (!last || requestMessageIsEmployee(last)) return false;
   const lastAt = requestMessageTime(last.at);
   if (!lastAt) return false;
+  // The request's own opening message is not news: nothing has arrived on top
+  // of the request yet, so there is nothing to announce.
+  if (!requestHasBrokerReply(request)) return false;
   const seenAt = requestMessageTime(request.seenByOfficeAt);
   return !seenAt || seenAt < lastAt;
 }
@@ -104,6 +114,34 @@ function requestBrokerMessageAt(request) {
   const last = request && request.lastMessage;
   if (!last || requestMessageIsEmployee(last)) return 0;
   return requestMessageTime(last.at);
+}
+
+/**
+ * Whether the broker wrote on a request AFTER sending it - a reply or a new
+ * message, as opposed to the request's own opening body.
+ *
+ * Such a card is marked with the email reply's amber edge AS WELL AS its violet
+ * request mark: the card is still a request, and the amber says the broker has
+ * written on it since it arrived.
+ *
+ * The thread's first entry is the request's own body, so a second entry means a
+ * follow-up. When the list is not sent, the request's own timestamps answer
+ * instead.
+ *
+ * @param {Object} request  A request as the server returns it.
+ * @returns {boolean}
+ */
+function requestHasBrokerReply(request) {
+  const last = request && request.lastMessage;
+  if (!last || requestMessageIsEmployee(last)) return false;
+  const lastAt = requestMessageTime(last.at);
+  if (!lastAt) return false;
+  const messages = Array.isArray(request && request.messages)
+    ? request.messages
+    : [];
+  if (messages.length > 1) return true;
+  const sentAt = requestMessageTime(request && request.createdAt);
+  return sentAt > 0 && lastAt > sentAt;
 }
 
 /**
