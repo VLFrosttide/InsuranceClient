@@ -3512,6 +3512,7 @@ function ImageWindowHtml(payload) {
   #stage.scrollable { cursor: grab; }
   #stage.scrollable.dragging { cursor: grabbing; }
   #canvas { display: flex; align-items: center; justify-content: center;
+    width: max-content; height: max-content;
     min-width: 100%; min-height: 100%; box-sizing: border-box; }
   #pic { display: block; max-width: none; max-height: none;
     user-select: none; -webkit-user-drag: none; }
@@ -3566,9 +3567,13 @@ function ImageWindowHtml(payload) {
         stage.scrollLeft = (stage.scrollLeft + anchor.x) * (newW / oldW) - anchor.x;
         stage.scrollTop = (stage.scrollTop + anchor.y) * (newH / oldH) - anchor.y;
       }
+      // Ask the scrolling stage, not the picture: the padding and the canvas
+      // count too, and a picture only slightly larger than the visible area
+      // must still be draggable.
       stage.classList.toggle(
         "scrollable",
-        newW > stage.clientWidth || newH > stage.clientHeight
+        stage.scrollWidth > stage.clientWidth ||
+          stage.scrollHeight > stage.clientHeight
       );
     };
     var center = function () {

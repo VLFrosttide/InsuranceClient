@@ -169,6 +169,22 @@ check("the picture window zooms, pans and can print again", () => {
   ok(html.includes('addEventListener("pointerdown"'), "the mouse drags");
   ok(html.includes('addEventListener("pointermove"'), "the picture follows");
   ok(html.includes("scrollable"), "only a bigger-than-stage picture is draggable");
+  // A flex-centred picture larger than the stage overflows to the left/top,
+  // where scrollLeft/scrollTop cannot reach. The canvas must grow with the
+  // picture (max-content) so every side can be dragged into view.
+  ok(
+    /#canvas\s*\{[^}]*width:\s*max-content/.test(html),
+    "the canvas grows with the picture"
+  );
+  ok(
+    /#canvas\s*\{[^}]*height:\s*max-content/.test(html),
+    "and so does its height"
+  );
+  ok(
+    html.includes("stage.scrollWidth > stage.clientWidth") &&
+      html.includes("stage.scrollHeight > stage.clientHeight"),
+    "the whole scrollable area decides when dragging is possible"
+  );
   ok(html.includes('id="fit"'), "there is a fit/reset button");
   ok(html.includes("showPrint === true"), "the print button is opt-in");
   ok(

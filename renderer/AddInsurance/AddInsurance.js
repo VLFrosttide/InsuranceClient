@@ -3104,10 +3104,13 @@ function applyViewerScale(anchor) {
     ViewerStage.scrollTop =
       (ViewerStage.scrollTop + anchor.y) * (newHeight / oldHeight) - anchor.y;
   }
-  // The grab cursor is only shown when there is something to drag.
+  // The grab cursor is only shown when there is something to drag. Ask the
+  // stage itself: its padding and the canvas count, and a picture only a few
+  // pixels larger than the visible area must still be draggable.
   ViewerStage.classList.toggle(
     "scrollable",
-    newWidth > ViewerStage.clientWidth || newHeight > ViewerStage.clientHeight
+    ViewerStage.scrollWidth > ViewerStage.clientWidth ||
+      ViewerStage.scrollHeight > ViewerStage.clientHeight
   );
 }
 
