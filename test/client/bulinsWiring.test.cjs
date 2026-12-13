@@ -232,6 +232,128 @@ check("a new visit replaces what the page filled in, never what the worker typed
   ok(BULINS.includes("this.lastSnapshots = [];"), "a new visit starts with no record");
 });
 
+check("the portal's grouped numbers reach the form as one value", () => {
+  // The portal prints numbers the way its own layout groups them
+  // ("26 170 121"); the form refuses a policy number that is not exactly 8
+  // characters, so a spaced one would block Save altogether.
+  const values = fnBody(FORM, "bulinsPrefillValues");
+  ok(values.includes("BULINS_NUMBER_INPUTS.has(id)"), "only the number fields");
+  ok(values.includes("stripWhitespace(text)"), "the grouping spaces are removed");
+});
+
+check("a broker request is given the PDFs the portal downloaded", () => {
+  // The server refuses to approve a request without an attachment; main.js
+  // sends the downloaded PDFs in "request" mode exactly as it does for an
+  // email card, so the form must listen for them too.
+  const watch = fnBody(FORM, "startDesktopPdfWatch");
+  ok(
+    watch.includes("if (OpenedFromEmail || OpenedFromRequest)"),
+    "the request's policy/invoice are attached like an email card's"
+  );
+});
+
+check("the Desktop watch keeps the moment the flow started", () => {
+  // The policy's PDFs are downloaded DURING the portal visit. Re-stamping the
+  // watch with "now" when the view closes would make them look older than the
+  // form and they would be ignored, leaving the numbers empty.
+  const body = fnBody(BOARD, "setupBulinsHandlers");
+  ok(
+    body.includes('if (!localStorage.getItem("desktopPdfWatchSinceMs"))'),
+    "an earlier (click / scan) moment is never overwritten"
+  );
+});
+
+check("both walk-ins hand the flow to the form - with or without the portal", () => {
+  const button = fnBody(BOARD, "startWalkInBulins");
+  const scan = fnBody(BOARD, "startScannedWalkIn");
+  for (const [name, body] of [
+    ["button", button],
+    ["scan", scan],
+  ]) {
+    const flag = body.indexOf("bulinsOpenedWalkIn = true;");
+    const open = body.indexOf("await window.bridge.BulinsOpen(");
+    ok(
+      flag >= 0 && open > flag,
+      `${name}: the close event is recognised from the first moment`
+    );
+    ok(
+      body.includes("bulinsOpenedWalkIn = false;"),
+      `${name}: a view that never opened is released`
+    );
+  }
+  ok(
+    button.includes('LoadNewPage("renderer/AddInsurance/AddInsurance.html")'),
+    "the button falls back to the in-app form"
+  );
+  ok(
+    scan.includes("openScannedFormWithoutBulins(scan)"),
+    "a scan falls back with its values instead of being lost"
+  );
+  ok(
+    scan.includes("await takePendingScan(scan)"),
+    "the scan is consumed by that fallback, so it is not offered twice"
+  );
+  ok(
+    scan.includes('localStorage.removeItem("bulinsPrefill")'),
+    "no earlier prefill leaks into the scanned form"
+  );
+  ok(
+    scan.includes('localStorage.removeItem("pendingScanFile")'),
+    "no earlier scan file leaks into the scanned form"
+  );
+  ok(
+    scan.includes('localStorage.setItem("desktopPdfWatchSinceMs"'),
+    "the print watch keeps the scan flow's own start"
+  );
+});
+
+check("a saved policy closes the portal, confirms it, and returns to the cards", () => {
+  const close = fnBody(FORM, "closeBulinsPortal");
+  ok(close.includes("window.bridge.BulinsClose()"), "the portal is closed explicitly");
+  const save = FORM.slice(FORM.indexOf("await closeBulinsPortal();"));
+  ok(save.includes("appAlert("), "the saved policy is confirmed");
+  ok(
+    save.indexOf("appAlert(") <
+      save.indexOf('LoadNewPage("renderer/WorkPage/WorkPage.html")'),
+    "the confirmation comes before the dashboard"
+  );
+  ok(
+    save.includes('fmt(t("add.savedBody"), { n: blancNumber })'),
+    "the dialog names the policy"
+  );
+  ok(
+    FORM.includes("if (!savedNow) toast(flash.text, flash.type);"),
+    "a saved policy is not announced twice"
+  );
+  const watcher = fnBody(FORM, "setupBulinsCloseWatcher");
+  ok(
+    watcher.includes("if (savedAndLeaving) return;"),
+    "the leaving page ignores the close event"
+  );
+});
+
+check("a walk-in's PDFs print even if the form closes before the next poll", () => {
+  const stop = fnBody(MAIN, "StopDesktopPdfWatch");
+  ok(
+    stop.includes("ScanDesktopPdfsOnce({ final: true })"),
+    "one last scan before the watch is dropped"
+  );
+  ok(stop.includes('LogPrint("[DesktopPdfWatch]"'), "the print log records it");
+  ok(
+    MAIN.includes("async function ScanDesktopPdfsOnce({ final = false } = {})"),
+    "the scan can be a final pass"
+  );
+  ok(
+    MAIN.includes("if (!final && watch.sizes.get(filePath) !== stat.size)"),
+    "the final pass takes the file as it is"
+  );
+  ok(
+    MAIN.includes('`Queueing "${filename}" for printing.`'),
+    "every paper copy is logged"
+  );
+  ok(MAIN.includes("created before this flow"), "an ignored policy PDF is logged");
+});
+
 check("a broker request uses its own Desktop watcher mode", () => {
   ok(
     FORM.includes('OpenedFromRequest ? "request" : OpenedFromEmail ? "email" : "walkin"'),

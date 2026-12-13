@@ -1234,15 +1234,64 @@ async function KeepUnprintedPdf(filePath) {
 }
 
 function StopDesktopPdfWatch() {
-  if (!DesktopPdfWatch) return;
-  if (DesktopPdfWatch.timer) clearInterval(DesktopPdfWatch.timer);
-  if (DesktopPdfWatch.policyWaitTimer) clearTimeout(DesktopPdfWatch.policyWaitTimer);
+  const watch = DesktopPdfWatch;
+  // `stopping` also keeps the final pass below from re-entering this function
+  // (a scan that finds both PDFs calls it as usual).
+  if (!watch || watch.stopping) return;
+  watch.stopping = true;
+  if (watch.timer) clearInterval(watch.timer);
+  watch.timer = null;
+  if (watch.policyWaitTimer) {
+    clearTimeout(watch.policyWaitTimer);
+    watch.policyWaitTimer = null;
+  }
+
+  // A walk-in's paper copies are the whole point of its flow: both PDFs were
+  // downloaded while the portal was still open, so they are already on the
+  // Desktop when the form starts its watch - and the worker may save before the
+  // next one-second poll. One last pass queues whatever the last poll did not
+  // see. For a walk-in it only reads stats and queues prints (no `await`), so
+  // the files are picked up before the watch is dropped: do not add an await
+  // before QueueWalkInPrint in that branch.
+  if (watch.mode === "walkin") {
+    LogPrint("[DesktopPdfWatch]", "Final scan before the watch stops.");
+    try {
+      // The walk-in part of the pass is synchronous (stats + queueing), so it
+      // finishes before the watch is dropped below; the promise only carries
+      // the rest of the async function, whose failures are logged here.
+      const pass = ScanDesktopPdfsOnce({ final: true });
+      if (pass && typeof pass.catch === "function") {
+        pass.catch((err) => {
+          console.error("[DesktopPdfWatch] Final scan failed:", err);
+          LogPrint(
+            "[DesktopPdfWatch]",
+            `Final scan failed: ${(err && err.message) || err}`
+          );
+        });
+      }
+    } catch (err) {
+      console.error("[DesktopPdfWatch] Final scan failed:", err);
+      LogPrint(
+        "[DesktopPdfWatch]",
+        `Final scan failed: ${(err && err.message) || err}`
+      );
+    }
+  }
+
+  // The final pass may have started the invoice's wait timer: there is no next
+  // poll to release it, so its job is handed over below.
+  if (watch.policyWaitTimer) {
+    clearTimeout(watch.policyWaitTimer);
+    watch.policyWaitTimer = null;
+  }
+
   // Walk-in invoices still held for the policy must not be dropped when the
   // watch ends (the worker may save and close the form seconds after the
   // downloads): hand them to the print queue now. There is no watch left to
   // count them, so the queue just prints and deletes them.
-  const held = DesktopPdfWatch.pendingPrints;
+  const held = watch.pendingPrints;
   DesktopPdfWatch = null;
+  LogPrint("[DesktopPdfWatch]", `Stopped (${watch.mode} mode).`);
   if (held && held.length) EnqueueWalkInPrints(held, null);
 }
 
@@ -1595,7 +1644,7 @@ async function ScanDesktopPdfs() {
   }
 }
 
-async function ScanDesktopPdfsOnce() {
+async function ScanDesktopPdfsOnce({ final = false } = {}) {
   const dir = DesktopPdfDirectory();
   if (!dir) return;
 
@@ -1640,12 +1689,28 @@ async function ScanDesktopPdfsOnce() {
 
     // Only PDFs downloaded for this form are touched. Files that were already
     // on the Desktop before it was opened - including leftovers from an earlier
-    // walk-in - are left exactly where they are.
-    if (!desktopPdfBelongsToForm(watch, filePath, identity)) continue;
+    // walk-in - are left exactly where they are. A policy PDF ignored here is
+    // what used to make "nothing printed" impossible to diagnose, so it leaves
+    // one line in the print log (once per file and watch).
+    if (!desktopPdfBelongsToForm(watch, filePath, identity)) {
+      if (isPolicyPdf) {
+        if (!watch.ignored) watch.ignored = new Set();
+        if (!watch.ignored.has(filePath)) {
+          watch.ignored.add(filePath);
+          LogPrint(
+            "[DesktopPdfWatch]",
+            `Ignoring "${entry.name}" (created before this flow).`
+          );
+        }
+      }
+      continue;
+    }
 
     // A download may still be in progress (its size keeps growing). Accept the
-    // file only once its size has held steady across one poll cycle.
-    if (watch.sizes.get(filePath) !== stat.size) {
+    // file only once its size has held steady across one poll cycle. The final
+    // pass (see StopDesktopPdfWatch) is the last chance to take it: the worker
+    // has already saved, so the file is taken as it is.
+    if (!final && watch.sizes.get(filePath) !== stat.size) {
       watch.sizes.set(filePath, stat.size);
       continue;
     }
@@ -1692,8 +1757,9 @@ async function ScanDesktopPdfsOnce() {
 
       // Both downloads are in hand: stop polling so unrelated PDFs saved to
       // the Desktop are not picked up. The watcher stays alive (without a
-      // timer) until both print jobs settle, which is when it is stopped.
-      if (watch.foundCount >= 2) {
+      // timer) until both print jobs settle, which is when it is stopped. The
+      // final pass keeps going, so nothing that landed late is left behind.
+      if (!final && watch.foundCount >= 2) {
         if (watch.timer) clearInterval(watch.timer);
         watch.timer = null;
         break;
@@ -1855,6 +1921,9 @@ function enqueueDesktopPrint(base64, filename, options = {}) {
     }
     return;
   }
+  // One line per paper copy in the print log: the outcome line (PrintDocument)
+  // then says whether it really reached the printer.
+  LogPrint("[DesktopPdfWatch]", `Queueing "${filename}" for printing.`);
   DesktopPrintQueue.push({
     base64,
     filename,
@@ -2208,6 +2277,12 @@ ipcMain.handle("StartDesktopPdfWatch", (event, sinceMs, options) => {
     // path -> { size, createdMs } of the files already handled in this watch.
     emitted: new Map(),
     sizes: new Map(),
+    // Policy PDFs that were left alone because they predate this flow; they
+    // are logged once each (see ScanDesktopPdfsOnce).
+    ignored: new Set(),
+    // Set while the watch is being torn down, so the final scan cannot re-enter
+    // StopDesktopPdfWatch (see above).
+    stopping: false,
     foundPolicy: false,
     foundOther: false,
     foundCount: 0,
@@ -2223,6 +2298,11 @@ ipcMain.handle("StartDesktopPdfWatch", (event, sinceMs, options) => {
   console.log(
     `[DesktopPdfWatch] Watching the Desktop (${mode} mode); ` +
       `${DesktopPdfWatch.existing.size} older PDF(s) ignored.`
+  );
+  LogPrint(
+    "[DesktopPdfWatch]",
+    `Watching (${mode} mode) from ${new Date(since).toISOString()}; ` +
+      `${DesktopPdfWatch.existing.size} PDF(s) already there.`
   );
   return { ok: true };
 });

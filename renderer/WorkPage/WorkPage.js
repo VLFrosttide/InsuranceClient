@@ -1963,9 +1963,16 @@ function setupBulinsHandlers() {
       if (context.scanFile) {
         localStorage.setItem("pendingScanFile", String(context.scanFile));
       }
-      // The form starts the Desktop watcher from this moment, so the PDFs the
-      // portal downloads for THIS policy are the ones it picks up.
-      localStorage.setItem("desktopPdfWatchSinceMs", String(Date.now()));
+      // The form starts the Desktop watcher when it loads, with the moment the
+      // flow STARTED (the click, the scan) as the lower bound for "this
+      // policy's PDFs". Those PDFs were downloaded DURING the portal visit -
+      // before this close - so overwriting that moment with "now" would make
+      // them look like older Desktop files: the watcher would ignore them and
+      // the form would never get the policy / blanc / car number out of them.
+      // Only a flow that never stored a moment falls back to this one.
+      if (!localStorage.getItem("desktopPdfWatchSinceMs")) {
+        localStorage.setItem("desktopPdfWatchSinceMs", String(Date.now()));
+      }
       if (mode === "walkin") localStorage.removeItem("pendingRequest");
       localStorage.removeItem("pendingEmail");
     } catch (err) {
@@ -2049,6 +2056,9 @@ function releaseBulinsRequestClaim() {
 // the policy opens when it closes.
 async function startWalkInBulins() {
   let started = null;
+  // Set before the call: the view can be closed the moment it opens, and the
+  // close event is what hands the flow to the form (setupBulinsHandlers).
+  bulinsOpenedWalkIn = true;
   try {
     started = await window.bridge.BulinsOpen({
       mode: "walkin",
@@ -2058,6 +2068,7 @@ async function startWalkInBulins() {
     started = { ok: false, error: String((err && err.message) || err) };
   }
   if (!started || !started.ok) {
+    bulinsOpenedWalkIn = false;
     const message =
       translateError((started && started.error) || "") || t("serverError");
     toast(`${t("errorPrefix")}: ${message}`, "error");
@@ -2065,7 +2076,6 @@ async function startWalkInBulins() {
     window.bridge.LoadNewPage("renderer/AddInsurance/AddInsurance.html");
     return;
   }
-  bulinsOpenedWalkIn = true;
 }
 
 // The values a request already holds, in the portal's own keys (see
@@ -2205,11 +2215,18 @@ async function startScannedWalkIn(scan) {
   try {
     localStorage.removeItem("pendingEmail");
     localStorage.removeItem("pendingRequest");
+    // A different insurance: nothing from an earlier scan or walk-in may leak
+    // into this form.
+    localStorage.removeItem("bulinsPrefill");
+    localStorage.removeItem("pendingScanFile");
     localStorage.setItem("desktopPdfWatchSinceMs", String(Date.now()));
   } catch (err) {
     console.error("[Scans] Failed to clear the hand-off:", err);
   }
 
+  // Set before the call: the view can be closed the moment it opens, and the
+  // close event is what hands the flow to the form (setupBulinsHandlers).
+  bulinsOpenedWalkIn = true;
   let started = null;
   try {
     started = await window.bridge.BulinsOpen({
@@ -2225,10 +2242,17 @@ async function startScannedWalkIn(scan) {
     started = { ok: false, error: String((err && err.message) || err) };
   }
   if (!started || !started.ok) {
-    toast((started && started.error) || t("serverError"), "error");
-    return false;
+    bulinsOpenedWalkIn = false;
+    const message =
+      translateError((started && started.error) || "") || t("serverError");
+    toast(`${t("errorPrefix")}: ${message}`, "error");
+    // The portal is not available, but the scan already holds every value the
+    // form needs: open the in-app form exactly like the button flow does. The
+    // queue entry is consumed first, so the same scan is never offered twice.
+    await takePendingScan(scan);
+    openScannedFormWithoutBulins(scan);
+    return true;
   }
-  bulinsOpenedWalkIn = true;
   return true;
 }
 

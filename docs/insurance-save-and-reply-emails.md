@@ -13,6 +13,14 @@ The only thing a worker may never be shown is *"that policy already exists"*
 about a policy he created himself. Everything below exists to make that
 impossible.
 
+## Saving is confirmed
+
+When the server answers that the policy was created, the form shows a one-button
+dialog ("Insurance saved", with the policy number) before returning to the
+dashboard; a return email that failed is reported in the same dialog. A policy
+that could not reach the server waits in the outbox instead and keeps the
+dashboard toast - it is not announced as saved until it really is.
+
 ## 1. The policy: one submission, one row
 
 The desktop client does not POST directly. `renderer/AddInsurance/AddInsurance.js`

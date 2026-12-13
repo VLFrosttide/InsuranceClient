@@ -748,6 +748,9 @@ InsuranceForm.addEventListener("submit", async function (e) {
   // A broker-linked insurance whose blanc number is outside the broker's blanc
   // batches is rejected once; the admin is asked whether to create it anyway.
   let forceOutsideBlancBatch = false;
+  // Set once the policy is saved: the form is leaving, so the `finally` below
+  // must not re-enable Save while the confirmation dialog is on screen.
+  let leaving = false;
   while (true) {
     const outbound = forceOutsideBlancBatch
       ? { ...payload, ForceOutsideBlancBatch: true }
@@ -760,12 +763,20 @@ InsuranceForm.addEventListener("submit", async function (e) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(outbound),
       });
-      const flash = { text: t("add.saved"), type: "success" };
+      // The server has the policy: confirm it before returning to the list.
+      // The dashboard toast is not used here - the dialog says the same thing
+      // and the worker has to acknowledge it.
+      leaving = true;
+      SubmitFormButton.disabled = true;
       try {
-        localStorage.setItem("flashToast", JSON.stringify(flash));
+        localStorage.removeItem("flashToast");
       } catch (err) {
-        console.error("Failed to store flash toast:", err);
+        console.error("Failed to clear the flash toast:", err);
       }
+      await appAlert(fmt(t("add.savedBody"), { n: blancNumber }), {
+        title: t("add.savedTitle"),
+        tone: "success",
+      });
       goBack();
       return;
     } catch (err) {
@@ -792,7 +803,7 @@ InsuranceForm.addEventListener("submit", async function (e) {
       toast(message, "error");
       return;
     } finally {
-      SubmitFormButton.disabled = false;
+      if (!leaving) SubmitFormButton.disabled = false;
     }
   }
 });

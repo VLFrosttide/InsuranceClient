@@ -2179,11 +2179,14 @@ function startDesktopPdfWatch() {
     console.error("[DesktopPdfWatch] Failed to read the start time:", err);
   }
 
-  // Email policies attach the downloaded PDFs to the form and print only the
-  // invoice (never the policy file). Walk-in insurances have no return email or
-  // attachment area: the main process simply prints both files - the policy
-  // first, then the invoice - and deletes each one once its print has finished.
-  if (OpenedFromEmail) {
+  // A broker policy - an email card AND a broker request - attaches the
+  // downloaded PDFs to the form and prints only the invoice (never the policy
+  // file); the server refuses to save it without at least one attachment, so a
+  // request whose PDFs never reached the form could not be saved at all.
+  // Walk-in insurances have no return email or attachment area: the main process
+  // simply prints both files - the policy first, then the invoice - and deletes
+  // each one once its print has finished.
+  if (OpenedFromEmail || OpenedFromRequest) {
     window.bridge.OnDesktopPdfFound((file) => attachDesktopPdf([file]));
   }
 
@@ -2938,7 +2941,13 @@ function bulinsPrefillValues(record) {
   if (!record || typeof record !== "object") return values;
   for (const [id, key] of BULINS_PREFILL_INPUTS) {
     const raw = record[key];
-    const text = raw == null ? "" : String(raw).trim();
+    let text = raw == null ? "" : String(raw).trim();
+    // The portal prints a number the way its own layout groups it
+    // ("26 170 121", "34 CGR 718"). This form keeps numbers without any
+    // whitespace - the PDF reader (extractPolicyNumber/autoFillNumber) strips
+    // it too - and refuses to save a policy number that is not exactly 8
+    // characters, so a spaced one would look wrong and block Save.
+    if (text && BULINS_NUMBER_INPUTS.has(id)) text = stripWhitespace(text);
     if (text) values[id] = text;
   }
   return values;
@@ -3156,6 +3165,19 @@ function bulinsSwitchAvailable() {
   );
 }
 
+// Make sure no part of the portal is left over the app. The worker normally
+// closes the view before this form can be used, but a view that somehow stayed
+// attached must never end up over the dashboard after a save. Closing an
+// already-closed controller is a no-op (see BulinsController.close).
+async function closeBulinsPortal() {
+  if (!window.bridge || typeof window.bridge.BulinsClose !== "function") return;
+  try {
+    await window.bridge.BulinsClose();
+  } catch (err) {
+    console.warn("Could not close the Bulins view:", err);
+  }
+}
+
 // The flow this form belongs to, as the portal needs it. The request id (and
 // broker code) keep the lease and the approval on saving; the email keeps the
 // claim; a walk-in carries the scan file whose image is deleted on save.
@@ -3255,6 +3277,9 @@ function setupBulinsSwitch() {
 function setupBulinsCloseWatcher() {
   if (!window.bridge || typeof window.bridge.OnBulinsClosed !== "function") return;
   window.bridge.OnBulinsClosed((context = {}) => {
+    // The policy is already saved and the page is leaving: the broadcast of our
+    // own defensive BulinsClose() must not touch the fields again.
+    if (savedAndLeaving) return;
     const fromCertificate = certificateOpened;
     if (!certificateOpened && !bulinsSwitchOpened) return; // another page opened it
     certificateOpened = false;
@@ -3362,6 +3387,10 @@ ClearButton.addEventListener("click", async () => {
 
 // Set once a successful save starts navigating back to the dashboard.
 let redirecting = false;
+// Set with `redirecting`: a BulinsClosed event (our own defensive close
+// included) must not re-apply a portal result over a policy that is saved and
+// whose page is on its way out.
+let savedAndLeaving = false;
 
 // Random id identifying ONE submission from end to end (the server keeps it in
 // insurance.ClientRef). A queued request that is re-sent carries the same value,
@@ -3631,6 +3660,8 @@ InsuranceForm.addEventListener("submit", async function (e) {
       }
 
       const queued = outcome.status !== "sent";
+      // Only a policy the server has acknowledged may be announced as saved.
+      const savedNow = !queued;
       const result = outcome.result || {};
 
       // The insurance is saved even when the return email fails (the server
@@ -3655,7 +3686,7 @@ InsuranceForm.addEventListener("submit", async function (e) {
       } else {
         flash = { text: t("add.saved"), type: "success" };
       }
-      toast(flash.text, flash.type);
+      if (!savedNow) toast(flash.text, flash.type);
 
       // The policy exists (saved or in the outbox), so the scan it was made from
       // is done with: remove it. A cancelled form or a failed save keeps it.
@@ -3696,15 +3727,23 @@ InsuranceForm.addEventListener("submit", async function (e) {
       // clears it with the approval too, this just saves the round trip).
       releaseRequestClaim();
       clearPendingEmail();
+      // A saved policy is the end of the flow: it gets the confirmation dialog
+      // the worker acknowledges before leaving. A queued one keeps the old
+      // hand-over toast for the dashboard (it is not saved yet).
       try {
-        localStorage.setItem("flashToast", JSON.stringify(flash));
+        if (savedNow) localStorage.removeItem("flashToast");
+        else localStorage.setItem("flashToast", JSON.stringify(flash));
       } catch (err) {
         console.error("Failed to store flash toast:", err);
       }
 
-      // Keep Save disabled while the page unloads so it can't be submitted twice.
+      // Keep Save disabled while the page unloads so it can't be submitted
+      // twice, and make sure no portal view survives the save.
       stopDesktopPdfWatch();
       redirecting = true;
+      savedAndLeaving = true;
+      await closeBulinsPortal();
+
       if (outcome.status === "auth") {
         // Session expired (401). The policy is safe in the outbox and is sent
         // with the new token right after the worker logs in again.
@@ -3712,6 +3751,22 @@ InsuranceForm.addEventListener("submit", async function (e) {
         redirectToLogin("sessionExpired");
         return;
       }
+
+      if (savedNow) {
+        // The server has the row: confirm it before the dashboard appears. A
+        // return email that failed is reported in the same dialog - the policy
+        // itself IS saved.
+        await appAlert(
+          replyError
+            ? flash.text
+            : fmt(t("add.savedBody"), { n: blancNumber }),
+          {
+            title: t("add.savedTitle"),
+            tone: replyError ? "error" : "success",
+          }
+        );
+      }
+
       window.bridge.LoadNewPage("renderer/WorkPage/WorkPage.html");
       return;
     } catch (error) {

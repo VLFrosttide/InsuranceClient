@@ -188,7 +188,7 @@ ctx.window.document = documentStub;
 vm.createContext(ctx);
 vm.runInContext(
   fs.readFileSync(COMMON_JS, "utf8") +
-    "\nthis.__exports = { appConfirm, setLang };",
+    "\nthis.__exports = { appConfirm, appAlert, setLang };",
   ctx,
   { filename: "common.js" }
 );
@@ -342,13 +342,77 @@ function dialogParts() {
     documentStub.activeElement = null;
   });
 
+  console.log("confirmation dialog: notices");
+
+  await check("a notice has one OK button painted as a success", async () => {
+    const answer = api.appAlert("Полица 149990 е запазена.", {
+      title: "Застраховката е запазена",
+      tone: "success",
+    });
+    const { title, icon, buttons } = dialogParts();
+
+    eq(title.textContent, "Застраховката е запазена", "the notice title");
+    eq(icon.className, "confirm-icon success", "the success colour");
+    eq(icon.textContent, "✓", "the tick glyph");
+    eq(buttons.map((b) => b.textContent), ["Добре"], "one OK button");
+    eq(buttons[0].className, "", "no danger colour");
+    eq(buttons[0].focusCalls, 1, "OK is focused, so Enter acknowledges");
+
+    buttons[0].click();
+    eq(await answer, true, "OK acknowledges");
+    eq(backdrop(), null, "the card is removed");
+  });
+
+  await check("Escape and a backdrop click acknowledge a notice", async () => {
+    let answer = api.appAlert("Полица 1 е запазена.", { tone: "success" });
+    documentStub.fireKeydown({
+      key: "Escape",
+      preventDefault() {},
+      stopPropagation() {},
+    });
+    eq(await answer, true, "Escape accepts");
+    eq(backdrop(), null, "the card is removed");
+
+    answer = api.appAlert("Полица 2 е запазена.", { tone: "success" });
+    dialogParts().backdrop.click();
+    eq(await answer, true, "the backdrop accepts");
+    eq(backdrop(), null, "the card is removed");
+  });
+
+  await check("a failed return email is shown in the danger colour", async () => {
+    const answer = api.appAlert("Отговорът не беше изпратен.", {
+      title: "Застраховката е запазена",
+      tone: "error",
+    });
+    const { icon, buttons } = dialogParts();
+    eq(icon.className, "confirm-icon danger", "the warning colour");
+    eq(icon.textContent, "⚠", "the warning glyph");
+    eq(buttons[0].className, "danger", "a red OK button");
+    buttons[0].click();
+    eq(await answer, true, "acknowledged");
+  });
+
   console.log("confirmation dialog: wiring");
 
   await check("the dialog strings exist in EN and BG", () => {
     const common = fs.readFileSync(COMMON_JS, "utf8");
-    for (const key of ["confirmTitle", "confirmOk", "confirmCancel"]) {
+    for (const key of [
+      "confirmTitle",
+      "confirmOk",
+      "confirmCancel",
+      "alertOk",
+      "add.savedTitle",
+      "add.savedBody",
+    ]) {
+      // Identifiers (`confirmTitle:`) and quoted keys (`"add.savedTitle":`)
+      // both count, once per language; a longer key such as
+      // `"notif.confirmTitle"` is a different key and must not match.
+      const pattern = new RegExp(
+        `^\\s*"?${key.replace(/[.]/g, "\\.")}"?:`,
+        "gm"
+      );
       eq(
-        (common.match(new RegExp(`\\b${key}:`, "g")) || []).length,
+        (common.match(pattern) || []).length,
         2,
         `${key} in EN and BG`
       );
@@ -361,6 +425,8 @@ function dialogParts() {
       ".confirm-backdrop",
       ".confirm-dialog",
       ".confirm-icon.danger",
+      ".confirm-icon.success",
+      ".confirm-icon.info",
       ".confirm-message",
       ".confirm-actions",
     ]) {

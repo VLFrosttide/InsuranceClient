@@ -21,8 +21,9 @@ broker request card ────────────────────
                                                        │
                                                worker presses Save
                                                        │
-   insurance saved · certificate printed · email answered · request approved
-   and its documents sent to the broker · cash and reports updated
+   insurance saved · portal closed · success confirmed · back to the email
+   cards · certificate printed · email answered · request approved and its
+   documents sent to the broker · cash and reports updated
 ```
 
 ## Switching between the form and the portal
@@ -61,6 +62,14 @@ the card again - an email card cannot be clicked twice, it is already claimed.
   price on the portal is not stored, not shown and not saved. The scrape files
   in `%APPDATA%/…/bulins-scrapes` carry only the mapped fields and the page
   address - never the raw page.
+* **The numbers come from the policy PDFs, not from the page layout.** The
+  Desktop watcher is started when the form opens, but its lower bound is the
+  moment the flow STARTED (the card/button click, the scan), because the two
+  PDFs were downloaded while the portal was still open - a later moment would
+  make them look like older Desktop files and they would be ignored. A number
+  the portal prints grouped (`26 170 121`) reaches the form as ONE value, exactly
+  as the PDF reader stores it, so it passes the 8/6-character check instead of
+  blocking Save. A broker request attaches its PDFs just like an email card.
 * **The broker's own files never come back to them.** The registration
   certificate is printed and viewed; the attachments are the policy/invoice PDFs
   the portal downloads to the Desktop.
@@ -95,6 +104,24 @@ the card again - an email card cannot be clicked twice, it is already claimed.
 * **The info panel stays out of the way.** A broker request opens with it
   collapsed (its values are already on the form); a scan walk-in and the email
   flow open with it on show. "Show info" / "Hide info" toggles it.
+* **Saving is confirmed, then the flow ends.** Only a policy the server has
+  acknowledged shows the success dialog (the return-email failure, if any, is in
+  the same dialog); a policy still waiting in the outbox keeps the dashboard
+  toast and is delivered in the background. The portal view is closed before the
+  dialog, and the dashboard always opens on the email cards.
+
+## Two walk-ins, one form
+
+A walk-in starts either from **"+ Add insurance"** on the dashboard (the worker
+types everything on the portal) or from a **scan** in `Desktop\Scans` (the OCR
+values are typed into the portal, then merged into our form, and the scan image
+is deleted only after the policy is saved). Both open the portal in the same
+`walkin` mode and both end in the same form. When the portal cannot open, both
+fall back to the in-app form; the scanned one hands its OCR values over instead
+of losing them. The paper copies are the same two PDFs through the same watcher:
+if the worker saves before the next one-second poll, one final scan queues what
+is still on the Desktop, so a walk-in never comes out without its policy and
+invoice.
 
 ## Broker requests
 

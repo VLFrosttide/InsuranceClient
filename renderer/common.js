@@ -890,6 +890,8 @@ const I18N = {
     confirmTitle: "Please confirm",
     confirmOk: "Confirm",
     confirmCancel: "Cancel",
+    // A notice (appAlert) has one button: there is no question to cancel.
+    alertOk: "OK",
     editInsurance: "Edit insurance",
     insuranceUpdated: "Insurance updated",
     userUpdated: "User updated",
@@ -1252,6 +1254,9 @@ const I18N = {
     "add.clear": "Clear",
     "add.clearConfirm": "Clear the form? All entered data and attached files will be lost.",
     "add.saved": "Insurance saved",
+    "add.savedTitle": "Insurance saved",
+    "add.savedBody":
+      "Policy {n} was saved. You are being taken back to the email cards.",
     "add.stillSaving":
       "The server is still saving the policy - it will appear in the list in a moment. You can continue with the next one.",
     "add.blancOutsideBatchesConfirm":
@@ -2479,6 +2484,7 @@ const I18N = {
     confirmTitle: "Потвърждение",
     confirmOk: "Потвърди",
     confirmCancel: "Отмени",
+    alertOk: "Добре",
     editInsurance: "Редактирай застраховка",
     insuranceUpdated: "Застраховката е обновена",
     userUpdated: "Потребителят е обновен",
@@ -2838,6 +2844,9 @@ const I18N = {
     "add.clear": "Изчисти",
     "add.clearConfirm": "Да се изчисти ли формата? Всички въведени данни и прикачени файлове ще бъдат загубени.",
     "add.saved": "Застраховката е запазена",
+    "add.savedTitle": "Застраховката е запазена",
+    "add.savedBody":
+      "Полица {n} е запазена. Връщате се към имейл картите.",
     "add.stillSaving":
       "Сървърът все още записва полицата - тя ще се появи в списъка след момент. Можете да продължите със следващата.",
     "add.blancOutsideBatchesConfirm":
@@ -4057,13 +4066,17 @@ function closeConfirmDialog(result) {
 
 function appConfirm(message, options) {
   const opts = options || {};
+  // An acknowledgement (appAlert) asks nothing: one OK button, and Escape or a
+  // backdrop click accept it - there is no "no" to give.
+  const acknowledge = opts.acknowledge === true;
   // One question at a time: a newer one replaces the open one, and the older
   // promise resolves false so the action it guarded never runs.
   if (confirmDialogResolve) closeConfirmDialog(false);
   // Without a DOM (unit tests, a plain-browser preview) there is nothing to
   // click, so the answer is "no" - never run a destructive action by default.
+  // A notice has nothing to refuse, so it is accepted instead.
   if (typeof document === "undefined" || !document.body) {
-    return Promise.resolve(false);
+    return Promise.resolve(acknowledge);
   }
 
   return new Promise((resolve) => {
@@ -4076,10 +4089,25 @@ function appConfirm(message, options) {
       "aria-describedby": "ConfirmDialogMessage",
     });
 
+    // `danger` paints a destructive question; `tone: "success" / "info"`
+    // paints the notice that confirms a completed action. `tone: "error"` is
+    // the danger colour with the warning glyph.
+    const danger = opts.danger === true || opts.tone === "error";
+    const tone = danger
+      ? "danger"
+      : opts.tone === "success"
+        ? "success"
+        : opts.tone === "info"
+          ? "info"
+          : "";
+    const icon =
+      opts.icon ||
+      (danger ? "⚠" : tone === "success" ? "✓" : tone === "info" ? "i" : "?");
+
     const header = el("div", null, { class: "confirm-header" });
     header.appendChild(
-      el("span", opts.danger ? "⚠" : "?", {
-        class: opts.danger ? "confirm-icon danger" : "confirm-icon",
+      el("span", icon, {
+        class: tone ? `confirm-icon ${tone}` : "confirm-icon",
         "aria-hidden": "true",
       })
     );
@@ -4098,32 +4126,42 @@ function appConfirm(message, options) {
     );
 
     const actions = el("div", null, { class: "confirm-actions" });
-    const cancelButton = el("button", opts.cancelLabel || t("confirmCancel"), {
-      class: "secondary",
-      type: "button",
-    });
-    const confirmButton = el("button", opts.confirmLabel || t("confirmOk"), {
-      class: opts.danger ? "danger" : "",
-      type: "button",
-    });
-    cancelButton.addEventListener("click", () => closeConfirmDialog(false));
+    const cancelButton = acknowledge
+      ? null
+      : el("button", opts.cancelLabel || t("confirmCancel"), {
+          class: "secondary",
+          type: "button",
+        });
+    const confirmButton = el(
+      "button",
+      opts.confirmLabel || t(acknowledge ? "alertOk" : "confirmOk"),
+      {
+        class: danger ? "danger" : "",
+        type: "button",
+      }
+    );
+    if (cancelButton) {
+      cancelButton.addEventListener("click", () => closeConfirmDialog(false));
+      actions.appendChild(cancelButton);
+    }
     confirmButton.addEventListener("click", () => closeConfirmDialog(true));
-    actions.appendChild(cancelButton);
     actions.appendChild(confirmButton);
     dialog.appendChild(actions);
     backdrop.appendChild(dialog);
 
     // Capture phase: an open dashboard modal closes on Escape in its own
     // document-level listener, which must not also fire behind the question.
+    // Dismissing a notice accepts it; dismissing a question answers "no".
+    const dismiss = () => closeConfirmDialog(acknowledge ? true : false);
     const keydown = (event) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
-      closeConfirmDialog(false);
+      dismiss();
     };
     document.addEventListener("keydown", keydown, true);
     backdrop.addEventListener("click", (event) => {
-      if (event.target === backdrop) closeConfirmDialog(false);
+      if (event.target === backdrop) dismiss();
     });
 
     confirmDialogNode = backdrop;
@@ -4131,7 +4169,24 @@ function appConfirm(message, options) {
     confirmDialogKeydown = keydown;
     confirmDialogPreviousFocus = document.activeElement || null;
     document.body.appendChild(backdrop);
-    cancelButton.focus();
+    (cancelButton || confirmButton).focus();
+  });
+}
+
+// A notice with a single OK button: the confirmation that a completed action
+// really happened (a saved policy), built on the same themed dialog. It always
+// resolves true once the worker acknowledges it - Escape and a backdrop click
+// accept it too - so the caller can simply carry on to the next page. Built for
+// the end of the insurance flow (renderer/AddInsurance), which navigates back
+// to the dashboard once the policy is on the server.
+function appAlert(message, options) {
+  const opts = options || {};
+  return appConfirm(message, {
+    title: opts.title,
+    confirmLabel: opts.confirmLabel || t("alertOk"),
+    icon: opts.icon,
+    tone: opts.tone || "info",
+    acknowledge: true,
   });
 }
 

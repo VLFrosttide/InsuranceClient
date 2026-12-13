@@ -742,6 +742,16 @@ h3 {
   background: rgba(229, 83, 75, 0.2);
   color: var(--danger);
 }
+/* A notice that confirms a completed action (the policy is saved), and a
+   neutral information notice. */
+.confirm-icon.success {
+  background: rgba(63, 185, 80, 0.2);
+  color: var(--success);
+}
+.confirm-icon.info {
+  background: rgba(79, 140, 255, 0.2);
+  color: var(--accent);
+}
 .confirm-title {
   margin: 0;
   font-size: 17px;
