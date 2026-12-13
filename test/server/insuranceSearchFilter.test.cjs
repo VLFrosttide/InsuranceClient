@@ -522,10 +522,12 @@ async function search(query, user = { role: 2, username: "worker1" }) {
     eq(r.status, 200, "status");
     eq(
       flat(r.sql),
-      "SELECT * FROM insurance WHERE 1 = 1 AND BlancNumber LIKE ? ORDER BY CreationDate DESC",
+      "SELECT * FROM insurance WHERE 1 = 1 AND (BlancNumber LIKE ? OR (OriginalBlancNumber IS NOT NULL AND OriginalBlancNumber LIKE ?)) ORDER BY CreationDate DESC",
       "sql"
     );
-    eq(r.params, ["%123%"], "bound params");
+    // A deleted policy's key is a tombstone; the real number it was written
+    // under is matched too, so an admin auditing a number finds it.
+    eq(r.params, ["%123%", "%123%"], "bound params");
   });
 
   await check("includeDeleted accepts true / yes as well", async () => {

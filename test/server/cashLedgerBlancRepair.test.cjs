@@ -90,8 +90,9 @@ function fakeConn(tables) {
     query: async (sql, params) => {
       const s = String(sql).replace(/\s+/g, " ").trim();
       if (
-        s.includes("LEFT JOIN insurance p ON p.BlancNumber = ct.Reason") &&
-        s.includes("REGEXP")
+        s.startsWith("SELECT ct.id, ct.Branch") &&
+        s.includes("REGEXP") &&
+        s.includes("p.BlancNumber IS NULL")
       ) {
         return [tables.orphans.map((r) => ({ ...r }))];
       }

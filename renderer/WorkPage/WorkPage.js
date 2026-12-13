@@ -5760,10 +5760,13 @@ async function deleteInsurance(insurance, onDone) {
   }
 }
 
-// Restore a previously soft-deleted insurance from the admin panel. The server
+// Restore a previously deleted insurance from the admin panel. The server
 // re-applies the money the deletion removed (re-charging the broker when the
-// policy was broker-funded) and sets Deleted back to 0, so the policy reappears
-// in lists and reports.
+// policy was broker-funded) and gives the policy its real blanc number back, so
+// it reappears in lists and reports. A deleted policy's key is a tombstone so
+// the real number is free for a new policy; the row id names the exact deleted
+// policy (more than one can exist for the same number over time), and the
+// server refuses with BLANC_REUSED if the number has been used again.
 async function restoreInsurance(insurance, onDone) {
   const confirmed = await appConfirm(
     t("restoreInsuranceConfirm").replace("{b}", insurance.BlancNumber),
@@ -5778,6 +5781,8 @@ async function restoreInsurance(insurance, onDone) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         CreatedAt: localDateTimeNow(),
+        InsuranceId: insurance.id ?? insurance.InsuranceId ?? null,
+        DeletedKey: insurance.DeletedKey || null,
       }),
     });
     toast(t("insuranceRestored"), "success");

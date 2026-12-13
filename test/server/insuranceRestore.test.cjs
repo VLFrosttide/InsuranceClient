@@ -191,16 +191,59 @@ const STUBS = {
   "../Mail/threadHistory.js": { fetchThreadConversation: async () => null },
 };
 
-// The row the "SELECT * FROM insurance WHERE BlancNumber = ?" lookup returns.
-// The UPDATE applies its SET clause onto it, so the final state reflects what
-// the endpoint wrote.
+// The row the lookups return. The UPDATE applies its SET clause onto it, so the
+// final state reflects what the endpoint wrote.
 let row = null;
+// When set, a live policy with this number exists (the freed number was reused
+// after the deletion); `restore` must refuse with 409 BLANC_REUSED.
+let reusedNumber = "";
 
 const fakeDb = {
   query: async (sql, params) => {
     const flat = String(sql).replace(/\s+/g, " ").trim();
-    queries.push({ sql: flat, params: params || [], inTx: txDepth > 0 });
+    const p = params || [];
+    queries.push({ sql: flat, params: p, inTx: txDepth > 0 });
 
+    // The delete/restore lookup by the row identity.
+    if (flat.startsWith("SELECT * FROM insurance WHERE id = ?")) {
+      const hit =
+        !missing && row && Number(row.id) === Number(p[0]) ? [{ ...row }] : [];
+      return [hit];
+    }
+    // The restore lookup by the real number or by the row key.
+    if (flat.startsWith("SELECT * FROM insurance WHERE Deleted = 1")) {
+      const wanted = String(p[0] ?? "");
+      const real = String(row?.OriginalBlancNumber || row?.BlancNumber || "");
+      const hit =
+        !missing &&
+        row &&
+        Number(row.Deleted) === 1 &&
+        (real === wanted || String(row.BlancNumber) === wanted);
+      return [hit ? [{ ...row }] : []];
+    }
+    // A live row with a number ("is this policy live" / "is the number free").
+    if (
+      flat.startsWith(
+        "SELECT BlancNumber FROM insurance WHERE BlancNumber = ?"
+      )
+    ) {
+      const wanted = String(p[0] ?? "");
+      return [
+        !missing && row && String(row.BlancNumber) === wanted
+          ? [{ BlancNumber: row.BlancNumber }]
+          : [],
+      ];
+    }
+    // The reuse check: another live row already owns the freed number.
+    if (flat.startsWith("SELECT id FROM insurance WHERE BlancNumber = ?")) {
+      const wanted = String(p[0] ?? "");
+      const hits = [];
+      if (!missing && row && String(row.BlancNumber) === wanted) {
+        hits.push({ id: row.id });
+      }
+      if (reusedNumber && wanted === reusedNumber) hits.push({ id: 999 });
+      return [hits];
+    }
     if (flat.startsWith("SELECT * FROM insurance")) {
       return [missing ? [] : row ? [{ ...row }] : []];
     }
@@ -209,10 +252,28 @@ const fakeDb = {
         "UPDATE insurance SET".length,
         flat.indexOf(" WHERE ")
       );
-      const columns = setPart.split(",").map((c) => c.trim().split("=")[0].trim());
-      columns.forEach((column, i) => {
-        row[column] = (params || [])[i];
-      });
+      let paramIndex = 0;
+      for (const assignment of setPart.split(",")) {
+        const match = assignment.trim().match(/^(\w+)\s*=\s*(.+)$/);
+        if (!match) continue;
+        const column = match[1];
+        const expression = match[2].trim();
+        if (expression === "?") {
+          row[column] = p[paramIndex];
+          paramIndex += 1;
+        } else if (/^null$/i.test(expression)) {
+          row[column] = null;
+        } else if (/^\d+$/.test(expression)) {
+          row[column] = Number(expression);
+        } else if (/^'.*'$/.test(expression)) {
+          row[column] = expression.slice(1, -1);
+        } else {
+          row[column] = expression;
+        }
+      }
+      return [{ affectedRows: 1 }];
+    }
+    if (flat.startsWith("UPDATE insurance_notes")) {
       return [{ affectedRows: 1 }];
     }
     return [[]];
@@ -289,6 +350,7 @@ const describe = (m) =>
     : `card ${m.type} ${m.amount} (${m.reason}) by ${m.username}`;
 
 const BASE_ROW = {
+  id: 7,
   BlancNumber: "1234567",
   PolicyNumber: "P-001",
   Price: "100.00",
@@ -312,6 +374,7 @@ async function restore(opts = {}) {
   queries.length = 0;
   txCount = 0;
   missing = !!opts.missing;
+  reusedNumber = opts.reusedNumber || "";
   row = { ...BASE_ROW, ...(opts.row || {}) };
 
   const res = {
@@ -329,8 +392,9 @@ async function restore(opts = {}) {
 
   await handler(
     {
-      params: { blancNumber: row.BlancNumber },
+      params: { blancNumber: opts.routeBlanc || row.BlancNumber },
       query: {},
+      body: opts.body || {},
       user: { role: 1, username: "admin1" },
     },
     res
@@ -472,6 +536,62 @@ async function restore(opts = {}) {
     eq(r.brokerCharges, ["9 -> broker 7"], "the fee is charged back");
     eq(r.body.brokerCharge, 9, "broker charge amount");
     eq(r.row.Deleted, 0, "Deleted cleared");
+  });
+
+  await check("a deleted policy kept under a tombstone is restored by its real number", async () => {
+    // The delete renamed the PRIMARY KEY (the real number is free for a new
+    // policy) and kept it in OriginalBlancNumber.
+    const r = await restore({
+      row: { BlancNumber: "DEL#7#1234567", OriginalBlancNumber: "1234567" },
+      routeBlanc: "1234567",
+    });
+    eq(r.status, 200, "status");
+    eq(
+      r.movements,
+      ["cash increase 100 EUR @ Офис Харманли (Restore 1234567) by admin1"],
+      "the money is re-added under the real number"
+    );
+    eq(r.row.BlancNumber, "1234567", "the real number is back");
+    eq(r.row.OriginalBlancNumber, null, "the tombstone marker is cleared");
+    eq(r.row.Deleted, 0, "Deleted cleared");
+    ok(
+      queries.some((q) => q.sql.startsWith("UPDATE insurance_notes")),
+      "the notes follow the real number again"
+    );
+  });
+
+  await check("restoring is refused once a new policy has taken the number", async () => {
+    const r = await restore({ reusedNumber: "1234567" });
+    eq(r.status, 409, "status");
+    eq(r.body.code, "BLANC_REUSED", "code");
+    ok(
+      String(r.body.error).includes("cannot be restored"),
+      "the message explains why"
+    );
+    eq(r.movements, [], "no money moves");
+    eq(r.row.Deleted, 1, "the deleted row is left as it was");
+  });
+
+  await check("the row id names one exact deleted policy", async () => {
+    // More than one deleted policy can exist for the same number over time; the
+    // client sends the row id so the one the admin clicked is restored.
+    const r = await restore({
+      row: {
+        id: 7,
+        BlancNumber: "DEL#7#1234567",
+        OriginalBlancNumber: "1234567",
+      },
+      routeBlanc: "9999999",
+      body: { InsuranceId: 7 },
+    });
+    eq(r.status, 200, "status");
+    eq(r.row.BlancNumber, "1234567", "the real number is back");
+    ok(
+      queries.some((q) =>
+        q.sql.startsWith("SELECT * FROM insurance WHERE id = ?")
+      ),
+      "the row was found by its id"
+    );
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);

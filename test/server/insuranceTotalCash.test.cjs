@@ -272,7 +272,7 @@ async function query(sql, params = []) {
   // Transactions table.
   if (
     s.startsWith(
-      "SELECT ct.*, p.BlancNumber AS PolicyBlanc FROM cash_transactions ct LEFT JOIN insurance p"
+      "SELECT ct.*, p.BlancNumber AS PolicyBlanc FROM cash_transactions ct"
     )
   ) {
     return [
@@ -285,7 +285,11 @@ async function query(sql, params = []) {
             r.CreatedAt < p[2]
         )
         .map((r) => {
-          const policy = tables.insurance.find((i) => i.BlancNumber === r.Reason);
+          const policy = tables.insurance.find(
+            (i) =>
+              i.BlancNumber === r.Reason ||
+              (Number(i.Deleted) === 1 && i.OriginalBlancNumber === r.Reason)
+          );
           return { ...r, PolicyBlanc: policy ? policy.BlancNumber : null };
         }),
     ];
@@ -521,7 +525,11 @@ async function query(sql, params = []) {
           return start !== undefined && r.CreatedAt >= start;
         })
         .map((r) => {
-          const policy = tables.insurance.find((i) => i.BlancNumber === r.Reason);
+          const policy = tables.insurance.find(
+            (i) =>
+              i.BlancNumber === r.Reason ||
+              (Number(i.Deleted) === 1 && i.OriginalBlancNumber === r.Reason)
+          );
           return { ...r, PolicyBlanc: policy ? policy.BlancNumber : null };
         }),
     ];

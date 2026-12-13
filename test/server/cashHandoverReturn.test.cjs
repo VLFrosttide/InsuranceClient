@@ -711,9 +711,6 @@ async function rejects(fn, message) {
           ) {
             return [[]];
           }
-          if (s.includes("FROM insurance")) {
-            return [[{ Currency: "EUR", Total: 100 }]];
-          }
           if (s.includes("FROM cash_transactions ct")) {
             sawSql = s;
             return [
@@ -735,6 +732,9 @@ async function rejects(fn, message) {
               ],
             ];
           }
+          if (s.includes("FROM insurance")) {
+            return [[{ Currency: "EUR", Total: 100 }]];
+          }
           throw new Error("fake DB: unhandled SQL -> " + s);
         },
       };
@@ -744,8 +744,9 @@ async function rejects(fn, message) {
         "2026-11-18"
       );
       ok(
-        sawSql.includes("LEFT JOIN insurance"),
-        "the policy join keeps a policy's own rows out of the movements"
+        sawSql.includes("LEFT JOIN (") &&
+          sawSql.includes("OriginalBlancNumber"),
+        "the policy set joins live keys and deleted real numbers"
       );
       eq(
         balances,

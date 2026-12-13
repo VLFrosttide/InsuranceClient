@@ -210,6 +210,93 @@ check("the duplicate report is read-only", () => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// A deleted policy frees its blanc (the PRIMARY KEY is renamed)
+// ---------------------------------------------------------------------------
+const { tombstoneBlancNumber, realBlancNumber } = kinds;
+
+check("a deleted row's key is a unique tombstone that keeps the real number", () => {
+  const key = tombstoneBlancNumber("204710", 77);
+  eq(key, "DEL#77#204710", "prefix + row id + the real number");
+  ok(key.length <= 45, "fits insurance.BlancNumber");
+  ok(key !== tombstoneBlancNumber("204710", 78), "one per row, so it can be deleted twice");
+  eq(realBlancNumber({ BlancNumber: key, OriginalBlancNumber: "204710" }), "204710");
+  eq(realBlancNumber({ BlancNumber: "204710" }), "204710", "a live row keeps its key");
+});
+
+check("a long number is cut to fit the key, the original is kept in full", () => {
+  const long = "TEST-1791014393239-2-nw4t";
+  const key = tombstoneBlancNumber(long, 123456);
+  ok(key.length <= 45, "fits insurance.BlancNumber");
+  eq(realBlancNumber({ BlancNumber: key, OriginalBlancNumber: long }), long);
+});
+
+check("setup adds the columns and frees the existing deleted rows", () => {
+  for (const fragment of [
+    "ADD COLUMN id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT",
+    "ADD COLUMN OriginalBlancNumber VARCHAR(45) NULL",
+    "SELECT id, BlancNumber FROM insurance",
+    "tombstoneBlancNumber(original, row.id)",
+  ]) {
+    ok(SETUP.includes(fragment), `setup is missing: ${fragment}`);
+  }
+  ok(
+    SETUP.includes("WHERE Deleted = 1 AND (OriginalBlancNumber IS NULL"),
+    "the backfill only touches rows deleted before the change (idempotent)"
+  );
+});
+
+check("the delete renames the key instead of keeping it", () => {
+  ok(
+    TIER.includes("const tombstone = tombstoneBlancNumber(blancNumber, insurance.id)"),
+    "the delete builds the tombstone"
+  );
+  ok(
+    TIER.includes("SET OriginalBlancNumber = ?, BlancNumber = ?"),
+    "it keeps the real number and renames the key"
+  );
+  ok(
+    TIER.includes("UPDATE insurance_notes SET BlancNumber = ?"),
+    "the notes follow the row"
+  );
+});
+
+check("the restore takes the real number back only while it is free", () => {
+  ok(
+    TIER.includes("const restoreBlanc = realBlancNumber(insurance)"),
+    "the real number is restored"
+  );
+  ok(
+    TIER.includes('code: "BLANC_REUSED"'),
+    "a reused number is refused"
+  );
+  ok(
+    TIER.includes("SET BlancNumber = ?, OriginalBlancNumber = NULL"),
+    "the tombstone marker is cleared"
+  );
+});
+
+check("the ledgers match a deleted row's real number", () => {
+  const CURRENT_CASH = readText(serverFile("Requests", "CurrentCash.js"));
+  ok(
+    CURRENT_CASH.includes("SELECT OriginalBlancNumber AS BlancNumber FROM insurance"),
+    "the cash joins include the real number of deleted rows"
+  );
+  const BROKERS = readText(serverFile("Requests", "Brokers.js"));
+  ok(
+    BROKERS.includes("AND i.CreationDate <= m.CreatedAt"),
+    "an old ledger row cannot be attributed to a newer policy on the same number"
+  );
+});
+
+check("the duplicate report shows the real number of a deleted row", () => {
+  ok(REPORT.includes("realBlancNumber"), "the report uses the real number");
+  ok(
+    REPORT.includes("OriginalBlancNumber"),
+    "the report reads the kept original"
+  );
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exitCode = 1;
 

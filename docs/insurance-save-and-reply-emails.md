@@ -81,6 +81,41 @@ Two concurrent retries of the same submission both pass the lookup; the unique
 key lets one insert and the loser is caught in the `ER_DUP_ENTRY` block, which
 looks the row up by `ClientRef` and answers `201 alreadyCreated` as well.
 
+### A deleted policy frees its blanc
+
+`insurance.BlancNumber` is the table's PRIMARY KEY, and deleting a policy only
+tags the row (`Deleted = 1`). Keeping the real number on that row meant the
+number could never be written on again - the insert collided with the deleted
+policy - even though every list, the blanc-batch availability and the money
+already treated it as gone. The office must be able to re-enter a policy it
+deleted, so:
+
+* on delete the key is renamed to a unique tombstone, `DEL#<row id>#<number>`,
+  and the real number moves to `OriginalBlancNumber`; the freed number is now
+  free for a new policy immediately;
+* the row still exists for audit and can still be **restored** (admins, Search
+  tab → "Include deleted") - but only until the number is used again; after that
+  the restore answers `409 BLANC_REUSED`;
+* lists show the real number for a deleted row (its `id` travels with it, and
+  the tombstone key as `DeletedKey`, so one exact deleted policy is restored
+  when the same number was deleted more than once);
+* the ledgers keep the real number in their `Reason` (the sale, `Annul`,
+  `Delete`, `Restore`, `Edit` rows). The cash joins therefore match a policy row
+  through either a live `BlancNumber` or a deleted row's `OriginalBlancNumber` -
+  without that, a deleted sale would be counted a second time as a manual
+  drawer increase on its day/shift;
+* the broker balance's voided-row join and the broker history add
+  `i.CreationDate <= m.CreatedAt`, so an old ledger row can never be attributed
+  to a newer policy that reuses the number.
+
+`db/setup.js` adds `insurance.id` and `insurance.OriginalBlancNumber` and renames
+the keys of the policies deleted before this change on the next server start
+(guarded and idempotent - a restart changes nothing). The same migration can be
+run on its own with `db/free-deleted-blancs.js` (`--live` / `--apply`); run it
+together with the server version that reads `OriginalBlancNumber` in the cash
+and broker joins, or an already-deleted policy's past day can briefly count its
+sale as a manual drawer increase.
+
 ### Without the key (older server)
 
 The client keeps a fallback: after an attempt that got no answer it checks
