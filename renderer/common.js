@@ -1257,6 +1257,18 @@ const I18N = {
     "add.savedTitle": "Insurance saved",
     "add.savedBody":
       "Policy {n} was saved. You are being taken back to the email cards.",
+    "add.autoSaveTitle": "Finishing the policy",
+    "add.autoSaveWaitingPdf": "Waiting for the two PDFs from Bulins…",
+    "add.autoSaveWaitingPrice": "Loading the tariff…",
+    "add.autoSaveSaving": "Saving the policy…",
+    "add.autoSaved": "Policy {n} saved (cash).",
+    "add.autoSaveNoFacts":
+      "The policy period or the vehicle type could not be read from Bulins. Check them and press Save.",
+    "add.autoSaveNoPrice":
+      "There is no tariff for this period and vehicle type. Check them and press Save.",
+    "add.autoSaveTimeout":
+      "The two PDFs did not arrive in time. Check the numbers and press Save.",
+    "add.autoSaveManual": "Finish it myself",
     "add.stillSaving":
       "The server is still saving the policy - it will appear in the list in a moment. You can continue with the next one.",
     "add.blancOutsideBatchesConfirm":
@@ -1309,6 +1321,11 @@ const I18N = {
     "bulinsScan.show": "Show info",
     "bulinsScan.prev": "Previous page",
     "bulinsScan.next": "Next page",
+    "bulinsScan.saved": "Policy saved",
+    "bulinsScan.complete": "Mark as completed",
+    "bulinsScan.completeHint": "Downloaded PDFs: {n}/2",
+    "bulinsScan.completeReady": "Both PDFs are downloaded",
+    "bulinsScan.completeWaiting": "Download the two PDFs first",
     // The way back to the portal from the add-insurance form, and the names of
     // the values the portal lists that the request form has no label for.
     "add.openBulins": "Bulins →",
@@ -2847,6 +2864,18 @@ const I18N = {
     "add.savedTitle": "Застраховката е запазена",
     "add.savedBody":
       "Полица {n} е запазена. Връщате се към имейл картите.",
+    "add.autoSaveTitle": "Довършване на полицата",
+    "add.autoSaveWaitingPdf": "Изчакване на двата PDF от Bulins…",
+    "add.autoSaveWaitingPrice": "Зареждане на тарифата…",
+    "add.autoSaveSaving": "Запазване на полицата…",
+    "add.autoSaved": "Полица {n} е запазена (в брой).",
+    "add.autoSaveNoFacts":
+      "Срокът или видът на превозното средство не можаха да се прочетат от Bulins. Проверете ги и натиснете „Запази“.",
+    "add.autoSaveNoPrice":
+      "Няма тарифа за този срок и вид превозно средство. Проверете ги и натиснете „Запази“.",
+    "add.autoSaveTimeout":
+      "Двата PDF не пристигнаха навреме. Проверете номерата и натиснете „Запази“.",
+    "add.autoSaveManual": "Ще я довърша сам",
     "add.stillSaving":
       "Сървърът все още записва полицата - тя ще се появи в списъка след момент. Можете да продължите със следващата.",
     "add.blancOutsideBatchesConfirm":
@@ -2900,6 +2929,11 @@ const I18N = {
     "bulinsScan.show": "Покажи инфо",
     "bulinsScan.prev": "Предишна страница",
     "bulinsScan.next": "Следваща страница",
+    "bulinsScan.saved": "Полицата е записана",
+    "bulinsScan.complete": "Маркирай като завършена",
+    "bulinsScan.completeHint": "Изтеглени PDF: {n}/2",
+    "bulinsScan.completeReady": "Двата PDF са изтеглени",
+    "bulinsScan.completeWaiting": "Изтегли двата PDF първо",
     // Пътят обратно към портала от формата за застраховка, и имената на
     // стойностите, за които формата за заявка няма етикет.
     "add.openBulins": "Bulins →",

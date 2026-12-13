@@ -11,7 +11,16 @@
 import { app, WebContentsView } from "electron";
 import path from "path";
 import fs from "fs";
-import { OVERLAY_SCRIPT, overlayPayload } from "./bulinsFields.js";
+import {
+  OVERLAY_SCRIPT,
+  overlayPayload,
+  isPortalSavedUrl,
+} from "./bulinsFields.js";
+import {
+  extractInsuranceRecord,
+  mergeVisitRecords,
+  isPolicyPdfName,
+} from "./bulinsScrape.js";
 
 export const BULINS_START_URL =
   "https://online.bulins.bg/ims/tpl/BorderClientStep.isc?instype=border";
@@ -96,78 +105,50 @@ const SCRAPE_SCRIPT = String.raw`
 })()
 `;
 
-// Keyword hints used to map a scraped input onto our insurance columns. The
-// mapping is best-effort: Bulins may rename fields, so it is deliberately
-// lenient and easy to extend. Each hint list is checked against the input's
-// label / name / id / placeholder text (lowercased).
-//
-// The PRICE is deliberately absent: our form always computes the tariff price
-// itself, so a price read off the portal is never stored, shown or sent, and
-// the saved scrape files carry no price either (see scrape() below).
-const FIELD_TARGETS = [
-  ["PolicyNumber", ["polic", "polisa", "policy", "poliçe", "полица"]],
-  ["BlancNumber", ["blanc", "formul", "бланка", "бланк", "блан"]],
-  ["CarNumber", ["reg", "plate", "car number", "plaka", "рег", "автомобил", "номер автомобил"]],
-  ["StartDate", ["start", "begin", "valid from", "начал", "дата", "başlangıç", "baslangic"]],
-  ["Duration", ["duration", "period", "validity", "срок", "дни", "месец", "süre", "sure"]],
-  ["Otomobil", ["otomobil", "vehicle", "превозно", "тип", "вид", "mps", "araç cinsi"]],
-  ["CurrencyType", ["currency", "валута", "curr", "döviz", "doviz"]],
-];
-
-// Where a value we already hold (a scan, or the dashboard's request) may be
-// typed into the Bulins form lives in ./bulinsFields.js, together with the
-// script that does the typing and the panel that shows what was typed.
-
-
-function normalize(text) {
-  return String(text || "").toLowerCase().replace(/\s+/g, " ").trim();
-}
-
-// Pick the best matching scraped input for one insurance field. Inputs that
-// already carry a value are preferred, so the generated policy/blanc numbers
-// on the result page win over empty inputs on the entry page.
-function extractInsuranceRecord(snapshot) {
-  const inputs = (snapshot && snapshot.inputs) || [];
-  const record = {};
-
-  for (const [key, keywords] of FIELD_TARGETS) {
-    let best = null;
-    let bestScore = 0;
-    for (const input of inputs) {
-      const text = normalize(
-        [input.label, input.name, input.id, input.placeholder].join(" ")
-      );
-      if (!text) continue;
-      let score = 0;
-      for (const kw of keywords) if (text.includes(kw)) score += 1;
-      if (score === 0) continue;
-      if (input.value || input.selectedText) score += 2;
-      if (score > bestScore) {
-        bestScore = score;
-        best = input;
-      }
-    }
-    if (best) {
-      const value = String(best.selectedText || best.value || "").trim();
-      if (value) record[key] = value;
-    }
-  }
-  return record;
-}
+// Keyword hints and the record mapping live in ./bulinsScrape.js: the portal's
+// own control NAMES are what the price and dates are read from, so the mapping
+// is exact instead of a keyword guess (which put a date in the car number and
+// the vehicle class in "Otomobil"). The same module is tested with plain Node.
 
 export class BulinsController {
-  constructor({ getWindow, onScraped, onClosed }) {
+  constructor({ getWindow, onScraped, onClosed, onSavedPage, log }) {
     this.getWindow = getWindow || (() => null);
     this.onScraped = typeof onScraped === "function" ? onScraped : () => {};
     this.onClosed = typeof onClosed === "function" ? onClosed : () => {};
+    // Called once per visit, the moment the portal confirms the policy was
+    // saved (BorderStatusStep-Save.isc): main starts the walk-in print watch
+    // there, so the paper comes out while the worker is still on the site.
+    this.onSavedPage =
+      typeof onSavedPage === "function" ? onSavedPage : () => {};
+    this.log =
+      typeof log === "function"
+        ? log
+        : (tag, message) => console.log(`${tag} ${message}`);
     this.view = null;
     this.isOpen = false;
     // { mode: "email" | "walkin" | "request", email?, request?,
-    //   fields?, suspicious?, hint?, scanFile? }
+    //   fields?, suspicious?, hint?, scanFile?, nonTurk? }
     this.context = null;
     this.dataDir = path.join(app.getPath("userData"), "bulins-scrapes");
     this.lastSnapshots = [];
     this.overlayUrls = new Set();
+
+    // The visit's own end: issued (the portal saved the policy), completed
+    // (the worker pressed "Mark as completed" with both PDFs in hand) and the
+    // office's non-Turk tick.
+    this.issued = false;
+    this.completed = false;
+    this.issuedAt = 0;
+    this.nonTurk = false;
+    // Downloads of this visit. `will-download` is the live Chromium signal; the
+    // Desktop watcher feeds the same map (noteDesktopFile), so the completion
+    // button can never be stuck on a download Chromium did not report.
+    this.downloads = new Map();
+    this.requestedUrls = new Set();
+    this.seenUrls = new Set();
+    this.retriedUrls = new Set();
+    this.downloadBound = false;
+    this.publishedDownloads = { policy: false, invoice: false };
   }
 
   getState() {
@@ -176,6 +157,10 @@ export class BulinsController {
       context: this.context,
       startUrl: BULINS_START_URL,
       lastRecord: this.lastRecord(),
+      issued: this.issued,
+      completed: this.completed,
+      nonTurk: this.nonTurk,
+      downloads: this.downloadSummary(),
     };
   }
 
@@ -186,6 +171,295 @@ export class BulinsController {
       if (record && Object.keys(record).length) return record;
     }
     return {};
+  }
+
+  // Every page of the visit folded into one record: the vehicle type comes
+  // from VehicleStep and the contract dates from BorderStep, so the newest
+  // record alone would lose half of what the app needs.
+  visitRecord() {
+    return mergeVisitRecords(
+      this.lastSnapshots.map((entry) => entry && entry.record)
+    );
+  }
+
+  // Which of the two PDFs of this visit are already downloaded. A file the
+  // watcher accepted counts just like a Chromium download that reported
+  // "completed": either source alone is proof enough for the button.
+  downloadSummary() {
+    const summary = { policy: false, invoice: false, count: 0 };
+    for (const entry of this.downloads.values()) {
+      if (!entry || !entry.completed) continue;
+      if (entry.isPolicy) summary.policy = true;
+      else summary.invoice = true;
+    }
+    summary.count = (summary.policy ? 1 : 0) + (summary.invoice ? 1 : 0);
+    return summary;
+  }
+
+  // Tell the view what is downloaded, so its "Mark as completed" button can
+  // enable itself live. Only a real change is sent.
+  publishDownloads() {
+    const summary = this.downloadSummary();
+    const last = this.publishedDownloads || {};
+    if (summary.policy === last.policy && summary.invoice === last.invoice) {
+      return summary;
+    }
+    this.publishedDownloads = summary;
+    const wc = this.view && this.view.webContents;
+    if (wc && !wc.isDestroyed()) {
+      try {
+        wc.send("BulinsDownloadState", summary);
+      } catch (err) {
+        console.error("[Bulins] failed to send the download state:", err);
+      }
+    }
+    return summary;
+  }
+
+  // The watcher accepted one of the visit's PDFs (see ScanDesktopPdfsOnce in
+  // main.js). This is the second, independent proof that the file is here.
+  noteDesktopFile(filename, isPolicy) {
+    const name = String(filename || "").trim();
+    if (!name) return this.downloadSummary();
+    const key = `desktop:${name}`;
+    const entry = this.downloads.get(key) || {
+      filename: name,
+      isPolicy: false,
+      completed: false,
+      state: "desktop",
+    };
+    entry.isPolicy = Boolean(isPolicy);
+    entry.completed = true;
+    this.downloads.set(key, entry);
+    this.log(
+      "[Bulins]",
+      `watcher has "${name}" (${entry.isPolicy ? "policy" : "invoice"}).`
+    );
+    return this.publishDownloads();
+  }
+
+  // The office's non-Turk tick from the portal's client page. It is carried
+  // with the flow and applied to the form (and to the auto-save's price).
+  setNonTurk(value) {
+    this.nonTurk = value === true;
+    if (this.context) this.context.nonTurk = this.nonTurk;
+    this.log("[Bulins]", `non-Turk: ${this.nonTurk ? "yes" : "no"}`);
+    return { ok: true, nonTurk: this.nonTurk };
+  }
+
+  // The worker pressed "Mark as completed". Only a visit where the portal
+  // confirmed the save AND both PDFs are here may finish.
+  complete() {
+    if (!this.isOpen) {
+      return { ok: false, error: "The Bulins view is not open." };
+    }
+    if (!this.issued) {
+      return {
+        ok: false,
+        error: "The policy has not been saved on the portal yet.",
+      };
+    }
+    const summary = this.downloadSummary();
+    if (summary.count < 2) {
+      return {
+        ok: false,
+        error: `The two PDFs are not downloaded yet (${summary.count}/2).`,
+      };
+    }
+    this.completed = true;
+    this.log(
+      "[Bulins]",
+      `completed by the worker (${summary.count}/2 PDFs downloaded).`
+    );
+    this.close("completed");
+    return { ok: true };
+  }
+
+  // Where a PDF from the portal is saved: the Desktop, because that is where
+  // the Desktop watcher looks. The policy's name carries its number, so an
+  // existing same-named file is replaced rather than suffixed (" (2)" would
+  // break extractPolicyNumber); the invoice's upload id is unique.
+  downloadTarget(filename) {
+    let dir = "";
+    try {
+      dir = app.getPath("desktop");
+    } catch (err) {
+      console.error("[Bulins] could not resolve the Desktop:", err);
+      return "";
+    }
+    const safe = path
+      .basename(String(filename || "policy.pdf"))
+      // Windows refuses these in a name; the portal's own names never carry
+      // them, but a broken response must not make the save path fail.
+      .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_");
+    if (!safe || safe === "." || safe === "..") return "";
+    const target = path.join(dir, safe);
+    if (isPolicyPdfName(safe) && fs.existsSync(target)) {
+      try {
+        fs.rmSync(target, { force: true });
+      } catch (err) {
+        console.error("[Bulins] could not replace the old policy PDF:", err);
+      }
+    }
+    return target;
+  }
+
+  // Ask the portal for one of its two PDFs (the overlay found the link on the
+  // saved page). downloadURL goes through the session's download manager, so
+  // the file is written where handleDownload puts it - no navigation, no
+  // "Save as" dialog.
+  download(url) {
+    const wc = this.view && this.view.webContents;
+    if (!wc || wc.isDestroyed()) {
+      return { ok: false, error: "The Bulins view is not open." };
+    }
+    const target = String(url || "").trim();
+    if (!/^https?:/i.test(target)) {
+      return { ok: false, error: "Not a web address." };
+    }
+    if (this.requestedUrls.has(target) || this.seenUrls.has(target)) {
+      return { ok: true, duplicate: true };
+    }
+    this.requestedUrls.add(target);
+    try {
+      wc.downloadURL(target);
+    } catch (err) {
+      this.requestedUrls.delete(target);
+      return { ok: false, error: String((err && err.message) || err) };
+    }
+    this.log("[Bulins]", `asked the portal for ${target}`);
+    return { ok: true };
+  }
+
+  // The portal's own "the insurance was successfully saved" page. It is the
+  // start of the end of the visit: main starts watching the Desktop for the
+  // two PDFs (and printing them for a walk-in) and the page is re-drawn with
+  // the "Mark as completed" button.
+  handleSavedPage(url) {
+    if (this.issued || !isPortalSavedUrl(url)) return;
+    this.issued = true;
+    this.issuedAt = Date.now();
+    this.log(
+      "[Bulins]",
+      "the portal saved the policy; waiting for the two PDFs."
+    );
+    try {
+      this.onSavedPage({
+        mode: this.context && this.context.mode ? this.context.mode : "walkin",
+        issuedAt: this.issuedAt,
+      });
+    } catch (err) {
+      console.error("[Bulins] saved-page handler failed:", err);
+    }
+    this.publishDownloads();
+    this.injectOverlay({ fill: false, ready: true });
+  }
+
+  // One PDF downloaded by the portal. Everything is written to the Desktop, so
+  // the same watcher that reads the numbers and prints the walk-in copies sees
+  // it - whatever the machine's default download folder is and whoever
+  // clicked the link.
+  handleDownload(item) {
+    if (!item) return;
+    let filename = "policy.pdf";
+    try {
+      filename = String(item.getFilename() || filename);
+    } catch (err) {
+      // Keep the fallback name.
+    }
+    if (path.extname(filename).toLowerCase() !== ".pdf") return;
+
+    let url = "";
+    try {
+      url = String(item.getURL() || "");
+    } catch (err) {
+      url = "";
+    }
+    if (url && this.seenUrls.has(url)) {
+      // The worker clicked the link our overlay already asked for (or clicked
+      // it twice): the first file is here, a second copy would be printed too.
+      try {
+        item.cancel();
+      } catch (err) {
+        // Already gone.
+      }
+      this.log("[Bulins]", `ignored a duplicate download of "${filename}".`);
+      return;
+    }
+    if (url) this.seenUrls.add(url);
+
+    const isPolicy = isPolicyPdfName(filename);
+    // Only the files downloaded AFTER the portal confirmed the save are the
+    // issued policy and its payment slip. A preview ("ПРЕГЛЕД") downloaded on
+    // an earlier page is still sent to the Desktop (it is the worker's file) but
+    // it must never make the completion button light up.
+    const counted = this.issued === true;
+    const target = this.downloadTarget(filename);
+    if (target) {
+      try {
+        item.setSavePath(target);
+      } catch (err) {
+        console.error("[Bulins] could not set the download path:", err);
+      }
+    }
+
+    if (!counted) {
+      this.log(
+        "[Bulins]",
+        `"${filename}" was downloaded before the policy was saved; not counted.`
+      );
+      return;
+    }
+
+    const key = url || `file:${filename}`;
+    const entry = {
+      url,
+      filename,
+      isPolicy,
+      savePath: target,
+      state: "started",
+      completed: false,
+    };
+    this.downloads.set(key, entry);
+    this.log(
+      "[Bulins]",
+      `downloading "${filename}" (${isPolicy ? "policy" : "invoice"}).`
+    );
+
+    item.once("done", (_event, state) => {
+      entry.state = String(state || "");
+      if (state === "completed") {
+        try {
+          const saved = entry.savePath || item.getSavePath();
+          const stat = fs.statSync(saved);
+          entry.savePath = saved;
+          entry.size = stat.size;
+        } catch (err) {
+          // The size is only for the log; the file is still there.
+        }
+        entry.completed = true;
+        this.log(
+          "[Bulins]",
+          `downloaded "${filename}"${entry.size ? ` (${entry.size} bytes)` : ""}.`
+        );
+        this.publishDownloads();
+        return;
+      }
+
+      this.log("[Bulins]", `download of "${filename}" ended as "${state}".`);
+      if (!url || this.retriedUrls.has(url)) return;
+      // One retry: a dropped connection or a stray cancel must not leave the
+      // visit without a PDF. The URL leaves `seenUrls` first, or the retry
+      // would be treated as a duplicate and cancelled.
+      this.retriedUrls.add(url);
+      this.seenUrls.delete(url);
+      try {
+        this.view.webContents.downloadURL(url);
+        this.log("[Bulins]", `retrying "${filename}".`);
+      } catch (err) {
+        console.error("[Bulins] could not retry the download:", err);
+      }
+    });
   }
 
   // Open the form for a flow that already did its own checks: the email
@@ -230,11 +504,29 @@ export class BulinsController {
       return { action: "deny" };
     });
 
+    // Every PDF the portal downloads is written to the Desktop and tracked
+    // here: that is both what makes the paper come out while the site is still
+    // open (the main-process flow watch prints it) and the live signal for the
+    // "Mark as completed" button.
+    if (!this.downloadBound) {
+      this.downloadBound = true;
+      try {
+        wc.session.on("will-download", (_event, item) =>
+          this.handleDownload(item)
+        );
+      } catch (err) {
+        console.error("[Bulins] could not watch the downloads:", err);
+      }
+    }
+
     // Every finished page is typed into: moving forward, back, or to a page the
     // portal has redrawn fills its empty inputs again, so the worker never has
     // to retype what the app already knows. A corrected value is non-empty and
     // is never overwritten (see the injected script in ./bulinsFields.js).
     wc.on("did-finish-load", () => {
+      // The portal's "policy saved" page is the start of the end of the visit:
+      // it starts the walk-in print watch and draws the completion button.
+      this.handleSavedPage(wc.getURL());
       this.injectOverlay({ fill: this.hasFillValues(), ready: true });
       this.scrape();
     });
@@ -246,7 +538,11 @@ export class BulinsController {
       this.injectOverlay({ fill: false, ready: false });
     });
     wc.on("did-navigate", (_event, url) => {
-      console.log(`[Bulins] navigated to ${url}`);
+      // The save confirmation is a navigation of its own: detect it before the
+      // page finishes loading, so the Desktop watch starts before the two
+      // downloads it is waiting for.
+      this.handleSavedPage(url);
+      this.log("[Bulins]", `navigated to ${url}`);
     });
     wc.on("did-fail-load", (_event, errorCode, errorDescription, url) => {
       console.error(
@@ -308,10 +604,21 @@ export class BulinsController {
 
     this.context =
       context && typeof context === "object" ? context : { mode: "walkin" };
+    this.context.nonTurk = this.context.nonTurk === true;
 
     // A new visit: a record from the previous one (the worker went back to the
-    // portal from the form) must not come back if this visit produced none.
+    // portal from the form) must not come back if this visit produced none -
+    // and neither may the previous visit's end state or downloads.
     this.lastSnapshots = [];
+    this.issued = false;
+    this.completed = false;
+    this.issuedAt = 0;
+    this.nonTurk = this.context.nonTurk;
+    this.downloads = new Map();
+    this.requestedUrls = new Set();
+    this.seenUrls = new Set();
+    this.retriedUrls = new Set();
+    this.publishedDownloads = { policy: false, invoice: false };
 
     const view = this.ensureView();
     if (!this.isOpen) {
@@ -345,11 +652,18 @@ export class BulinsController {
     }
     // The page under the view decides what happens next (the form, the request
     // lease, the scan file), so it gets the context back with what the form
-    // itself produced.
+    // itself produced: every page of the visit folded into one record, whether
+    // the portal confirmed the save, and the office's non-Turk tick.
     const context = { ...(this.context || {}) };
-    context.record = this.lastRecord();
+    context.record = this.visitRecord();
+    context.issued = this.issued;
+    context.completed = this.completed;
+    context.nonTurk = this.nonTurk;
     this.context = null;
-    console.log(`[Bulins] closed (${reason || "user"})`);
+    this.log(
+      "[Bulins]",
+      `closed (${reason || "user"}${context.completed ? ", completed" : ""}).`
+    );
     this.onClosed(context);
   }
 
@@ -366,7 +680,12 @@ export class BulinsController {
     const wc = this.view && this.view.webContents;
     if (!wc || wc.isDestroyed()) return;
 
-    const payload = overlayPayload(this.context || {}, { fill, ready });
+    const payload = overlayPayload(this.context || {}, {
+      fill,
+      ready,
+      issued: this.issued,
+      downloads: this.downloadSummary(),
+    });
     wc.executeJavaScript(
       OVERLAY_SCRIPT.replace("__PAYLOAD__", JSON.stringify(payload)),
       true

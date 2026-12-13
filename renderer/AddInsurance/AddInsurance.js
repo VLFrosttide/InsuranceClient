@@ -157,6 +157,21 @@ const OpenedFromEmail = !!PendingEmail;
 // Same for a broker request (BrokerClient).
 const OpenedFromRequest = !!PendingRequest;
 
+// The walk-in auto-save: set by the dashboard when the worker pressed "Mark as
+// completed" on the portal's saved page with both PDFs downloaded. This page
+// then saves the policy with the tariff price and cash (see setupAutoSave) and
+// lands on the dashboard; anything it cannot determine exactly shows the
+// pre-filled form instead, never a guessed price.
+const AUTO_SAVE = (() => {
+  try {
+    const wanted = localStorage.getItem("autoSaveInsurance") === "1";
+    localStorage.removeItem("autoSaveInsurance");
+    return wanted;
+  } catch (err) {
+    return false;
+  }
+})();
+
 // ---------------------------------------------------------------------------
 // The request while the form is open
 // ---------------------------------------------------------------------------
@@ -2204,6 +2219,11 @@ function startDesktopPdfWatch() {
       // apart later without one changing the other.
       mode: OpenedFromRequest ? "request" : OpenedFromEmail ? "email" : "walkin",
     })
+    .then((result) => {
+      // A walk-in's PDFs are read while the worker is still on the portal (the
+      // flow watch); attaching to it hands over the values it already found.
+      if (result && result.fields) applyPdfFields(result.fields);
+    })
     .catch((err) => {
       console.error("[DesktopPdfWatch] Failed to start watching the Desktop:", err);
     });
@@ -3003,6 +3023,13 @@ function applyBulinsPrefill(record, suspicious = []) {
     if (String(input.value || "").trim()) continue;
     if (!writeBulinsValue(input, value)) continue;
     if (suspicious.includes(BULINS_PREFILL_KEYS[id])) markScanSuspect(input);
+    // The numbers the policy was printed with also sit in the two PDFs, and
+    // those are authoritative: mark a prefilled number as "ours" so a PDF value
+    // read a moment later may correct it (autoFillNumber only overwrites what
+    // it wrote itself).
+    if (BULINS_NUMBER_INPUTS.has(id)) {
+      autoFilledNumbers.set(id, stripWhitespace(input.value));
+    }
   }
   if (typeof autofillPrice === "function") autofillPrice();
 }
@@ -3307,11 +3334,21 @@ function setupBulinsCloseWatcher() {
 // ---------------------------------------------------------------------------
 // Form helpers
 // ---------------------------------------------------------------------------
+// The walk-in auto-save hides the form while it works (see setupAutoSave). Every
+// validation error goes through setMessage, so that is where a hidden form is
+// brought back with the reason the save stopped.
+let autoSaveReveal = null;
+
+function revealAutoSaveForm(messageKey) {
+  if (typeof autoSaveReveal === "function") autoSaveReveal(messageKey);
+}
+
 function setMessage(text, isError) {
   if (!DisplayMsg) return;
   DisplayMsg.textContent = text;
   DisplayMsg.className = isError ? "error" : "success";
   DisplayMsg.style.color = "";
+  if (isError) revealAutoSaveForm();
 }
 
 function clearForm() {
@@ -3346,6 +3383,8 @@ async function goBack() {
   // dashboard (and the broker) may offer it again.
   releaseRequestClaim();
   stopDesktopPdfWatch();
+  // No portal may be left over the dashboard on the way back either.
+  await closeBulinsPortal();
   await new Promise((r) => setTimeout(r, 120));
   clearPendingEmail();
   window.bridge.LoadNewPage("renderer/WorkPage/WorkPage.html");
@@ -3387,6 +3426,10 @@ ClearButton.addEventListener("click", async () => {
 
 // Set once a successful save starts navigating back to the dashboard.
 let redirecting = false;
+// Set when an auto-save's submit handler really starts: a stuck native
+// validation (which never fires "submit") must reveal the form instead of
+// leaving the panel up for ever.
+let autoSaveSubmitStarted = false;
 // Set with `redirecting`: a BulinsClosed event (our own defensive close
 // included) must not re-apply a portal result over a policy that is saved and
 // whose page is on its way out.
@@ -3417,6 +3460,7 @@ const OUTBOX_WAIT_MS = 20000;
 
 InsuranceForm.addEventListener("submit", async function (e) {
   e.preventDefault();
+  autoSaveSubmitStarted = true;
 
   const FormObject = {};
   for (const el of FormInputArray) {
@@ -3731,8 +3775,22 @@ InsuranceForm.addEventListener("submit", async function (e) {
       // the worker acknowledges before leaving. A queued one keeps the old
       // hand-over toast for the dashboard (it is not saved yet).
       try {
-        if (savedNow) localStorage.removeItem("flashToast");
-        else localStorage.setItem("flashToast", JSON.stringify(flash));
+        if (savedNow && AUTO_SAVE) {
+          // The worker completed a walk-in on the portal and asked for the
+          // dashboard: the confirmation is the toast the dashboard shows when
+          // it loads (no extra click on the way).
+          localStorage.setItem(
+            "flashToast",
+            JSON.stringify({
+              text: fmt(t("add.autoSaved"), { n: blancNumber }),
+              type: "success",
+            })
+          );
+        } else if (savedNow) {
+          localStorage.removeItem("flashToast");
+        } else {
+          localStorage.setItem("flashToast", JSON.stringify(flash));
+        }
       } catch (err) {
         console.error("Failed to store flash toast:", err);
       }
@@ -3752,19 +3810,24 @@ InsuranceForm.addEventListener("submit", async function (e) {
         return;
       }
 
-      if (savedNow) {
+      if (savedNow && !AUTO_SAVE) {
         // The server has the row: confirm it before the dashboard appears. A
         // return email that failed is reported in the same dialog - the policy
-        // itself IS saved.
-        await appAlert(
-          replyError
-            ? flash.text
-            : fmt(t("add.savedBody"), { n: blancNumber }),
-          {
-            title: t("add.savedTitle"),
-            tone: replyError ? "error" : "success",
-          }
-        );
+        // itself IS saved. A dialog that cannot be shown must never keep the
+        // worker on a page whose policy is already saved.
+        try {
+          await appAlert(
+            replyError
+              ? flash.text
+              : fmt(t("add.savedBody"), { n: blancNumber }),
+            {
+              title: t("add.savedTitle"),
+              tone: replyError ? "error" : "success",
+            }
+          );
+        } catch (err) {
+          console.error("Could not show the saved dialog:", err);
+        }
       }
 
       window.bridge.LoadNewPage("renderer/WorkPage/WorkPage.html");
@@ -4220,6 +4283,151 @@ function leaveCertificateMode() {
 }
 
 // The injected panel's own words, in the worker's language.
+// ---------------------------------------------------------------------------
+// Walk-in auto-save
+// ---------------------------------------------------------------------------
+// The portal's saved page has one explicit exit: "Mark as completed", enabled
+// only once both PDFs are downloaded. The dashboard then opens this page with
+// AUTO_SAVE set, and the policy is saved here with the tariff price and cash -
+// no form for the worker to fill in.
+//
+// The save only runs when everything it needs is KNOWN: the two numbers out of
+// the PDFs, the contract's start day, duration and vehicle type out of the
+// portal, and a tariff for them. If any of that is missing, the pre-filled
+// form is shown with the reason instead - never a guessed price.
+function setupAutoSave() {
+  if (!AUTO_SAVE || OpenedFromEmail || OpenedFromRequest) return;
+  const layout = document.getElementById("AddInsuranceLayout");
+  const form = document.getElementById("InsuranceForm");
+  if (!layout || !form) return;
+
+  form.style.display = "none";
+
+  const panel = el("section", null, {
+    id: "AutoSavePanel",
+    class: "auto-save-panel",
+  });
+  panel.appendChild(el("h2", t("add.autoSaveTitle")));
+  const status = el("p", t("add.autoSaveWaitingPdf"), {
+    class: "muted auto-save-status",
+  });
+  panel.appendChild(status);
+  const actions = el("div", null, { class: "auto-save-actions" });
+  const manual = el("button", t("add.autoSaveManual"), {
+    type: "button",
+    class: "secondary small",
+  });
+  actions.appendChild(manual);
+  panel.appendChild(actions);
+  layout.insertBefore(panel, form);
+
+  let revealed = false;
+  autoSaveReveal = (messageKey) => {
+    if (revealed) return;
+    revealed = true;
+    if (panel.parentNode) panel.parentNode.removeChild(panel);
+    form.style.display = "";
+    // Save was disabled for the auto-submit; a native validation that stopped
+    // the submit (or any other reason) must leave the worker a working button.
+    if (SubmitFormButton) SubmitFormButton.disabled = false;
+    if (messageKey) setMessage(t(messageKey), true);
+  };
+  // The worker can always stop waiting and finish the policy by hand.
+  manual.addEventListener("click", () => revealAutoSaveForm());
+
+  const facts = portalPolicyFacts((BulinsPrefill && BulinsPrefill.fields) || {});
+  const deadline = Date.now() + 25000;
+
+  // Put a value into one of the form's own selects. The facts were validated
+  // against the same option values, so a missing option means the form changed
+  // and the worker should check it.
+  const applyOption = (input, value) => {
+    if (!input || !value) return false;
+    const option = Array.from(input.options || []).find(
+      (item) => String(item.value) === String(value)
+    );
+    if (!option) return false;
+    input.value = option.value;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    return true;
+  };
+
+  const tick = () => {
+    if (revealed) return;
+    if (!facts.ok) {
+      revealAutoSaveForm("add.autoSaveNoFacts");
+      return;
+    }
+
+    const policyInput = document.getElementById("PolicyNumberInput");
+    const blancInput = document.getElementById("BlancNumberInput");
+    const carInput = document.getElementById("CarNumberInput");
+    const policyNumber = normalizePolicyNumber(policyInput ? policyInput.value : "");
+    const blancNumber = normalizePolicyNumber(blancInput ? blancInput.value : "");
+    const carNumber = String(carInput ? carInput.value : "").trim();
+
+    if (policyNumber.length !== 8 || blancNumber.length !== 6 || !carNumber) {
+      status.textContent = t("add.autoSaveWaitingPdf");
+      if (Date.now() > deadline) {
+        revealAutoSaveForm("add.autoSaveTimeout");
+        return;
+      }
+      setTimeout(tick, 250);
+      return;
+    }
+    if (pricingLoading) {
+      status.textContent = t("add.autoSaveWaitingPrice");
+      if (Date.now() > deadline) {
+        revealAutoSaveForm("add.autoSaveTimeout");
+        return;
+      }
+      setTimeout(tick, 250);
+      return;
+    }
+
+    // The issued policy's own facts, in the form's values: its first day, its
+    // duration and its vehicle type. Cash is the worker's standing default for
+    // a walk-in (the form opens with it ticked); the non-Turk tax comes from
+    // the tick the worker put on the portal's client page.
+    const durationOk = applyOption(DurationInput, facts.durationOption);
+    const typeOk = applyOption(AutoTypeInput, facts.autoType);
+    applyOption(CurrencyInput, facts.currency);
+    if (StartDateInput) StartDateInput.value = facts.startDate;
+    if (CashInput) CashInput.checked = true;
+    if (CardFeeInput) CardFeeInput.checked = false;
+    if (NonTurkInput) {
+      NonTurkInput.checked = Boolean(BulinsPrefill && BulinsPrefill.nonTurk === true);
+    }
+    syncCardFeeState();
+    autofillPrice();
+
+    if (!durationOk || !typeOk || currentTotalPrice() === null) {
+      revealAutoSaveForm("add.autoSaveNoPrice");
+      return;
+    }
+
+    status.textContent = t("add.autoSaveSaving");
+    SubmitFormButton.disabled = true;
+    InsuranceForm.requestSubmit();
+    // A native constraint that never fires "submit" (an unexpected required
+    // field) leaves the flag false: show the form rather than wait for ever.
+    setTimeout(() => {
+      if (!revealed && !autoSaveSubmitStarted) {
+        revealAutoSaveForm("add.autoSaveTimeout");
+      }
+    }, 4000);
+    // The submit handler navigates on success and calls setMessage (which
+    // reveals this form) on every failure. This only catches a save that never
+    // reaches either.
+    setTimeout(() => {
+      if (!revealed && !savedAndLeaving) {
+        revealAutoSaveForm("add.autoSaveTimeout");
+      }
+    }, 30000);
+  };
+  tick();
+}
+
 function bulinsLabels() {
   return {
     title: t("bulinsScan.title"),
@@ -4231,6 +4439,12 @@ function bulinsLabels() {
     show: t("bulinsScan.show"),
     prev: t("bulinsScan.prev"),
     next: t("bulinsScan.next"),
+    saved: t("bulinsScan.saved"),
+    complete: t("bulinsScan.complete"),
+    completeHint: t("bulinsScan.completeHint"),
+    completeReady: t("bulinsScan.completeReady"),
+    completeWaiting: t("bulinsScan.completeWaiting"),
+    nonTurk: t("add.nonTurk"),
   };
 }
 
@@ -4255,6 +4469,12 @@ if (BulinsPrefill && !OpenedFromEmail) {
     BulinsPrefill.fields || BulinsPrefill,
     Array.isArray(BulinsPrefill.suspicious) ? BulinsPrefill.suspicious : []
   );
+  // The office's non-Turk tick from the portal's client page. It changes the
+  // price (+5 € / +200 TRY), so the total is recalculated.
+  if (!OpenedFromRequest && BulinsPrefill.nonTurk === true && NonTurkInput) {
+    NonTurkInput.checked = true;
+    onFeeChange();
+  }
 }
 // With the form filled in, its values are the base of the next portal visit, and
 // the header gets the way back to the portal (see setupBulinsSwitch).
@@ -4262,6 +4482,9 @@ setupBulinsSwitch();
 setupEmailSocket();
 setupPresenceSocket();
 startDesktopPdfWatch();
+// A walk-in the worker completed on the portal saves itself from this page (no
+// form), then goes back to the dashboard.
+setupAutoSave();
 
 // A page unload (back button, save, or any other navigation away from the
 // form) must never leave the Desktop watcher running in the main process, and
@@ -4270,4 +4493,6 @@ startDesktopPdfWatch();
 window.addEventListener("pagehide", () => {
   stopDesktopPdfWatch();
   releaseRequestClaim();
+  // A page that goes away must not leave the portal over the next one.
+  void closeBulinsPortal();
 });

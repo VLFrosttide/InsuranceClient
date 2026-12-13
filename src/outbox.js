@@ -498,12 +498,15 @@ export class Outbox {
   }
 
   async drop(meta) {
-    this.items = this.items.filter((m) => m !== meta);
+    // Remove the files BEFORE the item leaves the queue: a caller (and the
+    // tests) may take "the item is gone" to mean "the disk is clean", so the
+    // unlink must not still be in flight.
     try {
       await this.removeFiles(meta.id);
     } catch (err) {
       this.log.error(`[Outbox] Failed to delete ${meta.id}:`, err);
     }
+    this.items = this.items.filter((m) => m !== meta);
     this.emit();
   }
 

@@ -777,3 +777,26 @@ button.reply-button.reply-empty:hover {
    whole thread underneath itself (see .conversation-history), so a second copy
    here would only repeat the same words on one screen. */
 
+
+/* Walk-in auto-save: the panel shown while the app finishes the policy the
+   portal issued (see setupAutoSave in AddInsurance.js). The form itself stays
+   hidden until the save or a fallback needs it. */
+.auto-save-panel {
+  max-width: 560px;
+  margin: 48px auto;
+  padding: 22px 26px;
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+.auto-save-panel h2 {
+  margin: 0 0 10px;
+}
+.auto-save-status {
+  margin: 0 0 16px;
+}
+.auto-save-actions {
+  display: flex;
+  justify-content: flex-end;
+}

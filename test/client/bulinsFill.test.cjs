@@ -290,6 +290,42 @@ function fakePage() {
     new Function(script);
   });
 
+  await check("the saved page offers a completion button, disabled at 0/2", async () => {
+    const page = fakePage();
+    // The real page has timers; the script uses one to keep asking the portal
+    // for its two print links. A stub keeps the test process free of a live
+    // interval.
+    page.sandbox.setInterval = () => 1;
+    page.sandbox.clearInterval = () => {};
+    page.sandbox.window.bulinsBridge = {
+      onDownloads: () => () => {},
+      complete: () => {},
+      download: () => {},
+    };
+
+    const script = OVERLAY_SCRIPT.replace(
+      "__PAYLOAD__",
+      JSON.stringify(
+        overlayPayload(
+          {},
+          {
+            fill: false,
+            ready: true,
+            issued: true,
+            downloads: { policy: false, invoice: false },
+          }
+        )
+      )
+    );
+    vm.runInNewContext(script, page.sandbox);
+
+    const button = page.document.getElementById("completeButton");
+    ok(button, "the completion button exists");
+    eq(button.disabled, true, "it is disabled until both PDFs are here");
+    const hint = page.document.getElementById("completeHint");
+    ok(hint && String(hint.textContent).includes("0/2"), "the count starts at 0/2");
+  });
+
   await check("the values are typed in, and only the odd one is outlined", async () => {
     const page = fakePage();
     const plate = page.makeInput("(A) PLAKA");

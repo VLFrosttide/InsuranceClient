@@ -69,7 +69,23 @@ const DEFAULT_LABELS = {
   show: "Покажи инфо / Show info",
   prev: "Предишна страница / Previous page",
   next: "Следваща страница / Next page",
+  saved: "✓ Полицата е записана / Policy saved",
+  complete: "Маркирай като завършена / Mark as completed",
+  completeHint: "Изтеглени PDF: {n}/2",
+  completeReady: "Двата PDF са изтеглени / Both PDFs are downloaded",
+  completeWaiting: "Изтегли двата PDF първо / Download the two PDFs first",
+  nonTurk: "Не-турчин (+5 €) / Non-Turk (+5 €)",
 };
+
+// The portal's own "the policy was successfully saved" page. It offers the two
+// PDFs (the policy itself and the payment slip); our explicit "Mark as
+// completed" button belongs there, and the app starts watching for those two
+// downloads as soon as it is seen.
+export const BULINS_SAVED_URL_PATTERN = /\/ims\/tpl\/BorderStatusStep-Save\.isc/i;
+
+export function isPortalSavedUrl(url) {
+  return BULINS_SAVED_URL_PATTERN.test(String(url || ""));
+}
 
 // The country a border policy is written for, used only while the portal's
 // country field is still empty. A value from a scan, a request or the worker
@@ -78,7 +94,10 @@ export const DEFAULT_COUNTRY = "Турция";
 
 // Everything the injected script needs, as plain JSON. Exported so the payload
 // shape can be checked without Electron.
-export function overlayPayload(context = {}, { fill = false, ready = true } = {}) {
+export function overlayPayload(
+  context = {},
+  { fill = false, ready = true, issued = false, downloads = null } = {}
+) {
   const source = context && typeof context === "object" ? context : {};
   return {
     // "email" | "walkin" | "request": a broker request opens with its info
@@ -96,6 +115,15 @@ export function overlayPayload(context = {}, { fill = false, ready = true } = {}
     // defaults are applied then, not while the portal is still building its
     // form (an own start-up handler could reset a checkbox we ticked).
     ready: Boolean(ready),
+    // True on the portal's "policy saved" page: the bar offers the explicit
+    // "Mark as completed" button, enabled once both PDFs are downloaded.
+    issued: Boolean(issued),
+    downloads: {
+      policy: Boolean(downloads && downloads.policy),
+      invoice: Boolean(downloads && downloads.invoice),
+    },
+    // The office's own non-Turk tick, kept for the whole visit.
+    nonTurk: source.nonTurk === true,
     // The values the page should never be left without, applied only where
     // the field is still empty.
     defaults: { country: DEFAULT_COUNTRY },
@@ -841,6 +869,25 @@ export const OVERLAY_SCRIPT = String.raw`
         list.appendChild(empty);
       }
 
+      // The office's own non-Turk tick, shown on every page so it can be
+      // checked before finishing. The tick itself lives on the client page (see
+      // the block after this one); this is only its mirror.
+      var flagRow = document.createElement("div");
+      flagRow.style.cssText =
+        "display:flex;gap:8px;align-items:center;padding:6px 10px;" +
+        "border-top:1px solid #2a303a;";
+      var flagLabel = document.createElement("span");
+      flagLabel.textContent = PAYLOAD.labels.nonTurk;
+      flagLabel.style.cssText =
+        "color:#9aa3b2;font-size:11px;text-transform:uppercase;flex:1;";
+      var flagValue = document.createElement("span");
+      flagValue.style.cssText = "font-weight:700;color:#8b949e;";
+      flagValue.textContent = PAYLOAD.nonTurk ? "✓" : "—";
+      flagRow.appendChild(flagLabel);
+      flagRow.appendChild(flagValue);
+      list.appendChild(flagRow);
+      shadow.__insuranceNonTurkValue = flagValue;
+
       var foot = document.createElement("div");
       foot.style.cssText =
         "display:flex;gap:6px;padding:8px 10px;border-top:1px solid #3a4250;";
@@ -930,6 +977,235 @@ export const OVERLAY_SCRIPT = String.raw`
       shadow.__insuranceNav = { prev: prevBtn, next: nextBtn, sync: syncNav };
       syncNav();
     }
+
+    // ------------------------------------------------------------------
+    // The office's own non-Turk tick, on the page that asks for the client's
+    // name, address and country. It is a REAL checkbox placed after the
+    // address, but with no name attribute: the portal never submits it. Its
+    // value goes to the app over the bridge and comes back with the payload on
+    // every page, so it survives navigation.
+    // ------------------------------------------------------------------
+    var nonTurkBox = document.getElementById("__insurance_nonturk__");
+    // The tick as this PAGE knows it: updated on every click, so a portal that
+    // redraws the client form does not lose it (the payload only carries the
+    // value the page opened with).
+    var nonTurkValue = Boolean(PAYLOAD.nonTurk);
+    var nonTurkPanelValue = shadow.__insuranceNonTurkValue || null;
+    var refreshNonTurkPanel = function () {
+      var checked =
+        nonTurkBox && nonTurkBox.isConnected !== false
+          ? nonTurkBox.checked === true
+          : nonTurkValue;
+      if (!nonTurkPanelValue) return;
+      nonTurkPanelValue.textContent = checked ? "✓" : "—";
+      nonTurkPanelValue.style.color = checked ? "#3fb950" : "#8b949e";
+    };
+    var ensureNonTurk = function () {
+      if (nonTurkBox && nonTurkBox.isConnected !== false) {
+        // Never reset a tick the worker has just made: the payload is the
+        // value the page OPENED with.
+        refreshNonTurkPanel();
+        return;
+      }
+      nonTurkBox = null;
+      var anchor = document.getElementById("border_ClientAddress");
+      if (!anchor || !anchor.parentNode) return;
+      var row = null;
+      try {
+        row = anchor.closest ? anchor.closest("tr") || anchor.parentNode : anchor.parentNode;
+      } catch (e) {
+        row = anchor.parentNode;
+      }
+      if (!row || !row.parentNode) return;
+
+      var wrap = document.createElement("div");
+      wrap.id = "__insurance_nonturk_row__";
+      wrap.style.cssText =
+        "margin:8px 0 4px;padding:6px 10px;background:#fff7e0;" +
+        "border:1px solid #d29922;border-radius:6px;";
+      var label = document.createElement("label");
+      label.style.cssText =
+        "display:flex;align-items:center;gap:8px;cursor:pointer;" +
+        "font:600 13px system-ui,-apple-system,Segoe UI,sans-serif;color:#6b4f00;";
+      var box = document.createElement("input");
+      box.type = "checkbox";
+      box.id = "__insurance_nonturk__";
+      // No name: the portal's form must never serialise this field.
+      box.checked = nonTurkValue;
+      box.style.cssText = "width:16px;height:16px;accent-color:#d29922;";
+      var text = document.createElement("span");
+      text.textContent = PAYLOAD.labels.nonTurk;
+      box.addEventListener("change", function () {
+        nonTurkValue = box.checked === true;
+        if (window.bulinsBridge && typeof window.bulinsBridge.nonTurk === "function") {
+          try {
+            window.bulinsBridge.nonTurk(nonTurkValue);
+          } catch (e) {}
+        }
+        refreshNonTurkPanel();
+      });
+      label.appendChild(box);
+      label.appendChild(text);
+      wrap.appendChild(label);
+      // A portal table row must stay a row: a bare <div> inside a <tbody> can
+      // render nowhere. The label is wrapped in one cell spanning the row.
+      if (String(row.tagName || "").toUpperCase() === "TR") {
+        var tr = document.createElement("tr");
+        var td = document.createElement("td");
+        try {
+          td.colSpan = 2;
+        } catch (e) {}
+        td.appendChild(wrap);
+        tr.appendChild(td);
+        row.parentNode.insertBefore(tr, row.nextSibling);
+      } else {
+        row.parentNode.insertBefore(wrap, row.nextSibling);
+      }
+      nonTurkBox = box;
+      refreshNonTurkPanel();
+    };
+    ensureNonTurk();
+
+    // ------------------------------------------------------------------
+    // The explicit end of the visit. On the portal's "policy saved" page the
+    // bar shows "Mark as completed"; it is disabled until BOTH PDFs (the
+    // policy and the payment slip) are downloaded. main sends the live count
+    // over BulinsDownloadState, and the worker's click is what closes the
+    // portal and hands the flow to the app.
+    // ------------------------------------------------------------------
+    var downloadState = shadow.__insuranceDownloads || {
+      policy: Boolean(PAYLOAD.downloads && PAYLOAD.downloads.policy),
+      invoice: Boolean(PAYLOAD.downloads && PAYLOAD.downloads.invoice),
+    };
+    shadow.__insuranceDownloads = downloadState;
+    var downloadCount = function () {
+      return (downloadState.policy ? 1 : 0) + (downloadState.invoice ? 1 : 0);
+    };
+    var completeBanner = shadow.getElementById("completeBanner");
+    var completeButton = shadow.getElementById("completeButton");
+    var completeHint = shadow.getElementById("completeHint");
+    var renderComplete = function () {
+      if (!completeBanner) return;
+      completeBanner.style.display = PAYLOAD.issued ? "block" : "none";
+      var count = downloadCount();
+      if (completeHint) {
+        completeHint.textContent =
+          count >= 2
+            ? PAYLOAD.labels.completeReady
+            : String(PAYLOAD.labels.completeHint || "{n}/2").replace(
+                "{n}",
+                String(count)
+              ) +
+              (PAYLOAD.labels.completeWaiting
+                ? " — " + PAYLOAD.labels.completeWaiting
+                : "");
+        completeHint.style.color = count >= 2 ? "#3fb950" : "#9aa3b2";
+      }
+      if (completeButton) {
+        completeButton.disabled = count < 2;
+        completeButton.style.opacity = count < 2 ? "0.55" : "1";
+        completeButton.style.cursor = count < 2 ? "default" : "pointer";
+      }
+    };
+    if (PAYLOAD.issued && !completeBanner) {
+      completeBanner = document.createElement("div");
+      completeBanner.id = "completeBanner";
+      completeBanner.style.cssText =
+        "position:fixed;top:10px;left:50%;transform:translateX(-50%);" +
+        "z-index:2147483647;min-width:360px;max-width:90vw;padding:12px 16px;" +
+        "background:#1e222a;border:1px solid #3a4250;border-radius:10px;" +
+        "box-shadow:0 8px 26px rgba(0,0,0,.5);" +
+        "font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#e8ecf3;";
+
+      var completeTitle = document.createElement("div");
+      completeTitle.textContent = PAYLOAD.labels.saved;
+      completeTitle.style.cssText =
+        "font-weight:700;color:#3fb950;margin-bottom:4px;";
+
+      completeHint = document.createElement("div");
+      completeHint.id = "completeHint";
+      completeHint.style.cssText =
+        "font-size:12px;color:#9aa3b2;margin-bottom:8px;";
+
+      completeButton = document.createElement("button");
+      completeButton.id = "completeButton";
+      completeButton.type = "button";
+      completeButton.textContent = PAYLOAD.labels.complete;
+      completeButton.style.cssText =
+        "width:100%;padding:10px 14px;background:#2ea043;color:#fff;border:none;" +
+        "border-radius:6px;font-size:14px;font-weight:700;cursor:pointer;";
+      completeButton.addEventListener("click", function () {
+        if (downloadCount() < 2) return;
+        if (window.bulinsBridge && typeof window.bulinsBridge.complete === "function") {
+          try {
+            window.bulinsBridge.complete();
+          } catch (e) {}
+        }
+      });
+
+      completeBanner.appendChild(completeTitle);
+      completeBanner.appendChild(completeHint);
+      completeBanner.appendChild(completeButton);
+      shadow.appendChild(completeBanner);
+    }
+
+    // The two "ФАЙЛ ЗА ПРИНТИРАНЕ" links on the saved page are the policy and
+    // the payment slip. The worker often forgets them, so the app asks for both
+    // as soon as the page is here; the button still waits for the files to
+    // really arrive (the live download state).
+    var requestedLinks = shadow.__insuranceDownloadLinks || {};
+    shadow.__insuranceDownloadLinks = requestedLinks;
+    var requestPrintLinks = function () {
+      if (!PAYLOAD.issued) return 0;
+      if (!window.bulinsBridge || typeof window.bulinsBridge.download !== "function") {
+        return 0;
+      }
+      var anchors = document.querySelectorAll ? document.querySelectorAll("a") : [];
+      var asked = 0;
+      for (var i = 0; i < anchors.length; i += 1) {
+        var anchor = anchors[i];
+        var title = "";
+        try {
+          title = anchor.getAttribute ? anchor.getAttribute("title") || "" : "";
+        } catch (e) {
+          title = "";
+        }
+        var text = norm((anchor.innerText || anchor.textContent || "") + " " + title);
+        if (text.indexOf("принтиране") === -1 && text.indexOf("print") === -1) {
+          continue;
+        }
+        var href = String(anchor.href || "");
+        if (!/^https?:/i.test(href) || requestedLinks[href]) continue;
+        requestedLinks[href] = true;
+        try {
+          window.bulinsBridge.download(href);
+        } catch (e) {}
+        asked += 1;
+      }
+      return asked;
+    };
+    if (PAYLOAD.issued) {
+      requestPrintLinks();
+      // The page may draw the links a moment after the document is ready.
+      var linkTries = 0;
+      var linkTimer = setInterval(function () {
+        linkTries += 1;
+        requestPrintLinks();
+        if (linkTries >= 8) clearInterval(linkTimer);
+      }, 700);
+    }
+
+    renderComplete();
+    if (window.bulinsBridge && typeof window.bulinsBridge.onDownloads === "function") {
+      try {
+        window.bulinsBridge.onDownloads(function (state) {
+          downloadState.policy = Boolean(state && state.policy);
+          downloadState.invoice = Boolean(state && state.invoice);
+          renderComplete();
+        });
+      } catch (e) {}
+    }
+
     if (PAYLOAD.fill) {
       runFill();
     } else {
@@ -944,6 +1220,10 @@ export const OVERLAY_SCRIPT = String.raw`
         applyDeclaration();
         applyCountryDefault();
       }
+      // The client page may be drawn a moment after the document is ready: the
+      // non-Turk tick belongs to it, so try again with the same passes the
+      // defaults use.
+      ensureNonTurk();
       if (shadow.__insuranceNav && shadow.__insuranceNav.sync) {
         shadow.__insuranceNav.sync();
       }

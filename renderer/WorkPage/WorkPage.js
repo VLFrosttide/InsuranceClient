@@ -1957,11 +1957,20 @@ function setupBulinsHandlers() {
     const prefill = {
       fields: { ...(context.fields || {}), ...(context.record || {}) },
       suspicious: Array.isArray(context.suspicious) ? context.suspicious : [],
+      // The office's own non-Turk tick from the portal's client page.
+      nonTurk: context.nonTurk === true,
     };
     try {
       localStorage.setItem("bulinsPrefill", JSON.stringify(prefill));
       if (context.scanFile) {
         localStorage.setItem("pendingScanFile", String(context.scanFile));
+      }
+      // A completed walk-in is finished by the form itself (tariff price, cash)
+      // and lands on the dashboard; any other close opens the usual form.
+      if (mode === "walkin" && context.completed === true) {
+        localStorage.setItem("autoSaveInsurance", "1");
+      } else {
+        localStorage.removeItem("autoSaveInsurance");
       }
       // The form starts the Desktop watcher when it loads, with the moment the
       // flow STARTED (the click, the scan) as the lower bound for "this
@@ -2159,6 +2168,12 @@ function bulinsLabels() {
     show: t("bulinsScan.show"),
     prev: t("bulinsScan.prev"),
     next: t("bulinsScan.next"),
+    saved: t("bulinsScan.saved"),
+    complete: t("bulinsScan.complete"),
+    completeHint: t("bulinsScan.completeHint"),
+    completeReady: t("bulinsScan.completeReady"),
+    completeWaiting: t("bulinsScan.completeWaiting"),
+    nonTurk: t("add.nonTurk"),
   };
 }
 
@@ -2219,6 +2234,7 @@ async function startScannedWalkIn(scan) {
     // into this form.
     localStorage.removeItem("bulinsPrefill");
     localStorage.removeItem("pendingScanFile");
+    localStorage.removeItem("autoSaveInsurance");
     localStorage.setItem("desktopPdfWatchSinceMs", String(Date.now()));
   } catch (err) {
     console.error("[Scans] Failed to clear the hand-off:", err);
@@ -16576,6 +16592,9 @@ function renderHeader() {
       // broker-requested one: make sure no leftover "pendingEmail" makes it
       // look like an email-sourced insurance.
       localStorage.removeItem("pendingEmail");
+      // An auto-save left behind by a form that was closed (or an app that was
+      // killed) belongs to the policy it was meant for, never to this one.
+      localStorage.removeItem("autoSaveInsurance");
       // Same for a broker REQUEST left behind by a form that was closed, or by
       // the app being killed while one was open. AddInsurance gives a request
       // precedence over everything else, so a stale one would fill this form

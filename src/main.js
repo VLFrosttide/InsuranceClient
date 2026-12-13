@@ -1627,6 +1627,9 @@ function SendDesktopPdfFields(watch, filename, bytes) {
       .map(([key, value]) => `${key}=${value}`)
       .join(", ")}`
   );
+  // A flow watch has no form listening yet; StartDesktopPdfWatch sends these
+  // buffered values when the form attaches.
+  if (watch.attached === false) return;
   if (win && !win.isDestroyed()) {
     win.webContents.send("DesktopPdfFields", found);
   }
@@ -1731,6 +1734,18 @@ async function ScanDesktopPdfsOnce({ final = false } = {}) {
       watch.foundPolicy = true;
     } else {
       watch.foundOther = true;
+    }
+
+    // A flow watch (the portal's saved page) reports the file to the controller:
+    // that is the watcher's half of "both PDFs are downloaded" and it enables
+    // the "Mark as completed" button even when Chromium's download manager
+    // reported nothing.
+    if (watch.flow === true && bulins) {
+      try {
+        bulins.noteDesktopFile(entry.name, isPolicyPdf);
+      } catch (err) {
+        console.error("[DesktopPdfWatch] Could not report the file:", err);
+      }
     }
 
     // Pre-fill the add-insurance form from the PDF that just arrived, in both
@@ -1890,7 +1905,16 @@ function EnqueueWalkInPrints(jobs, watch) {
 function CountWalkInPrint(watch) {
   if (watch !== DesktopPdfWatch || watch.mode !== "walkin") return;
   watch.printedCount += 1;
-  if (watch.printedCount >= 2) StopDesktopPdfWatch();
+  // A flow watch is kept until the form takes it over: it still holds the
+  // values read out of the PDFs, which the form needs when it loads. The same
+  // goes for a form's own watch lent to a visit ("Bulins →").
+  if (
+    watch.printedCount >= 2 &&
+    watch.attached !== false &&
+    watch.flow !== true
+  ) {
+    StopDesktopPdfWatch();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -2254,22 +2278,24 @@ function PrintDocument(base64, filename, ext = ".pdf", logTag = "[DesktopPdfWatc
   });
 }
 
-ipcMain.handle("StartDesktopPdfWatch", (event, sinceMs, options) => {
+// One Desktop watch, built in one place: the renderer's StartDesktopPdfWatch and
+// the walk-in flow watch (started from the portal's saved page) must agree on
+// every field.
+function CreateDesktopPdfWatch({ mode, sinceMs, flow = false, attached = true } = {}) {
   const dir = DesktopPdfDirectory();
-  if (!dir) return { ok: false };
+  if (!dir) return null;
 
-  const opts = options && typeof options === "object" ? options : {};
-  // Three modes: a walk-in prints both PDFs and keeps nothing; an email policy
-  // and a broker request attach both PDFs and print only the invoice. "request"
-  // is its own mode (not "email") so the two can drift apart later without one
-  // changing the other (see ScanDesktopPdfsOnce).
-  const mode =
-    opts.mode === "walkin" ? "walkin" : opts.mode === "request" ? "request" : "email";
-  const since = Number(sinceMs) || Date.now();
   StopDesktopPdfWatch();
+  const since = Number(sinceMs) || Date.now();
   DesktopPdfWatch = {
     mode,
     sinceMs: since,
+    // A "flow" watch belongs to the portal visit: it prints a walk-in's two
+    // PDFs while the worker is still on the site. `attached` stays false until
+    // the form loads and takes the same watch over (StartDesktopPdfWatch), so
+    // the values read out of the PDFs are kept for it.
+    flow: flow === true,
+    attached: attached !== false,
     timer: setInterval(ScanDesktopPdfs, 1000),
     // The Desktop as it is right now: anything in here predates the form and is
     // never touched (see desktopPdfBelongsToForm in ./desktopPdfWatch.js).
@@ -2296,15 +2322,88 @@ ipcMain.handle("StartDesktopPdfWatch", (event, sinceMs, options) => {
     fields: {},
   };
   console.log(
-    `[DesktopPdfWatch] Watching the Desktop (${mode} mode); ` +
+    `[DesktopPdfWatch] Watching the Desktop (${mode}${flow ? " flow" : ""} mode); ` +
       `${DesktopPdfWatch.existing.size} older PDF(s) ignored.`
   );
   LogPrint(
     "[DesktopPdfWatch]",
-    `Watching (${mode} mode) from ${new Date(since).toISOString()}; ` +
+    `Watching (${mode}${flow ? " flow" : ""} mode) from ${new Date(since).toISOString()}; ` +
       `${DesktopPdfWatch.existing.size} PDF(s) already there.`
   );
-  return { ok: true };
+  return DesktopPdfWatch;
+}
+
+// The portal has just confirmed the policy (BorderStatusStep-Save.isc). For a
+// walk-in, the two PDFs must come out while the worker is still on the site, so
+// the Desktop watch starts here - before the links are clicked. The snapshot is
+// taken now, on the saved page, so a preview PDF downloaded earlier is not
+// mistaken for the issued policy.
+function StartWalkInFlowPrintWatch(info) {
+  if (!info || info.mode !== "walkin") return;
+  // The form can open the portal again over itself ("Bulins →"). Its own watch
+  // is already printing and feeding the form, so it is only marked as the
+  // visit's watch (the controller then sees the files it claims); replacing it
+  // would cut off the form from the numbers read out of the PDFs.
+  if (
+    DesktopPdfWatch &&
+    DesktopPdfWatch.mode === "walkin" &&
+    DesktopPdfWatch.attached !== false
+  ) {
+    DesktopPdfWatch.flow = true;
+    LogPrint(
+      "[DesktopPdfWatch]",
+      "The open walk-in form's watch covers this visit too."
+    );
+    return;
+  }
+  const watch = CreateDesktopPdfWatch({
+    mode: "walkin",
+    sinceMs: info.issuedAt || Date.now(),
+    flow: true,
+    attached: false,
+  });
+  if (!watch) return;
+  LogPrint(
+    "[DesktopPdfWatch]",
+    "Flow watch started on the portal's saved page."
+  );
+}
+
+ipcMain.handle("StartDesktopPdfWatch", (event, sinceMs, options) => {
+  const opts = options && typeof options === "object" ? options : {};
+  // Three modes: a walk-in prints both PDFs and keeps nothing; an email policy
+  // and a broker request attach both PDFs and print only the invoice. "request"
+  // is its own mode (not "email") so the two can drift apart later without one
+  // changing the other (see ScanDesktopPdfsOnce).
+  const mode =
+    opts.mode === "walkin" ? "walkin" : opts.mode === "request" ? "request" : "email";
+  const since = Number(sinceMs) || Date.now();
+
+  const current = DesktopPdfWatch;
+  if (current && current.flow === true && mode === "walkin") {
+    // The visit's own watch is already printing. Attach the form to it instead
+    // of starting a second watch (which would print the same files again) and
+    // hand it the values already read out of the two PDFs.
+    current.attached = true;
+    current.sinceMs = Math.min(Number(current.sinceMs) || since, since);
+    const fields = { ...(current.fields || {}) };
+    if (Object.keys(fields).length && event && event.sender) {
+      try {
+        event.sender.send("DesktopPdfFields", fields);
+      } catch (err) {
+        console.error("[DesktopPdfWatch] Could not send the fields:", err);
+      }
+    }
+    LogPrint(
+      "[DesktopPdfWatch]",
+      `Attached to the walk-in flow watch (${Object.keys(fields).length} value(s) read).`
+    );
+    return { ok: true, attached: true, fields };
+  }
+
+  const watch = CreateDesktopPdfWatch({ mode, sinceMs: since, attached: true });
+  if (!watch) return { ok: false };
+  return { ok: true, fields: { ...(watch.fields || {}) } };
 });
 
 ipcMain.handle("StopDesktopPdfWatch", () => {
@@ -2485,12 +2584,9 @@ ipcMain.on("LoadPage", (event, page) => {
 // ---------------------------------------------------------------------------
 // Bulins can show its border-insurance website in a WebContentsView layered over
 // the main window, in place of the in-app AddInsurance form, and scrape every
-// page the worker visits (see ./bulins.js for the controller + scraper).
-//
-// NOTE: currently inactive. New insurances use the in-app form again - the
-// renderer gates these calls behind USE_BULINS_WEB_FORM in
-// renderer/WorkPage/WorkPage.js. Everything below is kept so the web form can
-// be switched back on by flipping that flag.
+// page the worker visits (see ./bulins.js for the controller + scraper). The
+// renderer switches it on with USE_BULINS_WEB_FORM in
+// renderer/WorkPage/WorkPage.js.
 let bulins = null;
 
 const SetupBulins = () => {
@@ -2498,6 +2594,10 @@ const SetupBulins = () => {
     getWindow: () => win,
     onScraped: (entry) => BroadcastToWindows("BulinsScraped", entry),
     onClosed: (context) => BroadcastToWindows("BulinsClosed", context),
+    // The portal's "policy saved" page: a walk-in's two PDFs are printed from
+    // there, while the worker is still on the site.
+    onSavedPage: (info) => StartWalkInFlowPrintWatch(info),
+    log: (tag, message) => LogPrint(tag, message),
   });
 
   ipcMain.handle("BulinsOpen", (event, context) => bulins.open(context));
@@ -2507,6 +2607,16 @@ const SetupBulins = () => {
   ipcMain.handle("BulinsClose", () => bulins.close());
   ipcMain.handle("BulinsGetState", () => bulins.getState());
   ipcMain.handle("BulinsListScrapes", (event, limit) => bulins.listScrapes(limit));
+  // The explicit end of the visit: only the worker's click on "Mark as
+  // completed" finishes it, and only with both PDFs downloaded.
+  ipcMain.handle("BulinsComplete", () => bulins.complete());
+  // The office's non-Turk tick from the portal's client page.
+  ipcMain.on("BulinsSetNonTurk", (event, value) =>
+    bulins.setNonTurk(value === true)
+  );
+  // A "ФАЙЛ ЗА ПРИНТИРАНЕ" link on the saved page: downloaded through the
+  // session's manager, straight to the Desktop.
+  ipcMain.on("BulinsViewDownload", (event, url) => bulins.download(url));
   // Sent from the "← Insurance" button injected into the Bulins page (top-left,
   // like the in-app form's own back button).
   ipcMain.on("BulinsViewCloseRequest", () => bulins.close());

@@ -21,6 +21,8 @@ const read = (relative) =>
 const BOARD = read("renderer/WorkPage/WorkPage.js");
 const FORM = read("renderer/AddInsurance/AddInsurance.js");
 const PRELOAD = read("renderer/preload.js");
+// The Bulins view has its own bridge (the injected bar talks to it).
+const VIEW_PRELOAD = read("renderer/bulinsViewPreload.js");
 const MAIN = read("src/main.js");
 const BULINS = read("src/bulins.js");
 const FIELDS = read("src/bulinsFields.js");
@@ -310,7 +312,8 @@ check("both walk-ins hand the flow to the form - with or without the portal", ()
 check("a saved policy closes the portal, confirms it, and returns to the cards", () => {
   const close = fnBody(FORM, "closeBulinsPortal");
   ok(close.includes("window.bridge.BulinsClose()"), "the portal is closed explicitly");
-  const save = FORM.slice(FORM.indexOf("await closeBulinsPortal();"));
+  // The manual save (email / broker request) still confirms with the dialog.
+  const save = FORM.slice(FORM.indexOf("savedNow && !AUTO_SAVE"));
   ok(save.includes("appAlert("), "the saved policy is confirmed");
   ok(
     save.indexOf("appAlert(") <
@@ -329,6 +332,54 @@ check("a saved policy closes the portal, confirms it, and returns to the cards",
   ok(
     watcher.includes("if (savedAndLeaving) return;"),
     "the leaving page ignores the close event"
+  );
+});
+
+check("a completed walk-in saves itself and lands on the dashboard", () => {
+  // The worker pressed "Mark as completed" on the portal; the form is only an
+  // auto-save page. It must not ask again with the dialog: the dashboard toast
+  // is the confirmation.
+  ok(FORM.includes("const AUTO_SAVE = (() =>"), "the auto-save mode is read once");
+  ok(
+    FORM.includes('localStorage.setItem("autoSaveInsurance", "1")') === false,
+    "the form never sets the hand-off itself"
+  );
+  ok(
+    BOARD.includes('localStorage.setItem("autoSaveInsurance", "1")'),
+    "the dashboard sets it only for a completed walk-in"
+  );
+  ok(
+    BOARD.includes("mode === \"walkin\" && context.completed === true"),
+    "only a completed walk-in is auto-saved"
+  );
+  const auto = fnBody(FORM, "setupAutoSave");
+  ok(auto.includes("portalPolicyFacts("), "the facts come from the portal record");
+  ok(auto.includes("facts.durationOption"), "the duration is the portal's own");
+  ok(auto.includes("facts.autoType"), "the vehicle type is the portal's own");
+  ok(auto.includes("facts.startDate"), "the start day is the contract's");
+  ok(auto.includes("requestSubmit()"), "the form submits itself");
+  ok(auto.includes("revealAutoSaveForm(\"add.autoSaveTimeout\")"), "a missing PDF shows the form");
+  ok(auto.includes("add.autoSaveNoFacts"), "unreadable facts show the form");
+  const save = FORM.slice(FORM.indexOf("savedNow && AUTO_SAVE"));
+  ok(save.includes('t("add.autoSaved")'), "the toast names the saved policy");
+  ok(
+    save.indexOf('LoadNewPage("renderer/WorkPage/WorkPage.html")') > 0,
+    "the dashboard is the endpoint"
+  );
+});
+
+check("an auto-save validation error brings the form back", () => {
+  ok(FORM.includes("let autoSaveReveal = null;"), "there is one reveal hook");
+  const set = fnBody(FORM, "setMessage");
+  ok(set.includes("if (isError) revealAutoSaveForm();"), "every error reveals the form");
+  const auto = fnBody(FORM, "setupAutoSave");
+  ok(
+    auto.includes('form.style.display = "none"'),
+    "the form is hidden while the policy saves"
+  );
+  ok(
+    auto.includes("form.style.display = \"\""),
+    "the form is shown again when it is needed"
   );
 });
 
@@ -395,11 +446,122 @@ check("only a file inside the scans folder is ever deleted", () => {
 
 check("the portal controller hands over its own result page", () => {
   ok(BULINS.includes("start(context) {"), "the start entry point exists");
-  ok(BULINS.includes("context.record = this.lastRecord();"), "the newest record travels back");
+  ok(
+    BULINS.includes("context.record = this.visitRecord();"),
+    "the whole visit's record travels back"
+  );
+  ok(
+    BULINS.includes("mergeVisitRecords("),
+    "the vehicle step and the contract step are folded together"
+  );
   ok(BULINS.includes("hasFillValues()"), "the fill comes from the values the flow holds");
   ok(!BULINS.includes("claimFill"), "there is no per-page fill ledger");
   ok(!BULINS.includes("      snapshot,"), "the raw page is not kept");
   ok(BULINS.includes("const saved = {"), "the saved file has an explicit shape");
+});
+
+check("the portal downloads are tracked and only two PDFs complete the visit", () => {
+  const ctor = BULINS.slice(BULINS.indexOf("export class BulinsController"));
+  ok(ctor.includes('wc.session.on("will-download"'), "Chromium downloads are watched");
+  ok(ctor.includes("item.setSavePath(target)"), "a PDF is written to the Desktop");
+  ok(ctor.includes("this.downloadTarget(filename)"), "the Desktop path is chosen in one place");
+  ok(ctor.includes("isPolicyPdfName(filename)"), "the policy is told from the invoice");
+  ok(ctor.includes("item.cancel()"), "a duplicate click is cancelled");
+  ok(ctor.includes("this.retriedUrls"), "a failed download is retried once");
+  ok(ctor.includes("this.publishDownloads()"), "the button follows the live count");
+  ok(ctor.includes('wc.send("BulinsDownloadState", summary)'), "the view gets the count");
+  const complete = BULINS.slice(BULINS.indexOf("  complete() {"));
+  ok(complete.includes("summary.count < 2"), "one PDF is not enough to finish");
+  ok(complete.includes('this.close("completed")'), "the visit closes as completed");
+  ok(!BULINS.slice(BULINS.indexOf("  close(reason) {")).includes("completed: true"), "no second completion is invented");
+  const saved = BULINS.slice(BULINS.indexOf("  handleSavedPage(url) {"));
+  ok(saved.includes("isPortalSavedUrl(url)"), "the portal's saved page is recognised");
+  ok(saved.includes("onSavedPage("), "main starts the print watch from there");
+  ok(saved.includes("this.issued = true"), "the visit remembers it");
+  const download = BULINS.slice(BULINS.indexOf("  download(url) {"));
+  ok(download.includes("downloadURL(target)"), "a link is downloaded, never navigated");
+  ok(download.includes("this.requestedUrls"), "the same link is asked for once");
+  // The close context carries the visit's end state.
+  const close = BULINS.slice(BULINS.indexOf("  close(reason) {"));
+  ok(close.includes("context.completed = this.completed;"), "the completion travels");
+  ok(close.includes("context.nonTurk = this.nonTurk;"), "the non-Turk tick travels");
+  ok(close.includes("context.issued = this.issued;"), "the issued flag travels");
+});
+
+check("the office's non-Turk tick lives on the portal's client page", () => {
+  ok(FIELDS.includes('id = "__insurance_nonturk__"'), "a real checkbox is injected");
+  ok(
+    FIELDS.includes('document.getElementById("border_ClientAddress")'),
+    "it sits by the client's address"
+  );
+  ok(FIELDS.includes("box.checked = nonTurkValue"), "the visit's value is restored");
+  ok(FIELDS.includes("window.bulinsBridge.nonTurk"), "its value goes over the bridge");
+  ok(FIELDS.includes("portal.nonTurk") === false, "nothing is named 'portal'");
+  ok(VIEW_PRELOAD.includes('"BulinsSetNonTurk"'), "the bridge sends it");
+  ok(MAIN.includes('ipcMain.on("BulinsSetNonTurk"'), "main receives it");
+  ok(
+    BULINS.includes("setNonTurk(value)") && BULINS.includes("this.nonTurk = value === true"),
+    "the controller keeps it for the visit"
+  );
+  ok(
+    FORM.includes("BulinsPrefill.nonTurk === true") &&
+      FORM.includes("NonTurkInput.checked = true"),
+    "the form applies it before pricing"
+  );
+});
+
+check("printing starts while the walk-in is still on the portal", () => {
+  ok(
+    MAIN.includes("function StartWalkInFlowPrintWatch"),
+    "main starts a flow watch from the saved page"
+  );
+  ok(
+    MAIN.includes('mode: "walkin",\n    sinceMs: info.issuedAt'),
+    "the watch starts on the saved page"
+  );
+  ok(MAIN.includes("flow: true"), "it is marked as the visit's own watch");
+  ok(MAIN.includes("attached: false"), "no form is listening yet");
+  ok(
+    MAIN.includes("current && current.flow === true && mode === \"walkin\""),
+    "the form attaches to the flow watch instead of starting a second one"
+  );
+  ok(
+    MAIN.includes("const fields = { ...(current.fields || {}) };"),
+    "the values read while on the site are handed to the form"
+  );
+  ok(
+    MAIN.includes("if (watch.attached === false) return;"),
+    "no DesktopPdfFields is sent while the dashboard is under the view"
+  );
+  ok(
+    MAIN.includes("watch.printedCount >= 2 &&") &&
+      MAIN.includes("watch.flow !== true"),
+    "a flow watch is kept for the form that follows"
+  );
+  ok(
+    MAIN.includes("DesktopPdfWatch.flow = true"),
+    "the open form's own watch is lent to the visit"
+  );
+  const scan = MAIN.slice(MAIN.indexOf("async function ScanDesktopPdfsOnce"));
+  ok(scan.includes("watch.flow === true && bulins"), "the watcher reports a flow file");
+  ok(scan.includes("bulins.noteDesktopFile(entry.name, isPolicyPdf)"), "both signals feed the button");
+});
+
+check("the completion button is explicit and gated on both PDFs", () => {
+  ok(FIELDS.includes('id = "completeButton"'), "the banner has a button");
+  ok(FIELDS.includes("completeButton.disabled = count < 2"), "it is disabled below 2/2");
+  ok(
+    FIELDS.includes("window.bulinsBridge.complete()"),
+    "the click is what ends the visit"
+  );
+  ok(FIELDS.includes('id = "completeHint"'), "the count is shown");
+  ok(
+    FIELDS.includes("downloadState.policy = Boolean(state && state.policy)"),
+    "live state updates the button"
+  );
+  ok(VIEW_PRELOAD.includes('"BulinsComplete"'), "the bridge asks main to complete");
+  ok(MAIN.includes('ipcMain.handle("BulinsComplete"'), "main answers it");
+  ok(!MAIN.includes("autoClose"), "nothing closes the visit on its own");
 });
 
 check("every portal page load is filled, however the worker got there", () => {

@@ -3,28 +3,67 @@
 The portal (`https://online.bulins.bg`) is opened in a `WebContentsView` layered
 over the app, so the worker types the policy on the site they know. **The app
 still saves it**: the insurance, the return email and the approval of a broker
-request are all created by our own form, which opens filled in with what the
-portal produced.
+request are created from our own form, which is filled from what the portal
+produced.
 
 ```
 email card  →  pick + print the certificate  ─┐
 "+ Add insurance" (walk-in) ──────────────────┼→  Bulins site, in a view
 broker request card ──────────────────────────┘        │ worker types it
                                                        ▼
-                                        "← Insurance" (top-left) closes the view
+                                the portal's own "Запиши" page: the policy is
+                                issued and its two PDFs are offered
                                                        │
-                       our form, filled from what the portal shows (and the
-                       scan, when the walk-in started from one)
+                          the app downloads both to the Desktop (through the
+                          view's session manager, not the browser's download
+                          folder); a walk-in's two copies print right there
                                                        │
-                                "Bulins →" (top-right) reopens the portal
-                                over the form - and its result comes back
+                          "✓ Mark as completed", clickable only at PDFs 2/2
                                                        │
-                                               worker presses Save
-                                                       │
-   insurance saved · portal closed · success confirmed · back to the email
-   cards · certificate printed · email answered · request approved and its
-   documents sent to the broker · cash and reports updated
+                       ┌───────────────────────────────┴───────────────┐
+                 walk-in (button or scan)                     email / request
+                       │                                              │
+     the form finishes the policy itself:            the form under the view is
+     tariff price + cash, the contract's own         filled from the portal, its
+     dates/duration/vehicle type, the non-Turk       PDFs are attached, and the
+     tick from the client page                       worker saves it as before
+                       │                                              │
+                       └────────────→ dashboard ←────────────────────┘
 ```
+
+The end of the visit is the portal's own **"Запиши"** page
+(`…/ims/tpl/BorderStatusStep-Save.isc`): it says the policy was saved and
+offers two `ФАЙЛ ЗА ПРИНТИРАНЕ` links. The app recognises that page itself -
+nothing has to be hunted in a corner:
+
+* **Both PDFs are downloaded by the app**, through the view's session
+  (`will-download`): the policy and the payment slip are written to the
+  Desktop, whatever the machine's download folder is, and a second click on the
+  same link is cancelled so nothing is printed twice.
+* **A walk-in's paper comes out while the site is still open.** Main starts a
+  flow watch on that page (before the links are clicked, so a preview
+  downloaded earlier is not mistaken for the issued policy) and prints the
+  policy, then the invoice, deleting each Desktop file once its print settles.
+  When the form opens it attaches to the same watch - no second print - and
+  receives the policy / blank / car numbers already read from the PDFs.
+* **"Mark as completed" is the only way to finish the visit.** It sits on that
+  page, starts disabled and turns clickable exactly when the policy and the
+  payment slip are both here. Chromium's downloads and the watcher feed the
+  same count, so one source alone can never stall it (or light it too early).
+  The visit does not close by itself.
+* **A completed walk-in saves itself.** The dashboard opens the form page with
+  `autoSaveInsurance`; the page computes the tariff price, pays in cash and
+  uses the portal's own first day, duration and vehicle type, then lands on the
+  dashboard with a toast naming the policy. If any of those facts cannot be
+  mapped exactly (an unsupported duration or vehicle type, a missing number, no
+  tariff), the pre-filled form is shown with the reason instead - a price is
+  never guessed. Email and broker-request policies keep the form (the reply and
+  the request approval are human decisions).
+* **The non-Turk tick lives on the portal's client page.** A checkbox with no
+  `name` (so the portal never submits it) sits by the client's address; its
+  value travels through the bridge and is applied to the form before pricing
+  (+5 € / +200 TRY). The info panel mirrors it, so it can be checked on any
+  page.
 
 ## Switching between the form and the portal
 
@@ -61,15 +100,17 @@ the card again - an email card cannot be clicked twice, it is already claimed.
 * **The price is never read.** Our form always computes the tariff price, so a
   price on the portal is not stored, not shown and not saved. The scrape files
   in `%APPDATA%/…/bulins-scrapes` carry only the mapped fields and the page
-  address - never the raw page.
-* **The numbers come from the policy PDFs, not from the page layout.** The
-  Desktop watcher is started when the form opens, but its lower bound is the
-  moment the flow STARTED (the card/button click, the scan), because the two
-  PDFs were downloaded while the portal was still open - a later moment would
-  make them look like older Desktop files and they would be ignored. A number
-  the portal prints grouped (`26 170 121`) reaches the form as ONE value, exactly
-  as the PDF reader stores it, so it passes the 8/6-character check instead of
-  blocking Save. A broker request attaches its PDFs just like an email card.
+  address - never the raw page. The auto-save uses the same tariff lookup; an
+  unsupported duration/vehicle type or a missing tariff shows the form.
+* **The facts come from the portal's own control names, the numbers from the
+  PDFs.** `contract.ContractBegin`/`ContractEnd`, `border.ValidityMonths`,
+  `vehicle.vehiclehp.id` ("Вид МПС") and `vehicle.dkn` (the plate) are matched
+  by name, so a ДКН date can never land in the car number and the vehicle class
+  by volume can never be taken for the vehicle type (see
+  `src/bulinsScrape.js`). The policy number comes from the policy PDF's file
+  name and the blank number from the sticker PDF; each field arrives as soon as
+  its PDF has been downloaded. A broker request attaches its PDFs just like an
+  email card.
 * **The broker's own files never come back to them.** The registration
   certificate is printed and viewed; the attachments are the policy/invoice PDFs
   the portal downloads to the Desktop.
@@ -104,11 +145,13 @@ the card again - an email card cannot be clicked twice, it is already claimed.
 * **The info panel stays out of the way.** A broker request opens with it
   collapsed (its values are already on the form); a scan walk-in and the email
   flow open with it on show. "Show info" / "Hide info" toggles it.
-* **Saving is confirmed, then the flow ends.** Only a policy the server has
-  acknowledged shows the success dialog (the return-email failure, if any, is in
-  the same dialog); a policy still waiting in the outbox keeps the dashboard
-  toast and is delivered in the background. The portal view is closed before the
-  dialog, and the dashboard always opens on the email cards.
+* **Saving is confirmed, then the flow ends.** A walk-in completed on the
+  portal shows its result as the dashboard toast; an email policy or a broker
+  request shows the one-button dialog before the dashboard. Only a policy the
+  server has acknowledged is announced as saved; a policy still waiting in the
+  outbox keeps the dashboard toast and is delivered in the background. The
+  portal view is closed before either, and the dashboard always opens on the
+  email cards.
 
 ## Two walk-ins, one form
 
@@ -118,10 +161,10 @@ values are typed into the portal, then merged into our form, and the scan image
 is deleted only after the policy is saved). Both open the portal in the same
 `walkin` mode and both end in the same form. When the portal cannot open, both
 fall back to the in-app form; the scanned one hands its OCR values over instead
-of losing them. The paper copies are the same two PDFs through the same watcher:
-if the worker saves before the next one-second poll, one final scan queues what
-is still on the Desktop, so a walk-in never comes out without its policy and
-invoice.
+of losing them. The paper copies are the same two PDFs through the same flow
+watch: they are printed as soon as the portal downloads them, while the worker
+is still on the saved page, and the form that follows attaches to that watch
+and receives the numbers it read.
 
 ## Broker requests
 
@@ -161,11 +204,14 @@ after the policy it produced was saved.
 
 | File | Role |
 | --- | --- |
-| `src/bulins.js` | the view: open/close, scraping, the injected bar and the fill pass |
-| `src/bulinsFields.js` | the keyword tables, the declaration/country defaults and the script typed into the portal |
+| `src/bulins.js` | the view: open/close, the saved page, downloads, completion, the injected bar and the fill pass |
+| `src/bulinsFields.js` | the keyword tables, the overlay (bar, panel, completion button, non-Turk tick) and the script typed into the portal |
+| `src/bulinsScrape.js` | one page -> our fields by the portal's own control names, and a visit's pages folded into one record |
 | `src/scans.js` | the folder watcher, OCR, and what a scan gives the form |
-| `src/main.js` | the IPC surface, the scan queue and the guarded scan deletion |
-| `renderer/WorkPage/WorkPage.js` | who opens the portal, the request lease, the scan prompt |
-| `renderer/AddInsurance/AddInsurance.js` | the certificate step, the switch back to the portal, the prefill and the save |
+| `src/main.js` | the IPC surface, the walk-in flow print watch and its attachment, the Desktop watcher, the scan queue and the guarded scan deletion |
+| `renderer/portalPolicyFacts.js` | the portal's dates/period/vehicle type mapped onto the form's own values |
+| `renderer/WorkPage/WorkPage.js` | who opens the portal, the request lease, the scan prompt, the completed-walk-in hand-off |
+| `renderer/AddInsurance/AddInsurance.js` | the certificate step, the switch back to the portal, the auto-save, the prefill and the save |
 | `renderer/preload.js` | the bridge (`Bulins*`, `Scans*`, `DeleteScanFile`) |
-| `renderer/common.js` | the strings (`pickCert.*`, `bulinsScan.*`, `bulinsField.*`, `scans.*`) |
+| `renderer/bulinsViewPreload.js` | the view's bridge (`download`, `complete`, `nonTurk`, `onDownloads`, `close`) |
+| `renderer/common.js` | the strings (`pickCert.*`, `bulinsScan.*`, `bulinsField.*`, `scans.*`, `add.autoSave*`) |

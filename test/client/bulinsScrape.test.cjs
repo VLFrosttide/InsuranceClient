@@ -1,0 +1,195 @@
+"use strict";
+
+// Node test for src/bulinsScrape.js - how one portal page is turned into our
+// insurance fields.
+//
+// The important promise: the portal's own control NAMES decide the facts that
+// price the policy (dates, period, vehicle type, plate), never a keyword guess
+// on labels - "Регистрационен номер (ДКН)" and "Начална дата на валидност на
+// ДКН" look alike, and a date must never land in the car number again.
+//
+// Run with:  node test/client/bulinsScrape.test.cjs   (or: npm test)
+
+const path = require("path");
+const { pathToFileURL } = require("url");
+
+const ROOT = path.join(__dirname, "..", "..");
+
+let passed = 0;
+let failed = 0;
+async function check(name, fn) {
+  try {
+    await fn();
+    passed++;
+    console.log("  PASS  " + name);
+  } catch (err) {
+    failed++;
+    console.log("  FAIL  " + name + "  -> " + ((err && err.message) || err));
+  }
+}
+function eq(actual, expected, label) {
+  const a = JSON.stringify(actual);
+  const e = JSON.stringify(expected);
+  if (a !== e) throw new Error(`${label || "value"}: expected ${e}, got ${a}`);
+}
+function ok(cond, message) {
+  if (!cond) throw new Error(message || "expected truthy");
+}
+
+// One vehicle page as the portal really draws it (names copied from a saved
+// snapshot; the values are a made-up policy).
+const VEHICLE_PAGE = {
+  url: "https://online.bulins.bg/ims/tpl/VehicleStep.isc",
+  inputs: [
+    { tag: "input", label: "Регистрационен номер (ДКН):", name: "vehicle.dkn", value: "34UK252" },
+    {
+      tag: "input",
+      label: "Номер на свидетелство за регистрация на МПС:",
+      name: "vehicle.RegistrationNumber",
+      value: "SF123456",
+    },
+    { tag: "input", label: "Рама:", name: "vehicle.rama", value: "JTDBR32E720123456" },
+    {
+      tag: "input",
+      label: "Начална дата на валидност на ДКН:",
+      name: "vehicle.DKNValidityStart",
+      value: "18.11.2026",
+    },
+    {
+      tag: "input",
+      label: "Крайна дата на валидност на ДКН:",
+      name: "vehicle.DKNValidityEnd",
+      value: "18.11.2026",
+    },
+    {
+      tag: "select",
+      label: "Вид МПС:",
+      name: "vehicle.vehiclehp.id",
+      value: "5",
+      selectedText: "Otomobil",
+    },
+    {
+      tag: "select",
+      label: "Вид МПС по обем/тонаж/места:",
+      name: "vehicle.type.id",
+      value: "33",
+      selectedText: "Леки автомобили от 1501 см3 до 1600 см3",
+    },
+  ],
+};
+
+// The contract page: the REAL policy dates and the period.
+const CONTRACT_PAGE = {
+  url: "https://online.bulins.bg/ims/tpl/BorderStep.isc",
+  inputs: [
+    {
+      tag: "input",
+      label: "Начална дата на валидност:",
+      name: "contract.ContractBegin",
+      value: "19.11.2026",
+    },
+    {
+      tag: "input",
+      label: "Крайна дата на валидност:",
+      name: "contract.ContractEnd",
+      value: "19.12.2026",
+    },
+    {
+      tag: "select",
+      label: "Период:",
+      name: "border.ValidityMonths",
+      value: "1",
+      selectedText: "1 месеца",
+    },
+  ],
+};
+
+const CLIENT_PAGE = {
+  url: "https://online.bulins.bg/ims/tpl/BorderClientStep.isc?instype=border",
+  inputs: [
+    {
+      tag: "select",
+      label: "Държава:",
+      name: "border.Country.ID",
+      value: "TR",
+      selectedText: "Турция",
+    },
+    { tag: "input", label: "Име:", name: "border.ClientFullName", value: "AHMET YILMAZ" },
+    { tag: "input", label: "Адрес:", name: "border.ClientAddress", value: "İZMİT" },
+    { tag: "input", label: "Полица номер:", name: "result.policy", value: "26170121" },
+    { tag: "input", label: "Бланка номер:", name: "result.blanc", value: "987654" },
+  ],
+};
+
+(async () => {
+  const { extractInsuranceRecord, mergeVisitRecords, isPolicyPdfName } =
+    await import(pathToFileURL(path.join(ROOT, "src", "bulinsScrape.js")).href);
+
+  await check("the plate comes from vehicle.dkn, never from a DK date", () => {
+    const record = extractInsuranceRecord(VEHICLE_PAGE);
+    eq(record.CarNumber, "34UK252", "plate");
+    ok(!record.StartDate, "no start date on the vehicle page");
+    ok(!record.Duration, "no duration on the vehicle page");
+  });
+
+  await check("the vehicle type is the Vid MPS select, not the volume class", () => {
+    const record = extractInsuranceRecord(VEHICLE_PAGE);
+    eq(record.VehicleKind, "Otomobil", "kind");
+    eq(record.Otomobil, "Otomobil", "the form name for it");
+  });
+
+  await check("the real policy dates come from contract.ContractBegin/End", () => {
+    const record = extractInsuranceRecord(CONTRACT_PAGE);
+    eq(record.ContractBegin, "19.11.2026", "begin");
+    eq(record.ContractEnd, "19.12.2026", "end");
+    eq(record.StartDate, "19.11.2026", "the form start date is the contract one");
+    eq(record.Duration, "1 месец", "the period is the form option");
+  });
+
+  await check("the client page carries the country, the name and the address", () => {
+    const record = extractInsuranceRecord(CLIENT_PAGE);
+    eq(record.Country, "Турция", "country");
+    eq(record.ClientName, "AHMET YILMAZ", "name");
+    eq(record.ClientAddress, "İZMİT", "address");
+    eq(record.PolicyNumber, "26170121", "policy");
+    eq(record.BlancNumber, "987654", "blanc");
+    ok(!("Price" in record), "no price is ever mapped");
+  });
+
+  await check("a visit pages fold into one record", () => {
+    const merged = mergeVisitRecords([
+      extractInsuranceRecord(VEHICLE_PAGE),
+      extractInsuranceRecord(CONTRACT_PAGE),
+      extractInsuranceRecord(CLIENT_PAGE),
+    ]);
+    eq(merged.CarNumber, "34UK252", "plate from the vehicle page");
+    eq(merged.Otomobil, "Otomobil", "vehicle type from the vehicle page");
+    eq(merged.StartDate, "19.11.2026", "dates from the contract page");
+    eq(merged.PolicyNumber, "26170121", "numbers from the client page");
+  });
+
+  await check("a later value wins, an earlier one is not lost", () => {
+    const merged = mergeVisitRecords([
+      { CarNumber: "34 A", StartDate: "2026-01-01" },
+      { CarNumber: "34 B" },
+    ]);
+    eq(merged.CarNumber, "34 B", "newer");
+    eq(merged.StartDate, "2026-01-01", "older key kept");
+  });
+
+  await check("the policy PDF is told from the invoice", () => {
+    ok(isPolicyPdfName("BG_02_ FI26170121.pdf"), "policy");
+    ok(isPolicyPdfName("BG_02_FI26170121.pdf"), "policy without a space");
+    ok(!isPolicyPdfName("7786912d-c345-4815-868c-c46dd5644016.pdf"), "invoice");
+    ok(!isPolicyPdfName(""), "empty");
+  });
+
+  await check("a broken page never throws", () => {
+    eq(extractInsuranceRecord(null), {}, "null");
+    eq(extractInsuranceRecord({}), {}, "no inputs");
+    eq(mergeVisitRecords(null), {}, "no records");
+  });
+
+  console.log(`\nbulinsScrape: ${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})();

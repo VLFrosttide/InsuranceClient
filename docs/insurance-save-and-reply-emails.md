@@ -21,6 +21,15 @@ dashboard; a return email that failed is reported in the same dialog. A policy
 that could not reach the server waits in the outbox instead and keeps the
 dashboard toast - it is not announced as saved until it really is.
 
+A **walk-in the worker completed on the Bulins portal** skips the form: the app
+saves it with the tariff price and cash, using the portal's own first day,
+duration and vehicle type (and the non-Turk tick from the portal's client page),
+then lands on the dashboard with a toast naming the policy. When any of those
+facts cannot be read exactly, the pre-filled form is shown with the reason
+instead - the price is never guessed. Email policies and broker requests keep
+the form (and the dialog above), because the reply and the request approval are
+human decisions.
+
 ## 1. The policy: one submission, one row
 
 The desktop client does not POST directly. `renderer/AddInsurance/AddInsurance.js`
