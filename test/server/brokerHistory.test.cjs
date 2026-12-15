@@ -422,7 +422,7 @@ async function query(sql, params = []) {
   }
   if (
     s.startsWith(
-      "SELECT BlancNumber, Duration, Otomobil, PaymentType, NonTurk, CardFee, Annulled, AnnulReason, AnnulFee, CreationDate FROM insurance"
+      "SELECT BlancNumber, Duration, Otomobil, PaymentType, NonTurk, CardFee, Annulled, AnnulReason, AnnulFee, CreationDate, DisplayPrice FROM insurance"
     )
   ) {
     // The sub-broker display data reads its own policies (display prices only).

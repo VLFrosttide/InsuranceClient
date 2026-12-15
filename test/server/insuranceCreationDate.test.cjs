@@ -283,7 +283,7 @@ async function create(body) {
 
   await check("the other bound values keep their positions", async () => {
     const r = await create({ TzOffset: 180 });
-    eq(r.insert.params.length, 21, "param count");
+    eq(r.insert.params.length, 22, "param count");
     eq(r.insert.params[0], "worker1", "Author");
     eq(r.insert.params[3], "7654321", "BlancNumber");
     eq(r.insert.params[8], "Офис Харманли", "Broker (the branch, for walk-ins)");
@@ -294,6 +294,7 @@ async function create(body) {
     eq(r.insert.params[18], "standard", "OrderType");
     eq(r.insert.params[19], null, "ExpressData");
     eq(r.insert.params[20], 0, "ExpressFee");
+    eq(r.insert.params[21], null, "DisplayPrice (a walk-in has no sub-broker price)");
   });
 
   // --- creation time computed by the client ---------------------------------
