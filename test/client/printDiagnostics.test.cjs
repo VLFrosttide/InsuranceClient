@@ -174,16 +174,31 @@ function cutBlock(source, startMarker, endMarker = "\n}") {
     ok(!keep.includes("unlink"), "nothing is deleted");
   });
 
-  await check("an invoice keeps its source until its print settles; the policy PDF is removed", () => {
+  await check("a walk-in prints both PDFs, policy first; a broker policy prints only the invoice", () => {
+    const scan = cutBlock(main, "async function ScanDesktopPdfsOnce({ final = false } = {})");
+    ok(
+      scan.includes("QueueWalkInPrint(watch, {") &&
+        scan.includes("isPolicy: isPolicyPdf,"),
+      "every PDF a walk-in downloads is queued for printing"
+    );
+    ok(
+      scan.includes("if (!final && watch.foundCount >= 2)"),
+      "the walk-in watch stops polling once both PDFs are in"
+    );
+    const queue = cutBlock(main, "function QueueWalkInPrint(watch, job)");
+    ok(
+      queue.includes("onSettled: () => CountWalkInPrint(watch)"),
+      "each walk-in print reports back so the watch can stop after both"
+    );
+    ok(
+      main.includes("for (const job of desktopPdfPrintOrder(jobs))"),
+      "the policy PDF is queued before the invoice"
+    );
     ok(
       /if \(desktopPdfShouldPrint\(entry\.name\)\) \{\s*enqueueDesktopPrint\(base64, entry\.name, \{\s*filePath,\s*deleteAfterPrint: true,\s*\}\);\s*\} else \{\s*(?:\/\/[^\n]*\s*)*await DeleteDesktopPdfFile\(filePath\);/.test(
         main
       ),
-      "the invoice is printed; the attached policy PDF is deleted up front"
-    );
-    ok(
-      !main.includes("desktopPdfPrintOrder"),
-      "the policy PDF is never queued for printing"
+      "a broker policy prints the invoice; the attached policy PDF is deleted up front"
     );
   });
 

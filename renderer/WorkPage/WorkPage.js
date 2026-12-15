@@ -1151,18 +1151,21 @@ function emailArchiveMatches(query) {
   );
 }
 
-// One read-only card of today's archive. The email is gone from the server's
-// pool, so it cannot be claimed or opened: the card reports what it was, when
-// it was handled and its status, while staying searchable by its content.
+// One card of today's archive. The email is gone from the server's pool, so it
+// cannot be claimed, but the card is clickable: it opens the full email in a
+// read-only panel (openArchivedEmail), while the card itself keeps what it was,
+// when it was handled and its status, staying searchable by its content.
 function emailArchiveCard(item) {
   const email = (item && item.email) || {};
   const card = el("div", null, {
     class: "email-card email-card-archived",
     title: t("email.archiveHint"),
   });
-  const body = el("div", null, {
+  const body = el("button", null, {
     class: "email-card-open email-card-archived-body",
+    type: "button",
   });
+  body.addEventListener("click", () => openArchivedEmail(item));
 
   body.appendChild(
     el("span", t(emailArchiveStatusKey(item.status)), {
@@ -1191,8 +1194,8 @@ function emailArchiveCard(item) {
     );
   }
 
-  // A short preview of the body: the archive is a lookup, so seeing what the
-  // email was about matters even though the card cannot be opened.
+  // A short preview of the body: the card stays compact, and the whole email is
+  // one click away (openArchivedEmail).
   const snippet = emailArchiveSnippet(email.body);
   if (snippet) {
     body.appendChild(
@@ -1215,6 +1218,57 @@ function emailArchiveCard(item) {
 
   card.appendChild(body);
   return card;
+}
+
+// One archived email, opened from its card: the whole message in a read-only
+// modal. The email is no longer in the server's pool, so there is nothing to
+// claim or send - the panel only tells what was received (sender, date, status,
+// full body and the names of any attachments), the way a decided request opens
+// its own read-only panel (openRequestPanel).
+function openArchivedEmail(item) {
+  const email = (item && item.email) || {};
+  const panel = el("div", null, { class: "email-archive-panel" });
+
+  const meta = [
+    t(emailArchiveStatusKey(item && item.status)),
+  ];
+  const code = brokerCodeForEmail(email);
+  if (code) meta.push(code);
+  const sender = String(email.from || "").trim();
+  if (sender) meta.push(`${t("email.from")} ${sender}`);
+  const sent = formatDateTime(email.date);
+  if (sent) meta.push(`${t("email.date")} ${sent}`);
+  const handled = formatDateTime(item && item.archivedAt);
+  if (handled) meta.push(t("email.archivedAt").replace("{t}", handled));
+  panel.appendChild(
+    el("p", meta.join(" · "), { class: "muted email-archive-meta" })
+  );
+
+  // The full body, not the card's one-line preview: newlines are kept so the
+  // email reads as the broker wrote it.
+  const rawBody = email.body;
+  const text = String(rawBody === undefined || rawBody === null ? "" : rawBody);
+  panel.appendChild(
+    el("p", text.trim() ? text : t("email.emptyBody"), {
+      class: "email-archive-body",
+    })
+  );
+
+  // The files that came with the email (the archive stores their metadata, not
+  // their bytes): listed so the worker knows what the email carried.
+  const attachments = Array.isArray(email.attachments) ? email.attachments : [];
+  if (attachments.length) {
+    panel.appendChild(el("h3", t("email.attachments")));
+    const list = el("ul", null, { class: "email-archive-attachments" });
+    for (const attachment of attachments) {
+      list.appendChild(
+        el("li", (attachment && attachment.filename) || t("email.attachment"))
+      );
+    }
+    panel.appendChild(list);
+  }
+
+  openModal(emailTitle(email), panel);
 }
 
 function renderEmailCardsIfVisible() {
@@ -8576,6 +8630,11 @@ async function brokersView() {
                 onClick: (broker) => brokerBatchesView(broker),
               },
               {
+                label: t("brokerApiKeys"),
+                class: "secondary",
+                onClick: (broker) => brokerApiView(broker),
+              },
+              {
                 label: t("delete"),
                 class: "danger",
                 hover: true,
@@ -9774,6 +9833,651 @@ async function brokerBatchesView(broker) {
     openModal(`${t("edit")} ${batch.RangeStart}–${batch.RangeEnd}`, form);
   }
 
+  render();
+  openModal(title, holder);
+}
+
+// ---------------------------------------------------------------------------
+// Broker API credentials (admin-only)
+//
+// A broker's own client talks to the machine API (docs/broker-api-v1.md in
+// InsuranceServer) with X-Api-Key: brapi_... - never with an office session -
+// and only from an IP address registered for the broker. The server stores just
+// the key's SHA-256 hash: the plaintext comes back once, in the POST response,
+// so this modal shows it right after issuing (with a Copy button) and can never
+// show it again - after closing, the key can only be revoked and re-issued.
+//
+// Every route is admin-only (Requests/BrokerApiKeys.js on the server), which is
+// why the row action lives with the other admin actions in brokersView.
+// ---------------------------------------------------------------------------
+
+// The scopes a key may carry, and the set a new key starts with. Mirrors
+// ALLOWED_SCOPES / DEFAULT_SCOPES in InsuranceServer/Requests/ApiKeys.js.
+const BROKER_API_SCOPES = [
+  "insurance-requests:read",
+  "insurance-requests:write",
+  "insurance-requests:express",
+  "annulment-requests:read",
+  "annulment-requests:write",
+  "blancs:read",
+  "order-types:read",
+  "balance:read",
+];
+const BROKER_API_DEFAULT_SCOPES = [
+  "insurance-requests:read",
+  "insurance-requests:write",
+  "blancs:read",
+  "order-types:read",
+];
+
+// Where a key (or a registered IP) stands: revoked wins, then an expiry that has
+// passed. The list endpoint sends both the raw column (RevokedAt / ExpiresAt)
+// and the `revoked` flag; a plaintext key never comes back at all.
+function brokerApiStatus(entry, now = Date.now()) {
+  const e = entry || {};
+  if (e.revoked || e.RevokedAt) return "revoked";
+  if (e.ExpiresAt) {
+    const at = new Date(e.ExpiresAt).getTime();
+    if (Number.isFinite(at) && at <= now) return "expired";
+  }
+  return "active";
+}
+
+// The scopes of a key as a list. The list endpoint sends them as the stored
+// comma-separated column; a freshly created key carries the array shape.
+function brokerApiScopes(key) {
+  const k = key || {};
+  if (Array.isArray(k.scopes)) return k.scopes.slice();
+  if (Array.isArray(k.Scopes)) return k.Scopes.slice();
+  return String(k.Scopes || k.scopes || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function brokerApiScopesText(key) {
+  const scopes = brokerApiScopes(key);
+  return scopes.length ? scopes.join(", ") : "—";
+}
+
+// The body POST /brokers/:id/api-keys expects. Unknown scopes are dropped here
+// too (the server refuses them with 400); an empty expiry is left out, and with
+// no scopes at all the server applies its own default set.
+function brokerApiKeyPayload(options) {
+  const o = options || {};
+  const scopes = (Array.isArray(o.scopes) ? o.scopes : [])
+    .map((s) => String(s).trim())
+    .filter((s) => BROKER_API_SCOPES.includes(s));
+  const payload = {
+    label: String(o.label || "").trim(),
+    hidePrices: Boolean(o.hidePrices),
+  };
+  if (scopes.length) payload.scopes = scopes;
+  if (o.expiresAt) payload.expiresAt = String(o.expiresAt);
+  return payload;
+}
+
+// The body POST /brokers/:id/api-ips expects. The key id is optional: without
+// it the address is allowed for every key of the broker.
+function brokerApiIpPayload(options) {
+  const o = options || {};
+  const payload = {
+    cidr: String(o.cidr || "").trim(),
+    label: String(o.label || "").trim(),
+  };
+  const id = Number(o.apiKeyId);
+  if (Number.isInteger(id) && id > 0) payload.apiKeyId = id;
+  return payload;
+}
+
+function brokerApiKeyLabel(key) {
+  const k = key || {};
+  return String(k.Label || "").trim() || k.KeyPrefix || `#${k.id}`;
+}
+
+// The status pill plus the supporting line (who revoked it, or when it
+// expires). Shared by the keys table and the IP list.
+function brokerApiStatusNode(entry) {
+  const e = entry || {};
+  const status = brokerApiStatus(e);
+  const wrap = el("span", null, { class: "api-status-cell" });
+  const text =
+    status === "revoked"
+      ? t("brokerApiRevoked")
+      : status === "expired"
+        ? t("brokerApiExpired")
+        : t("brokerApiActive");
+  wrap.appendChild(el("span", text, { class: `api-status is-${status}` }));
+  if (status === "revoked" && e.RevokedAt) {
+    wrap.appendChild(
+      el(
+        "span",
+        fmt(t("brokerApiKeyRevokedOn"), {
+          date: formatDateTime(e.RevokedAt),
+          user: e.RevokedBy || "—",
+        }),
+        { class: "api-status-detail" }
+      )
+    );
+  } else if (status === "active" && e.ExpiresAt) {
+    wrap.appendChild(
+      el(
+        "span",
+        fmt(t("brokerApiKeyExpiresOn"), { date: formatDateOnly(e.ExpiresAt) }),
+        { class: "api-status-detail" }
+      )
+    );
+  }
+  return wrap;
+}
+
+// Copy text to the clipboard. file:// pages are not always a secure context, so
+// when navigator.clipboard is missing the old copy command is the fallback.
+function copyBrokerApiKey(text) {
+  const done = () => toast(t("brokerApiCopied"), "success");
+  const failed = () => toast(t("brokerApiCopyFailed"), "error");
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done, failed);
+    return;
+  }
+  try {
+    const area = el("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    const copied = document.execCommand("copy");
+    area.remove();
+    if (copied) done();
+    else failed();
+  } catch (err) {
+    failed();
+  }
+}
+
+// The once-only plaintext box. It lives at the top of the modal until the admin
+// says they have copied the key; closing the modal discards it for good.
+function brokerApiRevealNode(revealed, onDismiss) {
+  if (!revealed || !revealed.key) return null;
+  const box = el("div", null, { class: "api-key-reveal", role: "status" });
+  box.appendChild(el("h3", t("brokerApiRevealTitle")));
+  box.appendChild(el("p", t("brokerApiRevealHint"), { class: "muted small" }));
+  if (revealed.label) {
+    box.appendChild(
+      el("p", revealed.label, { class: "api-key-reveal-label" })
+    );
+  }
+  const row = el("div", null, { class: "api-key-reveal-row" });
+  row.appendChild(el("code", revealed.key, { class: "api-key-plaintext" }));
+  const copy = el("button", t("brokerApiCopy"), {
+    type: "button",
+    class: "small",
+  });
+  copy.addEventListener("click", () => copyBrokerApiKey(revealed.key));
+  row.appendChild(copy);
+  const dismiss = el("button", t("brokerApiRevealDismiss"), {
+    type: "button",
+    class: "small secondary",
+  });
+  dismiss.addEventListener("click", () => {
+    if (typeof onDismiss === "function") onDismiss();
+  });
+  row.appendChild(dismiss);
+  box.appendChild(row);
+  return box;
+}
+
+// The broker's keys: label + display prefix, scopes, status, last use, creation.
+// A key that is not revoked can be revoked; an expired one included, so it stops
+// showing up as a live row.
+function brokerApiKeysTable(keys, onRevoke) {
+  return renderTable(
+    keys,
+    [
+      {
+        key: "Label",
+        label: t("brokerApiKeyLabel"),
+        render: (_v, k) => {
+          const cell = el("span", null, { class: "api-key-name" });
+          cell.appendChild(
+            el("span", brokerApiKeyLabel(k), { class: "api-key-label" })
+          );
+          if (k.KeyPrefix) {
+            cell.appendChild(
+              el("code", k.KeyPrefix, { class: "api-key-prefix" })
+            );
+          }
+          return cell;
+        },
+      },
+      {
+        key: "Scopes",
+        label: t("brokerApiKeyScopes"),
+        render: (_v, k) =>
+          el("span", brokerApiScopesText(k), { class: "api-scopes" }),
+      },
+      {
+        key: "Status",
+        label: t("brokerApiStatus"),
+        render: (_v, k) => brokerApiStatusNode(k),
+      },
+      {
+        key: "LastUsedAt",
+        label: t("brokerApiKeyLastUsed"),
+        render: (_v, k) => {
+          if (!k.LastUsedAt) {
+            return el("span", t("brokerApiKeyNeverUsed"), { class: "muted" });
+          }
+          const when = formatDateTime(k.LastUsedAt);
+          return el("span", k.LastUsedIp ? `${when} · ${k.LastUsedIp}` : when);
+        },
+      },
+      {
+        key: "CreatedAt",
+        label: t("brokerApiKeyCreated"),
+        render: (_v, k) => {
+          const when = formatDateTime(k.CreatedAt);
+          return el("span", k.CreatedBy ? `${when} · ${k.CreatedBy}` : when);
+        },
+      },
+    ],
+    (k) =>
+      brokerApiStatus(k) === "revoked"
+        ? []
+        : [
+            {
+              label: t("brokerApiRevoke"),
+              class: "danger",
+              onClick: (key) => {
+                if (typeof onRevoke === "function") onRevoke(key);
+              },
+            },
+          ]
+  );
+}
+
+// The allowlist: CIDR, comment, which key it is tied to ("all keys" when the
+// server stored no ApiKeyId), when it was added and whether it is still live.
+function brokerApiIpsTable(ips, keys, onRevoke) {
+  const keyName = (apiKeyId) => {
+    if (apiKeyId === null || apiKeyId === undefined || apiKeyId === "") {
+      return t("brokerApiIpKeyAll");
+    }
+    const key = (keys || []).find((k) => Number(k.id) === Number(apiKeyId));
+    if (!key) return `#${apiKeyId}`;
+    return `${brokerApiKeyLabel(key)} (${key.KeyPrefix || key.id})`;
+  };
+  return renderTable(
+    ips,
+    [
+      {
+        key: "Cidr",
+        label: t("brokerApiIpCidr"),
+        render: (_v, ip) => el("code", ip.Cidr || "", { class: "api-ip-cidr" }),
+      },
+      { key: "Label", label: t("brokerApiIpLabel") },
+      {
+        key: "ApiKeyId",
+        label: t("brokerApiIpKey"),
+        render: (_v, ip) => el("span", keyName(ip.ApiKeyId)),
+      },
+      {
+        key: "CreatedAt",
+        label: t("brokerApiIpAddedAt"),
+        render: (_v, ip) => {
+          const when = formatDateTime(ip.CreatedAt);
+          return el("span", ip.CreatedBy ? `${when} · ${ip.CreatedBy}` : when);
+        },
+      },
+      {
+        key: "Status",
+        label: t("brokerApiStatus"),
+        render: (_v, ip) => brokerApiStatusNode(ip),
+      },
+    ],
+    (ip) =>
+      brokerApiStatus(ip) === "revoked"
+        ? []
+        : [
+            {
+              label: t("brokerApiRevoke"),
+              class: "danger",
+              onClick: (row) => {
+                if (typeof onRevoke === "function") onRevoke(row);
+              },
+            },
+          ]
+  );
+}
+
+// The "issue a new key" form. Scopes are pill toggles: the server's default set
+// starts ticked, express and annulment writes are opt-in. The expiry is
+// optional (empty = no expiry). The POST response carries the plaintext key
+// once - it is handed straight to `onIssued`.
+function brokerApiKeyForm(brokerId, onIssued) {
+  const form = el("form", null, { class: "api-key-form" });
+  const labelInput = input("text", "", t("brokerApiKeyLabelPlaceholder"));
+  form.appendChild(field(t("brokerApiKeyLabel"), labelInput));
+
+  const scopeField = el("div", null, { class: "field" });
+  scopeField.appendChild(el("label", t("brokerApiKeyScopes")));
+  const scopeList = el("div", null, { class: "api-scope-list" });
+  const scopeToggles = BROKER_API_SCOPES.map((scope) => {
+    const toggle = checkboxToggle(
+      scope,
+      BROKER_API_DEFAULT_SCOPES.includes(scope)
+    );
+    toggle.classList.add("api-scope");
+    scopeList.appendChild(toggle);
+    return { scope, input: toggle.input };
+  });
+  scopeField.appendChild(scopeList);
+  scopeField.appendChild(
+    el("p", t("brokerApiScopesHint"), { class: "muted small" })
+  );
+  form.appendChild(scopeField);
+
+  const expiresInput = input("date", "");
+  expiresInput.min = localDateString();
+  form.appendChild(field(t("brokerApiExpiresAt"), expiresInput));
+  form.appendChild(
+    el("p", t("brokerApiExpiresHint"), { class: "muted small" })
+  );
+
+  const hideToggle = checkboxToggle(t("brokerApiHidePrices"), false);
+  hideToggle.title = t("brokerApiHidePricesHint");
+  const hideField = el("div", null, { class: "field" });
+  hideField.appendChild(hideToggle);
+  form.appendChild(hideField);
+
+  const submit = el("button", t("brokerApiIssue"), { type: "submit" });
+  form.appendChild(submit);
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    submit.disabled = true;
+    try {
+      const scopes = scopeToggles
+        .filter((s) => s.input.checked)
+        .map((s) => s.scope);
+      const data = await api(`/brokers/${brokerId}/api-keys`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          brokerApiKeyPayload({
+            label: labelInput.value,
+            scopes,
+            expiresAt: expiresInput.rejected ? "" : expiresInput.value,
+            hidePrices: hideToggle.input.checked,
+          })
+        ),
+      });
+      if (typeof onIssued === "function") {
+        await onIssued((data && data.apiKey) || null);
+      }
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  return form;
+}
+
+// The "register an IP" form: address/CIDR, comment and - optionally - the one
+// key the address is tied to ("all keys of this broker" leaves it out).
+function brokerApiIpForm(brokerId, keys, onAdded) {
+  const form = el("form", null, { class: "api-ip-form" });
+  const cidrInput = input("text", "", "203.0.113.10/32");
+  form.appendChild(field(t("brokerApiIpCidr"), cidrInput));
+  const labelInput = input("text", "", t("brokerApiIpLabelPlaceholder"));
+  form.appendChild(field(t("brokerApiIpLabel"), labelInput));
+
+  const options = [{ label: t("brokerApiIpKeyAll"), value: "" }];
+  for (const key of keys || []) {
+    if (brokerApiStatus(key) !== "active") continue;
+    options.push({
+      label: `${brokerApiKeyLabel(key)} (${key.KeyPrefix || key.id})`,
+      value: String(key.id),
+    });
+  }
+  const keySelect = select(options, "");
+  form.appendChild(field(t("brokerApiIpKey"), keySelect));
+
+  const submit = el("button", t("brokerApiIpAdd"), { type: "submit" });
+  form.appendChild(submit);
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    submit.disabled = true;
+    try {
+      await api(`/brokers/${brokerId}/api-ips`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          brokerApiIpPayload({
+            cidr: cidrInput.value,
+            label: labelInput.value,
+            apiKeyId: keySelect.value,
+          })
+        ),
+      });
+      if (typeof onAdded === "function") await onAdded();
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  return form;
+}
+
+// The audit trail (newest 100 requests and refusals), collapsed: it is for
+// support, not for the everyday task.
+function brokerApiEventsNode(events, eventsError) {
+  const details = el("details", null, { class: "api-events" });
+  details.appendChild(el("summary", t("brokerApiActivity")));
+  details.appendChild(
+    el("p", t("brokerApiActivityHint"), { class: "muted small" })
+  );
+  if (eventsError) {
+    details.appendChild(el("p", eventsError, { class: "muted" }));
+    return details;
+  }
+  if (!events || !events.length) {
+    details.appendChild(
+      el("p", t("brokerApiActivityEmpty"), { class: "muted" })
+    );
+    return details;
+  }
+  details.appendChild(
+    renderTable(events, [
+      {
+        key: "CreatedAt",
+        label: t("created"),
+        format: (v) => formatDateTime(v),
+      },
+      { key: "EventType", label: t("brokerApiEvent") },
+      {
+        key: "Method",
+        label: t("brokerApiRequest"),
+        render: (_v, e) =>
+          el("span", [e.Method, e.Path].filter(Boolean).join(" ") || "—"),
+      },
+      {
+        key: "StatusCode",
+        label: t("brokerApiStatus"),
+        render: (_v, e) =>
+          el(
+            "span",
+            e.StatusCode === null || e.StatusCode === undefined
+              ? "—"
+              : String(e.StatusCode)
+          ),
+      },
+      { key: "Ip", label: t("brokerApiIp"), format: (v) => v || "—" },
+      { key: "Detail", label: t("brokerApiDetail"), format: (v) => v || "—" },
+    ])
+  );
+  return details;
+}
+
+// Modal for one broker's API access: its keys, the IP allowlist, the forms that
+// add to either, and the recent audit trail. Admin-only, like the server routes
+// it calls (Requests/BrokerApiKeys.js). The plaintext of a key exists only in
+// this closure, right after the POST that created it.
+async function brokerApiView(broker) {
+  if (userRole !== "1") return;
+  const brokerId = broker.id;
+  const title = fmt(t("brokerApiTitle"), { name: broker.Name });
+  const holder = el("div", null, { class: "api-manager" });
+
+  let keys = [];
+  let ips = [];
+  let events = [];
+  let eventsError = "";
+  let loadError = "";
+  // { key, label } of the key just issued, until the admin dismisses the box or
+  // closes the modal. Never filled from the list endpoint: it only has hashes.
+  let revealedKey = null;
+
+  async function load() {
+    loadError = "";
+    eventsError = "";
+    try {
+      const data = await Promise.all([
+        api(`/brokers/${brokerId}/api-keys`),
+        api(`/brokers/${brokerId}/api-ips`),
+        api(`/brokers/${brokerId}/api-events?limit=100`).catch((err) => {
+          eventsError = err.message;
+          return null;
+        }),
+      ]);
+      keys = (data[0] && data[0].apiKeys) || [];
+      ips = (data[1] && data[1].ips) || [];
+      events = (data[2] && data[2].events) || [];
+    } catch (err) {
+      loadError = err.message;
+      keys = [];
+      ips = [];
+      events = [];
+    }
+  }
+
+  async function refresh() {
+    await load();
+    render();
+  }
+
+  async function revokeKey(key) {
+    const confirmed = await appConfirm(
+      fmt(t("brokerApiRevokeKeyConfirm"), { key: brokerApiKeyLabel(key) }),
+      { danger: true, confirmLabel: t("brokerApiRevoke") }
+    );
+    if (!confirmed) return;
+    try {
+      await api(`/brokers/${brokerId}/api-keys/${key.id}`, {
+        method: "DELETE",
+      });
+      toast(t("brokerApiRevokedToast"), "success");
+      await refresh();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
+  async function revokeIp(ip) {
+    const confirmed = await appConfirm(
+      fmt(t("brokerApiIpRevokeConfirm"), { cidr: ip.Cidr || "" }),
+      { danger: true, confirmLabel: t("brokerApiRevoke") }
+    );
+    if (!confirmed) return;
+    try {
+      await api(`/brokers/${brokerId}/api-ips/${ip.id}`, {
+        method: "DELETE",
+      });
+      toast(t("brokerApiIpRevokedToast"), "success");
+      await refresh();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
+  function render() {
+    const children = [];
+
+    const reveal = brokerApiRevealNode(revealedKey, () => {
+      revealedKey = null;
+      render();
+    });
+    if (reveal) children.push(reveal);
+
+    children.push(
+      el("p", t("brokerApiHint"), { class: "muted small api-hint" })
+    );
+
+    if (loadError) {
+      const box = el("div", null, { class: "api-load-error" });
+      box.appendChild(el("p", loadError, { class: "muted" }));
+      const retry = el("button", t("brokerApiRetry"), {
+        type: "button",
+        class: "small secondary",
+      });
+      retry.addEventListener("click", () => {
+        refresh().catch((err) => toast(err.message, "error"));
+      });
+      box.appendChild(retry);
+      children.push(box);
+      holder.replaceChildren(...children);
+      return;
+    }
+
+    children.push(el("h3", `${t("brokerApiKeysList")} (${keys.length})`));
+    children.push(
+      keys.length
+        ? brokerApiKeysTable(keys, revokeKey)
+        : el("p", t("brokerApiNoKeys"), { class: "muted" })
+    );
+
+    children.push(el("h4", t("brokerApiNewKey")));
+    children.push(
+      brokerApiKeyForm(brokerId, async (created) => {
+        if (created && created.key) {
+          revealedKey = { key: created.key, label: created.label || "" };
+        }
+        toast(t("brokerApiKeyCreatedToast"), "success");
+        await refresh();
+        // The reveal box sits at the top of the modal, where the form was not.
+        if (revealedKey) Modal.scrollTop = 0;
+      })
+    );
+
+    children.push(el("h3", t("brokerApiIps")));
+    children.push(
+      el("p", t("brokerApiIpsHint"), { class: "muted small api-hint" })
+    );
+    children.push(
+      ips.length
+        ? brokerApiIpsTable(ips, keys, revokeIp)
+        : el("p", t("brokerApiIpsEmpty"), { class: "muted" })
+    );
+
+    children.push(el("h4", t("brokerApiIpAdd")));
+    children.push(
+      brokerApiIpForm(brokerId, keys, async () => {
+        toast(t("brokerApiIpAdded"), "success");
+        await refresh();
+      })
+    );
+
+    children.push(brokerApiEventsNode(events, eventsError));
+
+    holder.replaceChildren(...children);
+  }
+
+  await load();
   render();
   openModal(title, holder);
 }
@@ -13171,12 +13875,68 @@ function profitCashStats(cashFlow, currency) {
   };
 }
 
+// The money that came in from brokers, tied to the billing period it was paid
+// for (`GET /reports/bill-payments`). The payload's money figures are
+// { EUR, TRY } buckets: the report's own currency is summed and the other one
+// is only counted, exactly like the cash-outflow figures above.
+function profitInflowStats(payload, currency) {
+  if (payload === null || payload === undefined) return null;
+  if (payload.error) return { error: String(payload.error) };
+
+  const other = currency === "TRY" ? "EUR" : "TRY";
+  const amountOf = (bucket) => {
+    const value = Number(bucket && bucket[currency]);
+    return Number.isFinite(value) ? value : 0;
+  };
+  const countOf = (bucket) => {
+    const value = Number(bucket && bucket[currency]);
+    return Number.isFinite(value) ? value : 0;
+  };
+  const otherCountOf = (bucket) => {
+    const value = Number(bucket && bucket[other]);
+    return Number.isFinite(value) ? value : 0;
+  };
+  const byType = payload.byType || {};
+  const typeCounts = payload.typeCounts || {};
+  const periods = (Array.isArray(payload.periods) ? payload.periods : [])
+    .map((row) => ({
+      periodStart: String((row && row.periodStart) || ""),
+      periodEnd: String((row && row.periodEnd) || ""),
+      amount: amountOf(row && row.total),
+      count: countOf(row && row.counts),
+      cash: amountOf(row && row.byType && row.byType.increase),
+      handover: amountOf(row && row.byType && row.byType.handover),
+    }))
+    .filter((row) => row.amount || row.count);
+
+  return {
+    error: "",
+    currency,
+    otherCurrencyRows: otherCountOf(payload.counts),
+    total: {
+      amount: amountOf(payload.total),
+      count: countOf(payload.counts),
+    },
+    cash: {
+      amount: amountOf(byType.increase),
+      count: countOf(typeCounts.increase),
+    },
+    handover: {
+      amount: amountOf(byType.handover),
+      count: countOf(typeCounts.handover),
+    },
+    periods,
+  };
+}
+
 // The whole report for one period, computed in the browser from the insurance
 // rows, the local inputs and the branch tariffs (used to price a lira policy in
 // euros). Nothing is written back to the server. `cashFlow` is the period's cash
-// outflow payload (expenses and hand-overs); it is reported beside the profit
-// figures, never netted into them, and a failed read only costs its own section.
-function profitReport(insurances, settings, from, to, tariffs, cashFlow) {
+// outflow payload (expenses and hand-overs) and `inflow` the broker payments
+// tied to the billing periods of the selection (GET /reports/bill-payments);
+// both are reported beside the profit figures, never netted into them, and a
+// failed read only costs its own section.
+function profitReport(insurances, settings, from, to, tariffs, cashFlow, inflow) {
   const currency = String(
     settings && settings.currency ? settings.currency : "EUR"
   ).toUpperCase();
@@ -13308,6 +14068,9 @@ function profitReport(insurances, settings, from, to, tariffs, cashFlow) {
   // currency. It stays out of every figure above: an expense is money spent, a
   // hand-over is money resting with a person, and neither is a policy's margin.
   report.cash = profitCashStats(cashFlow, currency);
+  // The money that came in from brokers for the billing period(s) of the
+  // selection, read next to the profit and never added to it.
+  report.inflow = profitInflowStats(inflow, currency);
   return report;
 }
 
@@ -13489,6 +14252,34 @@ async function profitCashFlow(from, to) {
   // A Map keeps insertion order, so the oldest period is the first key.
   while (profitCashFlowCache.size > PROFIT_CASH_FLOW_CACHE_MAX) {
     profitCashFlowCache.delete(profitCashFlowCache.keys().next().value);
+  }
+  return payload;
+}
+
+// The cash that came in from brokers, tied to the BILLING PERIOD each payment
+// was made for, comes from GET /reports/bill-payments (Requests/Reports.js in
+// the server). A period is included when it overlaps the selected range, so
+// picking 1..14 Dec shows that bill's payments and the whole month shows both
+// periods of it. Cached per period like the cash flow; Refresh drops the cache.
+const PROFIT_BILL_PAYMENTS_CACHE_MAX = 12;
+let profitBillPaymentsCache = new Map();
+
+async function profitBillPayments(from, to) {
+  const start = profitDayOf(from);
+  if (!start) return null;
+  const end = profitDayOf(to) || start;
+  const range =
+    start > end ? { from: end, to: start } : { from: start, to: end };
+  const key = `${range.from}|${range.to}`;
+  if (profitBillPaymentsCache.has(key)) return profitBillPaymentsCache.get(key);
+  const payload = await api(
+    `/reports/bill-payments?from=${encodeURIComponent(
+      range.from
+    )}&to=${encodeURIComponent(range.to)}`
+  );
+  profitBillPaymentsCache.set(key, payload);
+  while (profitBillPaymentsCache.size > PROFIT_BILL_PAYMENTS_CACHE_MAX) {
+    profitBillPaymentsCache.delete(profitBillPaymentsCache.keys().next().value);
   }
   return payload;
 }
@@ -13706,6 +14497,108 @@ function profitStatisticsNodes(report) {
     )
   );
 
+  return nodes;
+}
+
+// The cash that came in from brokers for the billing period(s) of the
+// selection, in its own section: it is read next to the profit the period made
+// - never added to or subtracted from it. The cards give the total and its two
+// sources (branch cash, handover to the owner); the table names each billing
+// period the selected range overlaps, so the money can be tied to its period.
+function profitInflowNodes(report) {
+  const inflow = report.inflow;
+  if (!inflow) return [];
+  const currency = report.currency;
+  const nodes = [];
+  nodes.push(el("h3", t("profits.inflowSection")));
+  nodes.push(el("p", t("profits.inflowHint"), { class: "muted profit-period-line" }));
+
+  if (inflow.error) {
+    nodes.push(
+      el(
+        "p",
+        `${t("errorPrefix")}: ${translateError(inflow.error)}`,
+        { class: "profit-warning" }
+      )
+    );
+    return nodes;
+  }
+
+  const amount = (value) => `${profitMoney(value)} ${currency}`;
+  const grid = el("div", null, { class: "stat-grid" });
+  const card = (label, value, hint) => {
+    const attrs = { class: "stat-card" };
+    if (hint) attrs.title = hint;
+    const box = el("div", null, attrs);
+    box.appendChild(el("h3", label));
+    box.appendChild(el("p", value, { class: "big" }));
+    grid.appendChild(box);
+  };
+  card(
+    t("profits.inflowTotal"),
+    amount(inflow.total.amount),
+    fmt(t("profits.inflowTotalHint"), {
+      n: profitCount(inflow.total.count),
+    })
+  );
+  card(
+    t("profits.inflowCash"),
+    amount(inflow.cash.amount),
+    fmt(t("profits.inflowCashHint"), { n: profitCount(inflow.cash.count) })
+  );
+  card(
+    t("profits.inflowHandover"),
+    amount(inflow.handover.amount),
+    fmt(t("profits.inflowHandoverHint"), {
+      n: profitCount(inflow.handover.count),
+    })
+  );
+  nodes.push(grid);
+
+  const moneyColumn = (key, label) => ({
+    key,
+    label: `${label} (${currency})`,
+    format: (value) => profitMoney(value),
+  });
+  nodes.push(el("h3", t("profits.inflowByPeriod")));
+  if (!inflow.periods.length) {
+    nodes.push(
+      el("p", t("profits.inflowEmpty"), { class: "muted profit-period-line" })
+    );
+  } else {
+    nodes.push(
+      renderTable(
+        inflow.periods.map((row) => ({
+          ...row,
+          label: `${formatDateOnly(row.periodStart)} – ${formatDateOnly(
+            row.periodEnd
+          )}`,
+        })),
+        [
+          { key: "label", label: t("profits.inflowPeriod") },
+          {
+            key: "count",
+            label: t("profits.inflowPayments"),
+            format: (value) => profitCount(value),
+          },
+          moneyColumn("amount", t("profits.inflowTotal")),
+          moneyColumn("cash", t("profits.inflowCash")),
+          moneyColumn("handover", t("profits.inflowHandover")),
+        ]
+      )
+    );
+  }
+  if (inflow.otherCurrencyRows > 0) {
+    nodes.push(
+      el(
+        "p",
+        fmt(t("profits.inflowOtherCurrency"), {
+          n: profitCount(inflow.otherCurrencyRows),
+        }),
+        { class: "muted profit-period-line" }
+      )
+    );
+  }
   return nodes;
 }
 
@@ -13967,8 +14860,10 @@ function profitReportNodes(report) {
   );
 
   nodes.push(...profitStatisticsNodes(report));
-  // The period's expenses and hand-overs close the report: they are the money
-  // that left the branches, read next to - never inside - the profit above.
+  // The money that came in (by billing period) and the money that left the
+  // branches close the report: they are read next to - never inside - the
+  // profit above.
+  nodes.push(...profitInflowNodes(report));
   nodes.push(...profitCashNodes(report));
   return nodes;
 }
@@ -14130,6 +15025,7 @@ async function profitsView() {
     // The period's expenses and hand-overs are read again too: the ledger may
     // have moved since the tab was opened.
     profitCashFlowCache.clear();
+    profitBillPaymentsCache.clear();
     try {
       insurances = await profitInsuranceRows(true);
       loadError = null;
@@ -14186,10 +15082,10 @@ async function profitsView() {
   let renderSeq = 0;
   const showReportError = (err) =>
     toast(err && err.message ? err.message : String(err), "error");
-  function drawReport(from, to, cashFlow) {
+  function drawReport(from, to, cashFlow, inflow) {
     reportHost.replaceChildren(
       ...profitReportNodes(
-        profitReport(insurances, settings, from, to, tariffs, cashFlow)
+        profitReport(insurances, settings, from, to, tariffs, cashFlow, inflow)
       )
     );
   }
@@ -14209,15 +15105,19 @@ async function profitsView() {
     }
     const from = fromInput.value || period.from;
     const to = toInput.value || from;
-    drawReport(from, to, null);
-    let cashFlow = null;
-    try {
-      cashFlow = await profitCashFlow(from, to);
-    } catch (err) {
-      cashFlow = { error: err && err.message ? err.message : "" };
-    }
+    drawReport(from, to, null, null);
+    // The expenses/hand-overs and the bill payments of the period are two
+    // separate reads: a failed one only costs its own section.
+    const [cashFlow, inflow] = await Promise.all([
+      profitCashFlow(from, to).catch((err) => ({
+        error: err && err.message ? err.message : "",
+      })),
+      profitBillPayments(from, to).catch((err) => ({
+        error: err && err.message ? err.message : "",
+      })),
+    ]);
     if (seq !== renderSeq) return;
-    drawReport(from, to, cashFlow);
+    drawReport(from, to, cashFlow, inflow);
   }
 
   // ---- the local inputs (never uploaded)
@@ -16819,6 +17719,481 @@ async function showNotificationDetail(notification) {
 
 
 // ---------------------------------------------------------------------------
+// Bills (admins and employees)
+// ---------------------------------------------------------------------------
+// A tab listing every broker with at least one active (unpaid) bill. The
+// employee picks a bill from the broker's list and records the payment; the
+// admin additionally sees the quick breakdown. The server strips the breakdown
+// for role 2, so an employee never receives it (and this view renders none for
+// them). Every bill is separate and paid on its own; a handover becomes credit
+// spent on the bill being paid, and existing credit pays that bill directly.
+
+// "01-12-2026 – 14-12-2026" (what the client shows for the period).
+function billPeriodLabel(bill) {
+  const from = formatDateOnly(bill && bill.periodStart);
+  const to = formatDateOnly(bill && bill.periodEnd);
+  if (from && to) return `${from} – ${to}`;
+  return from || to || "";
+}
+
+// The 72-hour window: due date and the first day the broker is blocked.
+function billsDueText(bill) {
+  const due = bill && bill.dueBy ? formatDateOnly(bill.dueBy) : "";
+  const cut = bill && bill.cutOffFrom ? formatDateOnly(bill.cutOffFrom) : "";
+  if (!due && !cut) return "—";
+  if (due && cut) return fmt(t("bills.dueWithCut"), { due, cut });
+  return due ? fmt(t("bills.dueBy"), { due }) : fmt(t("bills.cutFrom"), { cut });
+}
+
+// The oldest open bill of a broker row (the server also names it explicitly).
+function billsOldestBill(row) {
+  const list = (row && row.bills) || [];
+  const id = Number(row && row.oldestBillId);
+  return list.find((b) => Number(b.id) === id) || list[0] || null;
+}
+
+function billByIdOf(row, id) {
+  const list = (row && row.bills) || [];
+  return list.find((b) => Number(b.id) === Number(id)) || billsOldestBill(row);
+}
+
+// The quick breakdown an admin sees, as plain lines ("10 × 90 days",
+// "Annulled policies: 9", credit from previous period, ...). Never called for
+// an employee: their payload has no breakdownInfo at all.
+function billsBreakdownLines(breakdown) {
+  const b = breakdown || {};
+  const lines = [];
+  for (const d of b.byDuration || []) {
+    if (!d || !Number(d.count)) continue;
+    const annulled = Number(d.annulled)
+      ? fmt(t("bills.breakdownDurationAnnulled"), { n: Number(d.annulled) })
+      : "";
+    lines.push(
+      fmt(t("bills.breakdownDuration"), {
+        count: Number(d.count),
+        duration: Number(d.duration) || 0,
+        annulled,
+      })
+    );
+  }
+  if (Number(b.annulled)) {
+    lines.push(fmt(t("bills.breakdownAnnulled"), { count: Number(b.annulled) }));
+  }
+  if (Number(b.carriedOver)) {
+    lines.push(
+      fmt(t("bills.breakdownCarriedOver"), { amount: money(b.carriedOver) })
+    );
+  }
+  if (Number(b.refund)) {
+    lines.push(fmt(t("bills.breakdownCreditPrev"), { amount: money(b.refund) }));
+  }
+  for (const r of b.revivals || []) {
+    lines.push(
+      fmt(t("bills.breakdownRevival"), {
+        policy: r.policyNumber || "",
+        amount: money(r.amount),
+      })
+    );
+  }
+  if (Number(b.credit)) {
+    lines.push(fmt(t("bills.breakdownCreditNext"), { amount: money(b.credit) }));
+  }
+  if (Number(b.creditApplied)) {
+    lines.push(
+      fmt(t("bills.breakdownCreditApplied"), { amount: money(b.creditApplied) })
+    );
+  }
+  if (b.adjustment) {
+    lines.push(
+      fmt(t("bills.breakdownAdjusted"), {
+        was: money(b.adjustment.originalAmount),
+        now: money(b.adjustment.amount),
+        reason: b.adjustment.reason || "",
+      })
+    );
+  }
+  if (b.sub) {
+    lines.push(
+      fmt(t("bills.breakdownSub"), {
+        charged: money(b.sub.charged),
+        cost: money(b.costToUs),
+        profit: money(b.profit),
+      })
+    );
+  }
+  return lines;
+}
+
+function billsBreakdownText(breakdown) {
+  return billsBreakdownLines(breakdown).join(" · ");
+}
+
+// The JSON body of a bill payment. Cash needs the branch; a handover needs the
+// recipient and never carries a branch; credit carries neither (the money was
+// recorded when the handover was taken). Only an admin's picked day/time is
+// sent (the server refuses it for a worker).
+function billsPayPayload(options) {
+  const o = options || {};
+  const method =
+    o.method === "handover"
+      ? "handover"
+      : o.method === "credit"
+      ? "credit"
+      : "increase";
+  const payload = {
+    paymentType: method,
+    CreatedAt: o.createdAt || "",
+    TzOffset: Number.isFinite(Number(o.tzOffset))
+      ? Number(o.tzOffset)
+      : -new Date().getTimezoneOffset(),
+  };
+  if (method === "increase") payload.branch = String(o.branch || "");
+  if (method === "handover") payload.Recipient = String(o.recipient || "").trim();
+  if (method !== "credit" && o.date) {
+    payload.date = o.date;
+    if (o.time) payload.time = o.time;
+  }
+  return payload;
+}
+
+async function billsView() {
+  const data = await api("/brokers/bills/unpaid");
+  const isAdmin = userRole === "1";
+  refreshActiveBrokersView = () => billsView();
+  const rows = (data && data.brokers) || [];
+  const billingEnabled = data && data.billingEnabled !== false;
+  const selectedBill = new Map();
+  const breakdownNodes = new Map();
+
+  const view = el("section", null, { class: "bills-view" });
+  // Marks this view for the live-refresh handler (broker_balance_changed).
+  view.dataset.brokersView = "bills";
+
+  const hero = el("header", null, { class: "brokers-hero" });
+  const heroText = el("div", null, { class: "brokers-hero-text" });
+  heroText.appendChild(
+    el("h2", t("nav.bills"), { class: "brokers-title", title: t("bills.hint") })
+  );
+  heroText.appendChild(
+    el("p", isAdmin ? t("bills.subtitleAdmin") : t("bills.subtitleEmployee"), {
+      class: "brokers-subtitle",
+    })
+  );
+  hero.appendChild(heroText);
+  view.appendChild(hero);
+
+  if (!billingEnabled) {
+    view.appendChild(el("p", t("bills.billingOff"), { class: "muted bills-note" }));
+  }
+
+  const total = Number(data && data.outstanding && data.outstanding.total) || 0;
+  const strip = el("div", null, { class: "brokers-kpis" });
+  const kpi = (label, value) => {
+    const card = el("div", null, { class: "brokers-kpi" });
+    card.appendChild(el("span", label, { class: "brokers-kpi-label" }));
+    card.appendChild(el("span", value, { class: "brokers-kpi-value" }));
+    return card;
+  };
+  strip.appendChild(kpi(t("bills.statBrokers"), String(rows.length)));
+  strip.appendChild(kpi(t("bills.statTotal"), money(total)));
+  view.appendChild(strip);
+
+  if (!rows.length) {
+    view.appendChild(el("p", t("bills.empty"), { class: "muted bills-empty" }));
+    Content.replaceChildren(view);
+    return;
+  }
+
+  const syncBreakdown = (broker) => {
+    if (!isAdmin) return;
+    const node = breakdownNodes.get(Number(broker.brokerId));
+    if (!node) return;
+    const bill = billByIdOf(broker, selectedBill.get(Number(broker.brokerId)));
+    const text =
+      bill && bill.breakdownInfo ? billsBreakdownText(bill.breakdownInfo) : "";
+    node.textContent = text || "—";
+    node.title = text || "";
+  };
+
+  const columns = [
+    {
+      key: "name",
+      label: t("name"),
+      render: (_v, row) => {
+        const wrap = el("span", null, { class: "broker-name-cell" });
+        wrap.appendChild(
+          el("span", String(row.name || ""), { class: "broker-name-text" })
+        );
+        if (row.cutOff) {
+          wrap.appendChild(
+            el("span", t("brokerStatusCutOff"), {
+              class: "broker-tag is-cutoff",
+              title: t("brokerCutOffHint"),
+            })
+          );
+        }
+        return wrap;
+      },
+    },
+    {
+      key: "code",
+      label: t("brokerId"),
+      render: (_v, row) =>
+        el("span", row.code || "—", {
+          class: row.code ? "broker-code" : "broker-code is-empty",
+        }),
+    },
+    { key: "billCount", label: t("bills.colBills") },
+    {
+      key: "outstanding",
+      label: t("bills.colTotal"),
+      format: (v) => money(v),
+      cellClass: () => "broker-balance",
+    },
+    {
+      key: "creditAvailable",
+      label: t("bills.colCredit"),
+      format: (v) => (Number(v) ? money(v) : "—"),
+    },
+    {
+      key: "oldestBillId",
+      label: t("bills.colDue"),
+      render: (_v, row) => el("span", billsDueText(billsOldestBill(row))),
+    },
+    {
+      key: "bills",
+      label: t("bills.billSelect"),
+      render: (_v, row) => {
+        const sel = el("select", null, {
+          class: "bills-bill-select",
+          "aria-label": t("bills.billSelect"),
+        });
+        const oldest = billsOldestBill(row);
+        for (const bill of row.bills || []) {
+          const due =
+            bill.outstanding !== undefined && bill.outstanding !== null
+              ? bill.outstanding
+              : bill.amount;
+          const opt = el(
+            "option",
+            `${billPeriodLabel(bill)} — ${money(due)}${
+              bill.cutOffSkipped ? ` · ${t("bills.cutOffSkippedTag")}` : ""
+            }`,
+            { value: String(bill.id) }
+          );
+          if (oldest && Number(bill.id) === Number(oldest.id)) opt.selected = true;
+          sel.appendChild(opt);
+        }
+        sel.value = String(oldest ? oldest.id : "");
+        selectedBill.set(Number(row.brokerId), Number(sel.value));
+        sel.addEventListener("change", () => {
+          selectedBill.set(Number(row.brokerId), Number(sel.value));
+          syncBreakdown(row);
+        });
+        return sel;
+      },
+    },
+  ];
+
+  // Quick breakdown column: ADMINS ONLY. For an employee the server sends no
+  // breakdownInfo at all and this column is never built.
+  if (isAdmin) {
+    columns.push({
+      key: "breakdown",
+      label: t("bills.colBreakdown"),
+      render: (_v, row) => {
+        const cell = el("span", null, { class: "bills-breakdown-cell" });
+        breakdownNodes.set(Number(row.brokerId), cell);
+        const bill = billByIdOf(row, selectedBill.get(Number(row.brokerId)));
+        const text =
+          bill && bill.breakdownInfo ? billsBreakdownText(bill.breakdownInfo) : "";
+        cell.textContent = text || "—";
+        cell.title = text || "";
+        return cell;
+      },
+    });
+  }
+
+  // Pay (when billing is on) and the one-time Skip cutoff for the selected
+  // bill. Skipping applies to that bill only; the next bill blocks normally.
+  const rowActions = (row) => {
+    const actions = [];
+    if (billingEnabled) {
+      actions.push({
+        label: t("bills.pay"),
+        class: "",
+        onClick: (broker) => {
+          const bill = billByIdOf(
+            broker,
+            selectedBill.get(Number(broker.brokerId))
+          );
+          if (bill) billsPayForm(broker, bill);
+        },
+      });
+    }
+    actions.push({
+      label: t("bills.skipCutoff"),
+      class: "secondary",
+      title: t("bills.skipCutoffHint"),
+      onClick: (broker) => {
+        const bill = billByIdOf(broker, selectedBill.get(Number(broker.brokerId)));
+        if (bill) skipBillCutOff(broker, bill);
+      },
+    });
+    return actions;
+  };
+
+  const tableCard = el("div", null, { class: "brokers-table-card" });
+  tableCard.appendChild(
+    renderTable(rows, columns, rowActions, null, null, { revealActions: true })
+  );
+  view.appendChild(tableCard);
+
+  Content.replaceChildren(view);
+}
+
+// One-time per-bill waiver of the automatic cut-off ("Skip cutoff"). It only
+// covers the selected bill: the bill stays open and can be paid later, and the
+// next bill has its own flag and blocks normally.
+async function skipBillCutOff(row, bill) {
+  if (!row || !bill) return;
+  if (bill.cutOffSkipped) {
+    toast(t("bills.cutOffAlreadySkipped"), "error");
+    return;
+  }
+  const confirmed = await appConfirm(t("bills.skipCutoffConfirm"), {
+    confirmLabel: t("bills.skipCutoff"),
+  });
+  if (!confirmed) return;
+  try {
+    await api(`/brokers/${row.brokerId}/bills/${bill.id}/skip-cutoff`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ skip: true }),
+    });
+    toast(t("bills.cutOffSkippedSaved"), "success");
+    billsView();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+// Pay one selected bill of one broker. The total is shown (employees see only
+// that); the admin also gets the quick breakdown. Every bill is paid on its
+// own - branch cash, a handover to the owner or handover credit already on the
+// broker all go to the bill that was picked, never to the oldest one behind the
+// worker's back.
+function billsPayForm(row, bill) {
+  if (!row || !bill) return;
+  const isAdmin = userRole === "1";
+  const methods = [
+    { label: t("bills.methodCash"), value: "increase" },
+    { label: t("bills.methodHandover"), value: "handover" },
+  ];
+  if (Number(row.creditAvailable) > 0) {
+    methods.push({ label: t("bills.methodCredit"), value: "credit" });
+  }
+  const defaultMethod = Number(row.creditAvailable) > 0 ? "credit" : "increase";
+
+  const body = el("div", null, { class: "bills-pay-body" });
+  body.appendChild(
+    el(
+      "p",
+      fmt(t("bills.payInfo"), {
+        broker: row.name || "",
+        period: billPeriodLabel(bill),
+        amount: `${money(
+          bill.outstanding !== undefined && bill.outstanding !== null
+            ? bill.outstanding
+            : bill.amount
+        )} ${bill.currency || "EUR"}`,
+      }),
+      { class: "bills-pay-info" }
+    )
+  );
+  body.appendChild(el("p", billsDueText(bill), { class: "muted bills-pay-due" }));
+
+  // Admin-only quick breakdown (never rendered for an employee).
+  if (isAdmin && bill.breakdownInfo) {
+    const box = el("div", null, { class: "bills-breakdown" });
+    box.appendChild(el("h4", t("bills.breakdownTitle")));
+    const lines = billsBreakdownLines(bill.breakdownInfo);
+    if (!lines.length) {
+      box.appendChild(el("p", "—", { class: "muted" }));
+    } else {
+      const list = el("ul");
+      lines.forEach((line) => list.appendChild(el("li", line)));
+      box.appendChild(list);
+    }
+    body.appendChild(box);
+  }
+
+  const hasHandover = methods.some((m) => m.value === "handover");
+  const spec = [
+    {
+      key: "method",
+      label: t("bills.method"),
+      type: "select",
+      options: methods,
+      value: defaultMethod,
+    },
+  ];
+  if (hasHandover) {
+    spec.push({
+      key: "Recipient",
+      label: t("bills.recipient"),
+      value: "",
+      placeholder: t("bills.recipientPlaceholder"),
+    });
+  }
+  if (isAdmin && hasHandover) {
+    spec.push({
+      key: "date",
+      label: t("handoverDate"),
+      type: "datetime-local",
+      value: localDateTimeInputNow(),
+      max: localDateString(),
+    });
+  }
+
+  const form = buildForm(
+    spec,
+    async (payload) => {
+      const method = String(payload.method || "increase");
+      if (method === "handover" && !String(payload.Recipient || "").trim()) {
+        toast(t("err.recipientRequired"), "error");
+        return;
+      }
+      const picked = method === "handover" && isAdmin ? payload.date || "" : "";
+      const parts = picked ? dateFieldParseDateTime(picked) : null;
+      const requestBody = billsPayPayload({
+        method,
+        branch: getBranch(),
+        recipient: payload.Recipient,
+        createdAt: brokerMovementCreatedAt(picked),
+        date: parts ? parts.iso : "",
+        time: parts ? parts.time : "",
+        tzOffset: -new Date().getTimezoneOffset(),
+      });
+      await api(`/brokers/${row.brokerId}/bills/${bill.id}/pay`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(requestBody),
+      });
+      toast(
+        t(method === "credit" ? "bills.creditUsed" : "bills.paid"),
+        "success"
+      );
+      closeModal();
+      billsView();
+    },
+    t("bills.pay")
+  );
+  body.appendChild(form);
+  openModal(`${t("bills.payTitle")} — ${row.name || ""}`, body);
+}
+
+// ---------------------------------------------------------------------------
 // Navigation setup
 // ---------------------------------------------------------------------------
 // The Diagnostics tab is switched off for now: the panel (adminDiagnostics), its
@@ -16851,6 +18226,9 @@ const NAV_DEFS = {
     // No separate Card tab: the branch's card balance, its reset history and
     // the walk-in card insurances behind it are all on the Current cash screen.
     { key: "nav.brokers", load: brokersView },
+    // Bills: every broker with an unpaid bill; select a bill and pay it.
+    // Employees see the total only; admins also see the quick breakdown.
+    { key: "nav.bills", load: billsView },
     // Notifications: an announcement to the broker accounts (in the broker
     // client and/or by email). Admin-only: it reads /brokers and writes to
     // every broker, which is not a worker's call (see notificationsView).
@@ -16872,6 +18250,9 @@ const NAV_DEFS = {
     // on the Current cash screen.
     { key: "nav.currentCash", load: currentCashView },
     { key: "nav.brokers", load: brokersView },
+    // Bills: the broker's unpaid bills and the total due. Employees see the
+    // total only (no breakdown - the server strips it from their response).
+    { key: "nav.bills", load: billsView },
     // Per-computer preferences (the Bulins portal switch); see settingsView.
     { key: "nav.settings", load: settingsView },
   ],

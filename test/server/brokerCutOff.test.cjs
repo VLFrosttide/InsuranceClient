@@ -323,6 +323,40 @@ check("the local stamp is what the broker columns expect", () => {
     eq([state.cutOff, state.reason], [false, null], "clear");
   });
 
+  await checkAsync("a skipped bill does not cut the broker off; the next bill still does", async () => {
+    const db = fakeDb({
+      brokers: [{ Name: "Skipped" }],
+      bills: [
+        {
+          BrokerId: 1,
+          PeriodStart: "2026-12-01",
+          Amount: 500,
+          Status: "open",
+          CutOffSkipped: 1,
+        },
+      ],
+    });
+    const skipped = await evaluateBrokerCutOff(db, 1, at(2026, 12, 18));
+    eq(skipped.cutOff, false, "the skipped bill does not block");
+    eq(skipped.changed, false, "nothing latched");
+    eq(db.state.brokers[0].BillCutOff, 0, "broker stays open");
+
+    // The next bill (15..31 Dec, issued 1 Jan, blocked 4 Jan) is a new bill
+    // with its own flag (default off) and blocks normally.
+    db.state.bills.push({
+      id: 2,
+      BrokerId: 1,
+      PeriodStart: "2026-12-15",
+      Amount: 300,
+      Status: "open",
+      CutOffSkipped: 0,
+    });
+    const next = await evaluateBrokerCutOff(db, 1, at(2027, 1, 4));
+    eq(next.cutOff, true, "the next bill blocks");
+    eq(next.oldest.periodStart, "2026-12-15", "the new bill is the cause");
+    eq(db.state.brokers[0].BillCutOff, 1, "flagged by the new bill");
+  });
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 })();

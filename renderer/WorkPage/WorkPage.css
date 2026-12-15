@@ -61,7 +61,8 @@
 
 /* The panel of an already-decided request: what the broker sent, its files and
    the conversation. A pending request never gets here - it opens the form. */
-.request-panel h3 {
+.request-panel h3,
+.email-archive-panel h3 {
   margin: 16px 0 8px;
   font-size: 12px;
   font-weight: 700;
@@ -69,14 +70,31 @@
   text-transform: uppercase;
   color: var(--muted);
 }
-.request-panel-meta {
+.request-panel-meta,
+.email-archive-meta {
   margin: 0;
   font-size: 12px;
 }
-.request-panel-body {
+.request-panel-body,
+.email-archive-body {
   margin: 10px 0 0;
   white-space: pre-wrap;
+  word-break: break-word;
   font-size: 14px;
+}
+.email-archive-attachments {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.email-archive-attachments li {
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .request-field-list {
   display: grid;
@@ -1324,6 +1342,152 @@ td.broker-balance {
   font-size: 15px;
 }
 
+/* Broker API credentials modal: keys, IP allowlist, the once-only key box and
+   the collapsed audit trail. It holds three tables, so the modal is wider than
+   the default 560px. */
+#Modal:has(.api-manager) {
+  width: min(860px, 94vw);
+}
+.api-manager h3 {
+  margin: 20px 0 6px 0;
+  font-size: 15px;
+}
+.api-manager h4 {
+  margin: 16px 0 4px 0;
+  font-size: 14px;
+}
+.api-hint {
+  margin: 8px 0 0 0;
+  line-height: 1.45;
+}
+.api-manager table {
+  width: 100%;
+  margin-top: 6px;
+}
+.api-key-name {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.api-key-label {
+  font-weight: 600;
+}
+.api-key-prefix {
+  color: var(--muted);
+  font-size: 11px;
+}
+.api-scopes {
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono",
+    monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+.api-ip-cidr,
+.api-manager code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono",
+    monospace;
+}
+/* Status pill + its supporting line (who revoked it / when it expires). */
+.api-status-cell {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.api-status {
+  align-self: flex-start;
+  padding: 1px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.6;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.api-status.is-active {
+  border-color: rgba(64, 192, 120, 0.45);
+  background: rgba(64, 192, 120, 0.14);
+  color: #9be7bd;
+}
+.api-status.is-revoked {
+  border-color: rgba(229, 83, 75, 0.45);
+  background: rgba(229, 83, 75, 0.14);
+  color: #ffb4af;
+}
+.api-status.is-expired {
+  border-color: rgba(210, 153, 34, 0.45);
+  background: rgba(210, 153, 34, 0.14);
+  color: #ffd9a8;
+}
+.api-status-detail {
+  color: var(--muted);
+  font-size: 11px;
+}
+/* The one moment the plaintext key exists: shown at the top of the modal right
+   after it is issued, until the admin says they have copied it. */
+.api-key-reveal {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid rgba(79, 140, 255, 0.45);
+  border-radius: 10px;
+  background: rgba(79, 140, 255, 0.1);
+}
+.api-key-reveal h3 {
+  margin: 0 0 4px 0;
+  font-size: 15px;
+}
+.api-key-reveal-label {
+  margin: 4px 0 0 0;
+  font-weight: 600;
+}
+.api-key-reveal-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+.api-key-plaintext {
+  flex: 1 1 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  background: #1b2029;
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono",
+    monospace;
+  font-size: 12px;
+  word-break: break-all;
+  user-select: all;
+}
+/* Scope toggles: long API identifiers, so the pills use the mono face. */
+.api-scope-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+.api-scope {
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono",
+    monospace;
+  font-size: 11px;
+}
+.api-manager .field .muted.small {
+  margin: 4px 0 0 0;
+}
+.api-load-error {
+  margin-top: 16px;
+}
+.api-events {
+  margin-top: 20px;
+}
+.api-events summary {
+  cursor: pointer;
+  font-size: 15px;
+  font-weight: 600;
+}
+
 pre {
   background: #1b2029;
   border: 1px solid var(--panel-border);
@@ -1422,8 +1586,8 @@ pre {
   min-width: 200px;
 }
 /* Today's archive: emails already handled today, shown only while the search
-   matches them. Read-only (dashed edge, no pointer), so they never read as a
-   card waiting to be opened. */
+   matches them. Read-only (dashed edge, no claim: a click only opens the full
+   email in a read-only panel), so they never look like queue work. */
 .email-archive {
   display: flex;
   flex-direction: column;
@@ -1435,13 +1599,12 @@ pre {
 }
 .email-card.email-card-archived:hover,
 .email-card.email-card-archived:active {
-  background: var(--panel);
-  border-color: var(--panel-border);
-  transform: none;
+  background: var(--bg-soft);
+  border-color: var(--accent);
   opacity: 1;
 }
 .email-card .email-card-archived-body {
-  cursor: default;
+  cursor: pointer;
   padding: 14px 16px;
 }
 .email-card .email-card-badge.email-card-badge-archived {
@@ -3868,3 +4031,61 @@ input[type="file"].hidden {
   }
 }
 
+
+/* ---------------------------------------------------------------------------
+   Bills tab (admins + employees): the same cards as the Brokers tab.
+   --------------------------------------------------------------------------- */
+.bills-view {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.bills-note {
+  margin: 0;
+}
+.bills-empty {
+  margin: 8px 0 0;
+}
+.bills-bill-select {
+  min-width: 200px;
+  max-width: 260px;
+  padding: 4px 6px;
+  font-variant-numeric: tabular-nums;
+}
+.bills-breakdown-cell {
+  display: inline-block;
+  max-width: 320px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+.bills-pay-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.bills-pay-info {
+  margin: 0;
+  font-weight: 600;
+}
+.bills-pay-due,
+.bills-oldest-hint {
+  margin: 0;
+  font-size: 12px;
+}
+.bills-breakdown {
+  border: 1px solid var(--border, #d6dbe3);
+  border-radius: 8px;
+  padding: 8px 12px;
+  background: rgba(0, 0, 0, 0.02);
+}
+.bills-breakdown h4 {
+  margin: 0 0 6px;
+  font-size: 13px;
+}
+.bills-breakdown ul {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.5;
+}

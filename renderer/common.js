@@ -160,6 +160,67 @@ const I18N = {
     "nav.settings": "Settings",
     settingsSaved: "Setting saved",
 
+    // Admin and employee > Bills. Unpaid bills per broker; employees see the
+    // total only, admins also get the quick breakdown.
+    "nav.bills": "Bills",
+    "bills.hint": "Every broker with an unpaid bill; pick a bill and record the payment.",
+    "bills.subtitleAdmin":
+      "Unpaid bills with their quick breakdown. Every bill is paid on its own: pick a bill and pay it by branch cash, as a handover, or with handover credit.",
+    "bills.subtitleEmployee":
+      "Unpaid bills and what is still due. Pick a bill and record the payment.",
+    "bills.billingOff":
+      "Billing is switched off on the server; paying a bill is not available right now.",
+    "bills.statBrokers": "Brokers with unpaid bills",
+    "bills.statTotal": "Total outstanding",
+    "bills.empty": "No broker has an unpaid bill.",
+    "bills.colBills": "Bills",
+    "bills.colTotal": "Total due",
+    "bills.colCredit": "Handover credit",
+    "bills.colDue": "Pay within 72 hours",
+    "bills.colBreakdown": "Quick breakdown",
+    "bills.billSelect": "Bill to pay",
+    "bills.pay": "Pay",
+    "bills.payTitle": "Pay bill",
+    "bills.payInfo": "{broker} · {period} · total due: {amount}",
+    "bills.method": "Payment method",
+    "bills.methodCash": "Branch cash",
+    "bills.methodHandover": "Hand over to the owner",
+    "bills.methodCredit": "Use handover credit",
+    "bills.recipient": "Received by",
+    "bills.recipientPlaceholder": "Name of the person who took the money",
+    "bills.paid": "Bill paid",
+    "bills.paidCredit": "Bill paid from handover credit",
+    "bills.creditUsed": "Handover credit applied",
+    "bills.skipCutoff": "Skip cutoff",
+    "bills.skipCutoffHint":
+      "Do not cut the broker off for this bill; it stays open and can be paid later. Works for this one bill only.",
+    "bills.skipCutoffConfirm":
+      "Skip the automatic cut-off for this bill? The bill stays open and can be paid later; the next bill will cut off normally.",
+    "bills.cutOffSkippedSaved": "Cut-off skipped for this bill",
+    "bills.cutOffAlreadySkipped": "The cut-off is already skipped for this bill",
+    "bills.cutOffSkippedTag": "cut-off skipped",
+    "err.billSkipOnlyOpen": "Only an unpaid bill can skip the cut-off",
+    "bills.dueWithCut": "by {due} 23:59 · blocked from {cut} 00:00",
+    "bills.dueBy": "by {due} 23:59",
+    "bills.cutFrom": "blocked from {cut} 00:00",
+    "bills.breakdownTitle": "Quick breakdown",
+    "bills.breakdownDuration": "{count} × {duration} days{annulled}",
+    "bills.breakdownDurationAnnulled": " ({n} annulled)",
+    "bills.breakdownAnnulled": "Annulled policies: {count}",
+    "bills.breakdownCarriedOver": "Unpaid from a previous period: {amount} EUR",
+    "bills.breakdownCreditPrev": "Credit from previous period: -{amount} EUR",
+    "bills.breakdownCreditNext": "Credit to next period: {amount} EUR",
+    "bills.breakdownCreditApplied": "Handover credit applied: {amount} EUR",
+    "bills.breakdownRevival": "Reinstated policy #{policy}: {amount} EUR",
+    "bills.breakdownAdjusted":
+      "Adjusted: was {was} EUR, now {now} EUR ({reason})",
+    "bills.breakdownSub":
+      "Sub-broker: charged {charged} EUR · to us {cost} EUR · profit {profit} EUR",
+    "err.billNotOpen": "This bill is no longer open for payment",
+    "err.billsNoCredit": "No handover credit is available",
+    "err.billsNoUnpaid": "No unpaid bill for this broker",
+    "err.branchRequired": "A branch is required for a cash payment",
+
     // Admin > Profits. The Bulins prices and the per-policy small profits stay
     // on the admin's PC: they live in localStorage and only the report is
     // computed from the policies the server already returns.
@@ -266,6 +327,27 @@ const I18N = {
     "profits.cashNoBranch": "No branch",
     "profits.cashOtherCurrency":
       "{n} expenses and hand-overs of the period are in another currency and are not included.",
+
+    // The money that came in from brokers, tied to the BILLING PERIOD the
+    // payment was made for (GET /reports/bill-payments). Read next to the
+    // profit of the selected period - never netted into it.
+    "profits.inflowSection": "Cash inflow by billing period",
+    "profits.inflowHint":
+      "What brokers paid for a billing period, read next to the profit the period made. Every payment belongs to the period of the bill it settles (or, without a bill, to the period of its own day), so it stays in that period whatever day it was paid. Handover credit spent on a bill is the handover's own money and is not counted twice.",
+    "profits.inflowTotal": "Cash inflow",
+    "profits.inflowTotalHint":
+      "{n} payments for the billing period(s) of this selection.",
+    "profits.inflowCash": "Branch cash",
+    "profits.inflowCashHint": "{n} payments taken at a branch.",
+    "profits.inflowHandover": "Handover to the owner",
+    "profits.inflowHandoverHint": "{n} handovers paid to the owner.",
+    "profits.inflowByPeriod": "Cash inflow per billing period",
+    "profits.inflowPeriod": "Billing period",
+    "profits.inflowPayments": "Payments",
+    "profits.inflowEmpty":
+      "No broker payment belongs to the billing period(s) of this selection.",
+    "profits.inflowOtherCurrency":
+      "{n} payments of the period are in another currency and are not included.",
 
     // Admin > Employee statistics: how many insurances each employee wrote per
     // shift (day vs night) and the averages for each. The figures come from
@@ -767,6 +849,74 @@ const I18N = {
     brokersEmptyTitle: "No brokers yet",
     brokersEmptyHint:
       "Add a broker to hand out blancs and keep its balance and history in one place.",
+    // Broker API (machine credentials). The server keeps only the key's hash,
+    // so the plaintext is shown once, right after it is issued; a key is refused
+    // from any address that is not registered for the broker.
+    brokerApiKeys: "API keys",
+    brokerApiTitle: "API keys — {name}",
+    brokerApiHint:
+      "The broker API (v1) lets this broker's own client create insurance and annulment cards with X-Api-Key. The server keeps only a hash, so a new key is shown once. A key is refused from any address that is not registered below.",
+    brokerApiKeysList: "Keys",
+    brokerApiNoKeys: "No API keys yet.",
+    brokerApiKeyLabel: "Key",
+    brokerApiKeyLabelPlaceholder: "e.g. Broker server",
+    brokerApiKeyScopes: "Scopes",
+    brokerApiStatus: "Status",
+    brokerApiKeyLastUsed: "Last used",
+    brokerApiKeyCreated: "Created",
+    brokerApiKeyNeverUsed: "Never used",
+    brokerApiKeyRevokedOn: "revoked {date} by {user}",
+    brokerApiKeyExpiresOn: "expires {date}",
+    brokerApiActive: "Active",
+    brokerApiRevoked: "Revoked",
+    brokerApiExpired: "Expired",
+    brokerApiNewKey: "Issue a new key",
+    brokerApiScopesHint:
+      "The default scopes are ticked. Express orders and annulment writes have to be granted on purpose.",
+    brokerApiExpiresAt: "Expires (optional)",
+    brokerApiExpiresHint: "Leave empty for a key that never expires.",
+    brokerApiHidePrices: "Hide prices for this key",
+    brokerApiHidePricesHint:
+      "A client using this key sees no prices, even when the broker itself does.",
+    brokerApiIssue: "Issue key",
+    brokerApiKeyCreatedToast:
+      "API key issued — copy it now, it is not shown again",
+    brokerApiRevealTitle: "New API key — shown once",
+    brokerApiRevealHint:
+      "Copy the key now and hand it to the broker over a safe channel. Only its hash is stored: this plaintext cannot be shown again.",
+    brokerApiCopy: "Copy key",
+    brokerApiCopied: "Key copied to the clipboard",
+    brokerApiCopyFailed: "Could not copy — select the key and copy it by hand",
+    brokerApiRevealDismiss: "I have copied it",
+    brokerApiRevoke: "Revoke",
+    brokerApiRevokeKeyConfirm:
+      "Revoke the API key “{key}”? Any client using it is refused immediately.",
+    brokerApiRevokedToast: "API key revoked",
+    brokerApiIps: "Allowed IP addresses",
+    brokerApiIpsHint:
+      "Default deny: a key is refused from any address not listed here. The broker's server can call GET /api/broker/v1/ip to see the address our server sees.",
+    brokerApiIpsEmpty:
+      "No IP addresses registered — every key for this broker is refused.",
+    brokerApiIp: "IP",
+    brokerApiIpCidr: "IP or CIDR",
+    brokerApiIpLabel: "Comment",
+    brokerApiIpLabelPlaceholder: "e.g. Broker production server",
+    brokerApiIpKey: "Key",
+    brokerApiIpKeyAll: "All keys of this broker",
+    brokerApiIpAddedAt: "Added",
+    brokerApiIpAdd: "Register IP",
+    brokerApiIpAdded: "IP address registered",
+    brokerApiIpRevokeConfirm:
+      "Revoke the registered address {cidr}? Requests from it are refused.",
+    brokerApiIpRevokedToast: "Registered IP revoked",
+    brokerApiActivity: "Recent API activity",
+    brokerApiActivityHint:
+      "The newest 100 API requests and refusals for this broker.",
+    brokerApiActivityEmpty: "No API activity recorded yet.",
+    brokerApiEvent: "Event",
+    brokerApiRequest: "Request",
+    brokerApiDetail: "Detail",
+    brokerApiRetry: "Try again",
     edit: "Edit",
     promote: "Promote",
     suspend: "Suspend",
@@ -1464,7 +1614,7 @@ const I18N = {
     "email.searchNoResults": "No emails match “{q}”.",
     "email.archiveSection": "Today's emails (archive) · {n}",
     "email.archiveHint":
-      "Emails already handled today. They are read-only: the server keeps them for the rest of the day so this search can still find them.",
+      "Emails already handled today. Click one to read the whole email; the server keeps them for the rest of the day so this search can still find them.",
     "email.archivedAt": "Handled {t}",
     "email.archiveCompleted": "Completed",
     "email.archiveDismissed": "Dismissed",
@@ -1635,6 +1785,11 @@ const I18N = {
     "err.userNotDeleted": "The user is not deleted",
     "err.brokerNotFound": "Broker not found",
     "err.brokerNotDeleted": "The broker is not deleted",
+    "err.brokerApiCidr":
+      "The address must be an IP address or CIDR range (e.g. 203.0.113.10/32)",
+    "err.brokerApiExpires": "The expiry date is not valid",
+    "err.brokerApiKeyNotFound": "API key not found for this broker",
+    "err.brokerApiIpNotFound": "Registered IP not found",
     "err.brokerDeleted": "This broker is deleted and has to be restored first",
     "err.clientNotFound": "Client not found",
     "err.transactionNotFound": "Transaction not found",
@@ -1835,6 +1990,67 @@ const I18N = {
     "nav.settings": "Настройки",
     settingsSaved: "Настройката е запазена",
 
+    // Админ и служител > Сметки. Неплатени сметки по брокери; служителите
+    // виждат само сумата, админът също и кратката разбивка.
+    "nav.bills": "Сметки",
+    "bills.hint": "Всички брокери с неплатена сметка; изберете сметка и запишете плащането.",
+    "bills.subtitleAdmin":
+      "Неплатени сметки с кратка разбивка. Всяка сметка се плаща отделно: изберете сметка и я платете в брой в клон, като предаване или с кредит от предаване.",
+    "bills.subtitleEmployee":
+      "Неплатени сметки и колко се дължи. Изберете сметка и запишете плащането.",
+    "bills.billingOff":
+      "Билингът е изключен на сървъра; плащането на сметка не е налично в момента.",
+    "bills.statBrokers": "Брокери с неплатени сметки",
+    "bills.statTotal": "Общо за плащане",
+    "bills.empty": "Няма брокер с неплатена сметка.",
+    "bills.colBills": "Сметки",
+    "bills.colTotal": "За плащане",
+    "bills.colCredit": "Кредит от предаване",
+    "bills.colDue": "Плащане до 72 часа",
+    "bills.colBreakdown": "Кратка разбивка",
+    "bills.billSelect": "Сметка за плащане",
+    "bills.pay": "Плати",
+    "bills.payTitle": "Плащане на сметка",
+    "bills.payInfo": "{broker} · {period} · за плащане: {amount}",
+    "bills.method": "Начин на плащане",
+    "bills.methodCash": "В брой в клон",
+    "bills.methodHandover": "Предаване на собственика",
+    "bills.methodCredit": "С кредит от предаване",
+    "bills.recipient": "Получил парите",
+    "bills.recipientPlaceholder": "Име на човека, който получи парите",
+    "bills.paid": "Сметката е платена",
+    "bills.paidCredit": "Сметката е платена с кредит от предаване",
+    "bills.creditUsed": "Кредитът от предаване е приложен",
+    "bills.skipCutoff": "Пропусни блокиране",
+    "bills.skipCutoffHint":
+      "Брокерът да не бъде блокиран за тази сметка; тя остава отворена и може да се плати по-късно. Важи само за тази сметка.",
+    "bills.skipCutoffConfirm":
+      "Да се пропусне ли автоматичното блокиране за тази сметка? Сметката остава отворена и може да се плати по-късно; следващата сметка ще блокира нормално.",
+    "bills.cutOffSkippedSaved": "Блокирането е пропуснато за тази сметка",
+    "bills.cutOffAlreadySkipped": "Блокирането вече е пропуснато за тази сметка",
+    "bills.cutOffSkippedTag": "блокирането е пропуснато",
+    "err.billSkipOnlyOpen": "Само неплатена сметка може да пропусне блокирането",
+    "bills.dueWithCut": "до {due} 23:59 ч. · блокиране от {cut} 00:00 ч.",
+    "bills.dueBy": "до {due} 23:59 ч.",
+    "bills.cutFrom": "блокиране от {cut} 00:00 ч.",
+    "bills.breakdownTitle": "Кратка разбивка",
+    "bills.breakdownDuration": "{count} × {duration} дни{annulled}",
+    "bills.breakdownDurationAnnulled": " ({n} анулирани)",
+    "bills.breakdownAnnulled": "Анулирани полици: {count}",
+    "bills.breakdownCarriedOver": "Неплатено от предходен период: {amount} EUR",
+    "bills.breakdownCreditPrev": "Кредит от предходен период: -{amount} EUR",
+    "bills.breakdownCreditNext": "Кредит към следващия период: {amount} EUR",
+    "bills.breakdownCreditApplied": "Приложен кредит от предаване: {amount} EUR",
+    "bills.breakdownRevival": "Възстановена полица #{policy}: {amount} EUR",
+    "bills.breakdownAdjusted":
+      "Коригирана: беше {was} EUR, сега {now} EUR ({reason})",
+    "bills.breakdownSub":
+      "Суб-брокер: за плащане {charged} EUR · към нас {cost} EUR · печалба {profit} EUR",
+    "err.billNotOpen": "Тази сметка вече не е отворена за плащане",
+    "err.billsNoCredit": "Няма наличен кредит от предаване",
+    "err.billsNoUnpaid": "Няма неплатена сметка за този брокер",
+    "err.branchRequired": "За плащане в брой е нужен клон",
+
     // Админ > Печалби. Цените на Булинс и малките печалби за полица остават на
     // компютъра на админа: пазят се в localStorage и само отчетът се изчислява
     // от полиците, които сървърът и без това връща.
@@ -1940,6 +2156,27 @@ const I18N = {
     "profits.cashNoBranch": "Без клон",
     "profits.cashOtherCurrency":
       "{n} разхода и предавания в периода са в друга валута и не са включени.",
+
+    // Парите, дошли от брокери, вързани за ПЕРИОДА НА ФАКТУРИРАНЕ, за който е
+    // направено плащането (GET /reports/bill-payments). Четат се до печалбата на
+    // избрания период - никога не се смесват с нея.
+    "profits.inflowSection": "Парични постъпления по период на фактуриране",
+    "profits.inflowHint":
+      "Какво са платили брокерите за даден период на фактуриране, четено до печалбата на периода. Всяко плащане принадлежи към периода на сметката, която урежда (или, без сметка, към периода на своя ден), така че остава в този период независимо кога е платено. Кредит от предаване, приложен към сметка, е парите на самото предаване и не се брои два пъти.",
+    "profits.inflowTotal": "Постъпления",
+    "profits.inflowTotalHint":
+      "{n} плащания за периодите на избрания диапазон.",
+    "profits.inflowCash": "В брой в клон",
+    "profits.inflowCashHint": "{n} плащания, взети в клон.",
+    "profits.inflowHandover": "Предаване на собственика",
+    "profits.inflowHandoverHint": "{n} предавания, платени на собственика.",
+    "profits.inflowByPeriod": "Постъпления по период на фактуриране",
+    "profits.inflowPeriod": "Период на фактуриране",
+    "profits.inflowPayments": "Плащания",
+    "profits.inflowEmpty":
+      "Няма плащане на брокер за периодите на избрания диапазон.",
+    "profits.inflowOtherCurrency":
+      "{n} плащания на периода са в друга валута и не са включени.",
 
     // Админ > Статистика на служителите: колко застраховки е създал всеки
     // служител на смяна (дневна/нощна) и средните стойности за всяка.
@@ -2441,6 +2678,73 @@ const I18N = {
     brokersEmptyTitle: "Още няма брокери",
     brokersEmptyHint:
       "Добавете брокер, за да раздавате бланки и да държите баланса и историята му на едно място.",
+    // Broker API (machine credentials) - mirrors the English block.
+    brokerApiKeys: "API ключове",
+    brokerApiTitle: "API ключове — {name}",
+    brokerApiHint:
+      "Брокерският API (v1) позволява на клиента на брокера да създава карти за застраховки и анулирания с X-Api-Key. Пази се само хешът на ключа, затова новият ключ се показва веднъж. Ключ се отхвърля от всеки адрес, който не е регистриран по-долу.",
+    brokerApiKeysList: "Ключове",
+    brokerApiNoKeys: "Още няма API ключове.",
+    brokerApiKeyLabel: "Ключ",
+    brokerApiKeyLabelPlaceholder: "напр. Брокерски сървър",
+    brokerApiKeyScopes: "Права",
+    brokerApiStatus: "Статус",
+    brokerApiKeyLastUsed: "Последно ползване",
+    brokerApiKeyCreated: "Създаден",
+    brokerApiKeyNeverUsed: "Не е ползван",
+    brokerApiKeyRevokedOn: "отнет на {date} от {user}",
+    brokerApiKeyExpiresOn: "изтича на {date}",
+    brokerApiActive: "Активен",
+    brokerApiRevoked: "Отнет",
+    brokerApiExpired: "Изтекъл",
+    brokerApiNewKey: "Издай нов ключ",
+    brokerApiScopesHint:
+      "Отметнати са правата по подразбиране. Експресните поръчки и анулиранията се дават изрично.",
+    brokerApiExpiresAt: "Изтича (по избор)",
+    brokerApiExpiresHint: "Оставете празно за ключ без срок.",
+    brokerApiHidePrices: "Скрий цените за този ключ",
+    brokerApiHidePricesHint:
+      "Клиентът с този ключ не вижда цени, дори когато брокерът ги вижда.",
+    brokerApiIssue: "Издай ключ",
+    brokerApiKeyCreatedToast:
+      "Ключът е издаден — копирайте го сега, повече не се показва",
+    brokerApiRevealTitle: "Нов API ключ — показва се веднъж",
+    brokerApiRevealHint:
+      "Копирайте ключа сега и го предайте на брокера по сигурен канал. Пази се само хешът му: този текст не може да се покаже отново.",
+    brokerApiCopy: "Копирай ключа",
+    brokerApiCopied: "Ключът е копиран в клипборда",
+    brokerApiCopyFailed:
+      "Копирането не успя — маркирайте ключа и го копирайте ръчно",
+    brokerApiRevealDismiss: "Копирах го",
+    brokerApiRevoke: "Отнеми",
+    brokerApiRevokeKeyConfirm:
+      "Да се отнеме ли API ключът „{key}“? Всеки клиент с него се отхвърля веднага.",
+    brokerApiRevokedToast: "API ключът е отнет",
+    brokerApiIps: "Разрешени IP адреси",
+    brokerApiIpsHint:
+      "Забранено по подразбиране: ключ се отхвърля от всеки адрес, който не е изброен тук. Сървърът на брокера може да извика GET /api/broker/v1/ip, за да види адреса, който ние виждаме.",
+    brokerApiIpsEmpty:
+      "Няма регистрирани IP адреси — всеки ключ на този брокер се отхвърля.",
+    brokerApiIp: "IP",
+    brokerApiIpCidr: "IP или CIDR",
+    brokerApiIpLabel: "Коментар",
+    brokerApiIpLabelPlaceholder: "напр. Продукционен сървър на брокера",
+    brokerApiIpKey: "Ключ",
+    brokerApiIpKeyAll: "Всички ключове на този брокер",
+    brokerApiIpAddedAt: "Добавен",
+    brokerApiIpAdd: "Регистрирай IP",
+    brokerApiIpAdded: "IP адресът е регистриран",
+    brokerApiIpRevokeConfirm:
+      "Да се отнеме ли регистрираният адрес {cidr}? Заявките от него се отхвърлят.",
+    brokerApiIpRevokedToast: "Регистрираният IP е отнет",
+    brokerApiActivity: "Скорошна API активност",
+    brokerApiActivityHint:
+      "Последните 100 API заявки и откази за този брокер.",
+    brokerApiActivityEmpty: "Още няма записана API активност.",
+    brokerApiEvent: "Събитие",
+    brokerApiRequest: "Заявка",
+    brokerApiDetail: "Детайли",
+    brokerApiRetry: "Опитайте отново",
     edit: "Редактирай",
     promote: "Повиши",
     suspend: "Спри",
@@ -3126,7 +3430,7 @@ const I18N = {
     "email.lowPriorityAwaiting": "нисък приоритет · чака брокер",
     "email.archiveSection": "Имейли от днес (архив) · {n}",
     "email.archiveHint":
-      "Имейли, обработени днес. Те са само за справка: сървърът ги пази до края на деня, за да могат да се намерят с това търсене.",
+      "Имейли, обработени днес. Щракнете върху имейл, за да го прочетете целия; сървърът ги пази до края на деня, за да могат да се намерят с това търсене.",
     "email.archivedAt": "Обработен {t}",
     "email.archiveCompleted": "Завършен",
     "email.archiveDismissed": "Отхвърлен",
@@ -3312,6 +3616,11 @@ const I18N = {
     "err.userNotDeleted": "Потребителят не е изтрит",
     "err.brokerNotFound": "Брокерът не е намерен",
     "err.brokerNotDeleted": "Брокерът не е изтрит",
+    "err.brokerApiCidr":
+      "Адресът трябва да е IP адрес или CIDR диапазон (напр. 203.0.113.10/32)",
+    "err.brokerApiExpires": "Датата на изтичане не е валидна",
+    "err.brokerApiKeyNotFound": "API ключът не е намерен за този брокер",
+    "err.brokerApiIpNotFound": "Регистрираният IP не е намерен",
     "err.brokerDeleted": "Този брокер е изтрит и трябва първо да бъде възстановен",
     "err.clientNotFound": "Клиентът не е намерен",
     "err.transactionNotFound": "Транзакцията не е намерена",
@@ -3522,6 +3831,12 @@ const SERVER_ERROR_TRANSLATIONS = {
   "User is not deleted": "err.userNotDeleted",
   "Broker not found": "err.brokerNotFound",
   "Broker is not deleted": "err.brokerNotDeleted",
+  // Broker API credentials (Requests/BrokerApiKeys.js).
+  "cidr must be an IP address or CIDR range": "err.brokerApiCidr",
+  "expiresAt must be a valid date": "err.brokerApiExpires",
+  "API key not found for this broker": "err.brokerApiKeyNotFound",
+  "API key not found": "err.brokerApiKeyNotFound",
+  "Registered IP not found": "err.brokerApiIpNotFound",
   "Broker is deleted; it has to be restored first": "err.brokerDeleted",
   "Account deleted": "err.accountDeleted",
   "Client not found": "err.clientNotFound",
@@ -3564,6 +3879,11 @@ const SERVER_ERROR_TRANSLATIONS = {
   "part must be 'CardPart' or 'BrokerPart'": "err.partInvalid",
   "reason is required": "err.reasonRequired",
   "recipient is required": "err.recipientRequired",
+  "This bill is no longer open for payment": "err.billNotOpen",
+  "No handover credit available": "err.billsNoCredit",
+  "No unpaid bill for this broker": "err.billsNoUnpaid",
+  "branch is required for a cash payment": "err.branchRequired",
+  "Only an unpaid bill can skip the cut-off": "err.billSkipOnlyOpen",
   "destination must be 'drawer' or 'bank'": "err.destinationInvalid",
   "amount exceeds the money still handed over": "err.handoverReturnTooMuch",
   "the hand-over has already been fully returned": "err.handoverAlreadyReturned",

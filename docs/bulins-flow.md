@@ -16,7 +16,7 @@ broker request card → click the file → blue Print in the viewer  ─┘     
                                                        │
                           the app downloads both to the Desktop (through the
                           view's session manager, not the browser's download
-                          folder); a walk-in's invoice prints right there
+                          folder); a walk-in's two copies print right there
                                                        │
                           "✓ Mark as completed", clickable only at PDFs 2/2
                                                        │
@@ -40,12 +40,12 @@ nothing has to be hunted in a corner:
   (`will-download`): the policy and the payment slip are written to the
   Desktop, whatever the machine's download folder is, and a second click on the
   same link is cancelled so nothing is printed twice.
-* **A walk-in's invoice comes out while the site is still open.** Main starts a
+* **A walk-in's paper comes out while the site is still open.** Main starts a
   flow watch on that page (before the links are clicked, so a preview PDF
   downloaded earlier is not mistaken for the issued policy) and prints the
-  invoice - the payment slip, never the policy PDF ("BG_02_ FI…"), which is
-  read for its numbers and then deleted from the Desktop. The same print rule
-  covers email and broker-request policies: only the invoice is ever printed.
+  policy, then the invoice, deleting each Desktop file once its print settles.
+  Email and broker-request policies only ever print the invoice (the payment
+  slip), never the policy PDF ("BG_02_ FI…").
   When the form opens it attaches to the same watch - no second print - and
   receives the policy / blank / car numbers already read from the PDFs.
 * **"Mark as completed" is the only way to finish the visit.** It sits on that
@@ -232,7 +232,7 @@ the policy is not issued through Bulins.
   buttons; the ✓/• marks are pushed to it live. It remembers its place and size
   in `%APPDATA%/…/email-info-window.json`; its right-click menu offers **Copy of
   the selected text only** (disabled with no selection) and nothing that copies
-  the whole area. The form header's **Email** button opens it on demand from the
+  the whole area, and Ctrl+C copies the selection as well. The form header's **Email** button opens it on demand from the
   form. Nothing of it is attached to the portal page. It closes when the visit
   ends.
 
@@ -371,10 +371,10 @@ values are typed into the portal, then merged into our form, and the scan image
 is deleted only after the policy is saved). Both open the portal in the same
 `walkin` mode and both end in the same form. When the portal cannot open, both
 fall back to the in-app form; the scanned one hands its OCR values over instead
-of losing them. The invoice is printed through the same flow watch - never the
-policy PDF - as soon as the portal downloads it, while the worker is still on
-the saved page, and the form that follows attaches to that watch and receives
-the numbers it read.
+of losing them. The paper copies are the same two PDFs through the same flow
+watch: they are printed as soon as the portal downloads them, while the worker
+is still on the saved page, and the form that follows attaches to that watch
+and receives the numbers it read.
 
 ## Broker requests
 

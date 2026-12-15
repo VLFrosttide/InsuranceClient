@@ -69,9 +69,8 @@ contextBridge.exposeInMainWorld("bridge", {
   // Desktop PDF watcher: while a policy is being processed, the worker's tools
   // download the two policy PDFs to the Desktop. The main process polls the
   // Desktop and either streams the new PDFs back here (email policies, where
-  // only the invoice is printed) or prints only the invoice and deletes both
-  // files (walk-in insurances). The policy PDF ("BG_02_ FI<policy>.pdf") is
-  // never auto-printed in any mode.
+  // only the invoice is printed) or prints them both - the policy file first,
+  // then the invoice - and deletes them (walk-in insurances).
   // options: { mode: "email" | "walkin" | "request" }
   StartDesktopPdfWatch: (sinceMs, options) =>
     ipcRenderer.invoke("StartDesktopPdfWatch", sinceMs, options),

@@ -71,6 +71,7 @@ const NAV_LOADERS = [
   "profitsView",
   "employeeStatisticsView",
   "brokersView",
+  "billsView",
   "notificationsView",
   "reconcileView",
   "adminDiagnostics",

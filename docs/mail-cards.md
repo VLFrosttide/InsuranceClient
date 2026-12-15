@@ -57,8 +57,9 @@ What the X does **not** do is delete anything:
 
 So a card that was discarded by mistake is still findable: the dashboard's search
 reads the day's archive (`list_emails` → `archived`), where it is listed with its
-status. The X is the office's own queue being tidied, not an email being thrown
-away.
+status, and clicking the card opens the whole email in a read-only panel (no
+claim, no form). The X is the office's own queue being tidied, not an email being
+thrown away.
 
 Three things a dismissal will not do:
 

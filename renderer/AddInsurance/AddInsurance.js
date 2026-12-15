@@ -3348,12 +3348,12 @@ function startDesktopPdfWatch() {
   }
 
   // A broker policy - an email card AND a broker request - attaches the
-  // downloaded PDFs to the form, while only the invoice (the non-BG file) is
-  // printed; the server refuses to save it without at least one attachment, so a
+  // downloaded PDFs to the form and prints only the invoice (never the policy
+  // file); the server refuses to save it without at least one attachment, so a
   // request whose PDFs never reached the form could not be saved at all.
   // Walk-in insurances have no return email or attachment area: the main process
-  // reads both files for their numbers, prints only the invoice, and deletes
-  // each one from the Desktop once it has been handled.
+  // simply prints both files - the policy first, then the invoice - and deletes
+  // each one once its print has finished.
   if (OpenedFromEmail || OpenedFromRequest) {
     window.bridge.OnDesktopPdfFound((file) => attachDesktopPdf([file]));
   }

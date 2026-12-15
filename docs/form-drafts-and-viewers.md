@@ -85,6 +85,15 @@ menu:
   **Open with the default app**.
 - Text inputs keep the normal Copy/Paste menu; only attachment elements
   intercept the right click.
+- **Copying from the pop-up windows.** The attachment windows, the certificate
+  window, the flow-info window and the in-app modals (the `#Modal` dialogs and
+  the confirmation dialogs) let the worker select text and copy it with
+  **Ctrl+C**. The right-click menu of the picture / PDF windows offers **Copy**
+  (the selected text of a PDF, enabled with a selection) and **Copy image** (the
+  picture under the pointer), plus Paste for a field; the read-only info window
+  keeps its Copy-only menu. `EnableCopyShortcut` in `src/main.js` wires Ctrl+C on
+  every window the app opens (the application menu is removed, so the shortcut
+  is not left to a menu accelerator).
 
 ## Remembered Bulins values
 

@@ -1239,6 +1239,122 @@ check("the section is simply absent until the cash flow is read", () => {
   );
 });
 
+// ---------------------------------------------------------------------------
+// Cash inflow by billing period (GET /reports/bill-payments)
+// ---------------------------------------------------------------------------
+
+function inflowPayload() {
+  return {
+    from: "2026-11-01",
+    to: "2026-11-14",
+    currencies: ["EUR", "TRY"],
+    count: 4,
+    counts: { EUR: 3, TRY: 1 },
+    total: { EUR: 800, TRY: 1000 },
+    byType: {
+      increase: { EUR: 600, TRY: 1000 },
+      handover: { EUR: 200, TRY: 0 },
+    },
+    typeCounts: { increase: { EUR: 2, TRY: 1 }, handover: { EUR: 1, TRY: 0 } },
+    periods: [
+      {
+        periodStart: "2026-11-01",
+        periodEnd: "2026-11-14",
+        count: 4,
+        counts: { EUR: 3, TRY: 1 },
+        total: { EUR: 800, TRY: 1000 },
+        byType: {
+          increase: { EUR: 600, TRY: 1000 },
+          handover: { EUR: 200, TRY: 0 },
+        },
+      },
+    ],
+  };
+}
+
+check("cash inflow is summed per billing period in the report's currency", () => {
+  const inflow = CTX.profitInflowStats(inflowPayload(), "EUR");
+  eq(inflow.error, "", "a good payload is not an error");
+  eq(inflow.total, { amount: 800, count: 3 }, "the euro payments");
+  eq(inflow.cash, { amount: 600, count: 2 }, "branch cash");
+  eq(inflow.handover, { amount: 200, count: 1 }, "handover to the owner");
+  eq(inflow.otherCurrencyRows, 1, "the lira payment is counted, never converted");
+  eq(
+    inflow.periods,
+    [
+      {
+        periodStart: "2026-11-01",
+        periodEnd: "2026-11-14",
+        amount: 800,
+        count: 3,
+        cash: 600,
+        handover: 200,
+      },
+    ],
+    "the billing period of the selection"
+  );
+});
+
+check("the cash inflow section renders its cards and its billing periods", () => {
+  const report = CTX.profitReport(
+    policies,
+    reportSettings(),
+    "2026-11-01",
+    "2026-11-30",
+    undefined,
+    null,
+    inflowPayload()
+  );
+  eq(report.totals.profit, 12, "the report's own figures do not move");
+  const nodes = CTX.profitReportNodes(report);
+  const grids = nodes.filter((node) => node.className === "stat-grid");
+  eq(grids.length, 3, "summary, statistics and the cash inflow");
+  const grid = grids[2];
+  eq(grid.children.length, 3, "total, branch cash and handovers");
+  eq(grid.children[0].children[0].textContent, "profits.inflowTotal");
+  eq(grid.children[0].children[1].textContent, "800.00 EUR");
+  eq(grid.children[1].children[0].textContent, "profits.inflowCash");
+  eq(grid.children[1].children[1].textContent, "600.00 EUR");
+  eq(grid.children[2].children[0].textContent, "profits.inflowHandover");
+  eq(grid.children[2].children[1].textContent, "200.00 EUR");
+  ok(
+    nodes.some(
+      (node) => node.tagName === "H3" && node.textContent === "profits.inflowSection"
+    ),
+    "the section has its own heading"
+  );
+  ok(
+    nodes.some(
+      (node) => node.tagName === "H3" && node.textContent === "profits.inflowByPeriod"
+    ),
+    "and a table of the billing periods"
+  );
+});
+
+check("a failed cash inflow read only costs its own section", () => {
+  const report = CTX.profitReport(
+    policies,
+    reportSettings(),
+    "2026-11-01",
+    "2026-11-30",
+    undefined,
+    null,
+    { error: "Failed to fetch the bill payments report" }
+  );
+  eq(report.totals.profit, 12, "the profit figures are untouched");
+  ok(report.inflow.error.includes("bill payments"), "the reason is kept");
+  const nodes = CTX.profitReportNodes(report);
+  ok(
+    nodes.some((node) => node.className === "profit-warning"),
+    "the section says the read failed"
+  );
+  eq(
+    nodes.filter((node) => node.className === "stat-grid").length,
+    2,
+    "no cards are drawn for figures that were never read"
+  );
+});
+
 check("the settings render one input per type and duration", () => {
   const grid = CTX.profitDefaultSettings().bulins;
   grid.Auto["15"] = "40";
@@ -1293,8 +1409,8 @@ check("the inputs are stored locally and never uploaded", () => {
   );
   eq(
     (profitsBlock.match(/api\(/g) || []).length,
-    3,
-    "the section makes three API calls, all of them reads"
+    4,
+    "the section makes four API calls, all of them reads"
   );
   ok(
     profitsBlock.includes('api("/admin/insurances")'),
@@ -1309,6 +1425,12 @@ check("the inputs are stored locally and never uploaded", () => {
       "`/reports/cash-outflow?from=${encodeURIComponent("
     ),
     "the period's expenses and hand-overs are read from their own report"
+  );
+  ok(
+    profitsBlock.includes(
+      "`/reports/bill-payments?from=${encodeURIComponent("
+    ),
+    "the cash inflow of the billing periods is read from its own report"
   );
   ok(!profitsBlock.includes("method:"), "nothing is written back");
   ok(!profitsBlock.includes("fetch("), "nothing is posted anywhere");

@@ -924,13 +924,18 @@ check("printing starts while the walk-in is still on the portal", () => {
     "no DesktopPdfFields is sent while the dashboard is under the view"
   );
   ok(
-    MAIN.includes("watch.flow !== true") &&
-      MAIN.includes("if (watch.foundPolicy && watch.foundOther) {"),
+    MAIN.includes("watch.printedCount >= 2 &&") &&
+      MAIN.includes("watch.flow !== true"),
     "a flow watch is kept for the form that follows"
   );
   ok(
+    MAIN.includes("QueueWalkInPrint(watch, {") &&
+      MAIN.includes("for (const job of desktopPdfPrintOrder(jobs))"),
+    "a walk-in prints both PDFs, policy first"
+  );
+  ok(
     MAIN.includes("desktopPdfShouldPrint(entry.name)"),
-    "only the invoice (the non-BG file) is ever printed"
+    "an email or broker-request policy still prints only the invoice"
   );
   ok(
     MAIN.includes("DesktopPdfWatch.flow = true"),
