@@ -69,8 +69,9 @@ contextBridge.exposeInMainWorld("bridge", {
   // Desktop PDF watcher: while a policy is being processed, the worker's tools
   // download the two policy PDFs to the Desktop. The main process polls the
   // Desktop and either streams the new PDFs back here (email policies, where
-  // only the invoice is printed) or prints them both - the policy file first,
-  // then the invoice - and deletes them (walk-in insurances).
+  // only the invoice is printed) or prints only the invoice and deletes both
+  // files (walk-in insurances). The policy PDF ("BG_02_ FI<policy>.pdf") is
+  // never auto-printed in any mode.
   // options: { mode: "email" | "walkin" | "request" }
   StartDesktopPdfWatch: (sinceMs, options) =>
     ipcRenderer.invoke("StartDesktopPdfWatch", sinceMs, options),
@@ -176,6 +177,16 @@ contextBridge.exposeInMainWorld("bridge", {
     ipcRenderer.on("BulinsClosed", listener);
     return () => ipcRenderer.removeListener("BulinsClosed", listener);
   },
+  // The visit's error list (the same errors the portal page's error box shows):
+  // the form lists them and asks before saving with one unresolved.
+  OnBulinsErrors: (callback) => {
+    const listener = (event, list) => callback(list);
+    ipcRenderer.on("BulinsErrors", listener);
+    return () => ipcRenderer.removeListener("BulinsErrors", listener);
+  },
+  // Report an error the form itself caught about the visit (the portal saved a
+  // policy without a policy number): it joins the same list and the error box.
+  BulinsReportError: (payload) => ipcRenderer.send("BulinsReportError", payload),
 
   // Scans folder (Desktop\Scans). A scan is read with OCR and waits in the main
   // process until the dashboard starts its walk-in form; the file is deleted

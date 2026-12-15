@@ -471,6 +471,70 @@ const CLIENT_PAGE = {
     eq(merged.PolicyNumber, "26170121", "the worker's own policy number");
   });
 
+  await check("a VIN is never taken for the policy or the blank number", () => {
+    // A control whose label/placeholder names a number (the portal's shared
+    // "Полица / Бланка №") carrying a VIN: the value's own shape decides, and a
+    // 17-character VIN is neither an 8-digit policy nor a 6-digit blank.
+    const vin = "WVWZZZ1JZ3W386752";
+    const record = extractInsuranceRecord({
+      inputs: [
+        {
+          tag: "input",
+          label: "",
+          name: "",
+          id: "",
+          placeholder: "Полица / Бланка №",
+          value: vin,
+        },
+        {
+          tag: "input",
+          label: "Рама:",
+          name: "vehicle.rama",
+          id: "vehicle_rama",
+          placeholder: "",
+          value: vin,
+        },
+      ],
+    });
+    ok(!("PolicyNumber" in record), "not the policy number");
+    ok(!("BlancNumber" in record), "not the blank number");
+  });
+
+  await check("a cleared shared-number field does not wipe a good policy number", () => {
+    // The worker emptied the blanc box of a shared "Полица / Бланка №" pair.
+    // A guessed target (no name on the control) must not delete the policy.
+    const merged = mergeRememberedInputs({ PolicyNumber: "26192158" }, [
+      {
+        key: "l:полица / бланка №|input|text",
+        name: "",
+        id: "",
+        tag: "input",
+        type: "text",
+        label: "полица / бланка №",
+        value: "",
+        cleared: true,
+        target: "PolicyNumber",
+      },
+    ]);
+    eq(merged.PolicyNumber, "26192158", "the policy number stays");
+  });
+
+  await check("a named control's cleared value is still removed", () => {
+    const merged = mergeRememberedInputs({ PolicyNumber: "26192158" }, [
+      {
+        key: "n:result.policy",
+        name: "result.policy",
+        id: "",
+        tag: "input",
+        type: "text",
+        value: "",
+        cleared: true,
+        target: "PolicyNumber",
+      },
+    ]);
+    ok(!("PolicyNumber" in merged), "the worker cleared that very field");
+  });
+
   console.log(`\nbulinsScrape: ${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 })();

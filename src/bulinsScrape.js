@@ -68,6 +68,16 @@ function numberValueFits(key, value) {
   return true;
 }
 
+// A VIN: 17 characters, letters and digits (no I, O or Q), sometimes printed
+// with spaces or dashes. Such a value is never one of our numbers - not the
+// policy number, not the blank, not the plate.
+export function vinLooksRight(value) {
+  const text = String(value == null ? "" : value)
+    .toUpperCase()
+    .replace(/[\s-]/g, "");
+  return /^[A-HJ-NPR-Z0-9]{17}$/.test(text);
+}
+
 
 // The period control's visible label. The portal has shown it under more than
 // one control name, and its value is sometimes the chosen option's TEXT
@@ -269,10 +279,13 @@ export function extractInsuranceRecord(snapshot) {
       if (!score) continue;
       const value = inputValue(input);
       if (!value) continue;
+      // The value has to HAVE that number's shape. The keyword table is only a
+      // hint (labels name both numbers at once, a control can be renamed): a
+      // value shaped like the other number - or like a VIN - is never taken
+      // for this one. Before this, a VIN in a control whose label mentioned
+      // "полица"/"бланка" was recorded as the policy / blank number.
+      if (!numberValueFits(key, value) || vinLooksRight(value)) continue;
       score += 2; // a value already present beats an empty field
-      // Where two controls both match by label, the shape says which is which:
-      // the 8-digit value is the policy, the 6-digit value the blank.
-      if (numberValueFits(key, value)) score += 4;
       if (score > bestScore) {
         bestScore = score;
         best = { input, value };
@@ -367,6 +380,22 @@ export function mergeRememberedInputs(record, entries) {
     const key = recordKeyForControlName(entry.name) || String(entry.target || "");
     if (!key) continue;
     if (entry.cleared === true) {
+      // A cleared control only removes the field its own NAME identifies, or
+      // one whose label names a single number. A shared "Полица / Бланка №"
+      // label (a guessed target) must not wipe a good policy number because
+      // the worker emptied the blank box.
+      const byName = recordKeyForControlName(entry.name);
+      const labelText = String(entry.label || "").toLowerCase();
+      const namesBothNumbers =
+        /полица|policy|poliçe|police/.test(labelText) &&
+        /blanc|бланка|formul/.test(labelText);
+      if (
+        !byName &&
+        namesBothNumbers &&
+        (key === "PolicyNumber" || key === "BlancNumber")
+      ) {
+        continue;
+      }
       delete merged[key];
       if (key === "StartDate") directStartDate = true;
       continue;
@@ -375,8 +404,9 @@ export function mergeRememberedInputs(record, entries) {
     if (!value) continue;
     // A control without a stable name is remembered by the target GUESSED from
     // its label, and a label can name both numbers ("Полица / Бланка №"). A
-    // value that does not fit that number's shape must not rewrite it: the
-    // worker's blanc edit would otherwise become the policy number.
+    // value that does not fit that number's shape - a 6-digit blanc in the
+    // policy box, a 17-character VIN - must not rewrite it: the worker's blanc
+    // edit would otherwise become the policy number.
     if (numberValueFits(key, value) === false) continue;
     merged[key] = value;
     if (key === "StartDate") directStartDate = true;

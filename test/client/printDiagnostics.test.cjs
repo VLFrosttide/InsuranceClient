@@ -174,12 +174,16 @@ function cutBlock(source, startMarker, endMarker = "\n}") {
     ok(!keep.includes("unlink"), "nothing is deleted");
   });
 
-  await check("an invoice keeps its source until its print settles", () => {
+  await check("an invoice keeps its source until its print settles; the policy PDF is removed", () => {
     ok(
-      /if \(isPolicyPdf\) \{\s*(?:\/\/[^\n]*\s*)*await DeleteDesktopPdfFile\(filePath\);\s*\} else \{\s*enqueueDesktopPrint\(base64, entry\.name, \{\s*filePath,\s*deleteAfterPrint: true,/.test(
+      /if \(desktopPdfShouldPrint\(entry\.name\)\) \{\s*enqueueDesktopPrint\(base64, entry\.name, \{\s*filePath,\s*deleteAfterPrint: true,\s*\}\);\s*\} else \{\s*(?:\/\/[^\n]*\s*)*await DeleteDesktopPdfFile\(filePath\);/.test(
         main
       ),
-      "only the attached policy PDF is removed up front; the invoice waits"
+      "the invoice is printed; the attached policy PDF is deleted up front"
+    );
+    ok(
+      !main.includes("desktopPdfPrintOrder"),
+      "the policy PDF is never queued for printing"
     );
   });
 

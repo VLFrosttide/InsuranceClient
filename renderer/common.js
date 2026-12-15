@@ -1350,6 +1350,19 @@ const I18N = {
     "bulinsScan.charge": "To charge",
     "bulinsScan.chargeUnavailable": "—",
     "bulinsScan.cardFee": "includes +2 € card fee",
+    // The visit's errors (the portal page's error box and the form's list).
+    "bulins.errorsTitle": "Bulins errors",
+    "bulins.errorHint":
+      "An error from Bulins is still unresolved: saving asks for confirmation first.",
+    "bulins.errorCopy": "Copy",
+    "bulins.errorCopied": "Copied",
+    "bulins.errorDismiss": "Dismiss",
+    "bulins.errorConfirmTitle": "Bulins error",
+    "bulins.errorConfirm":
+      "There is an unresolved Bulins error:\n\n{e}\n\nAre you sure you want to save the policy with the error unresolved?",
+    "bulins.errorSaveAnyway": "Yes, save anyway",
+    "bulins.noPolicyNumber":
+      "The Bulins site saved the policy, but no policy number came from it. Check the policy on the site and enter the number.",
     // The way back to the portal from the add-insurance form, and the names of
     // the values the portal lists that the request form has no label for.
     "add.openBulins": "Bulins →",
@@ -3006,6 +3019,19 @@ const I18N = {
     "bulinsScan.charge": "За плащане",
     "bulinsScan.chargeUnavailable": "—",
     "bulinsScan.cardFee": "вкл. +2 € такса карта",
+    // Грешките на посещението (кутията на портала и списъкът във формата).
+    "bulins.errorsTitle": "Грешки в Bulins",
+    "bulins.errorHint":
+      "Има нерешена грешка от Bulins: при запис първо ще се поиска потвърждение.",
+    "bulins.errorCopy": "Копирай",
+    "bulins.errorCopied": "Копирано",
+    "bulins.errorDismiss": "Скрий",
+    "bulins.errorConfirmTitle": "Грешка в Bulins",
+    "bulins.errorConfirm":
+      "Има нерешена грешка от Bulins:\n\n{e}\n\nСигурни ли сте, че искате да запишете полицата с нерешена грешка?",
+    "bulins.errorSaveAnyway": "Да, запиши въпреки това",
+    "bulins.noPolicyNumber":
+      "Порталът на Bulins запази полицата, но от нея не дойде номер на полица. Проверете полицата в сайта и въведете номера.",
     // Пътят обратно към портала от формата за застраховка, и имената на
     // стойностите, за които формата за заявка няма етикет.
     "add.openBulins": "Bulins →",

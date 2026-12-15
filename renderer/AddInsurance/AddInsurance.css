@@ -81,6 +81,62 @@
   color: var(--success);
 }
 
+/* The Bulins visit's unresolved errors (see renderBulinsErrorPanel): a solid
+   red card above the Save button, because saving with one asks first. */
+.bulins-errors {
+  margin: 14px 0 0;
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 107, 107, 0.55);
+  border-radius: 9px;
+  background: rgba(255, 107, 107, 0.1);
+  color: #ffc9c9;
+}
+.bulins-errors.hidden {
+  display: none;
+}
+.bulins-errors h3 {
+  margin: 0 0 4px;
+  font-size: 14px;
+  color: #ffb4af;
+}
+.bulins-errors .muted {
+  margin: 0 0 8px;
+  font-size: 12px;
+}
+.bulins-error-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 0;
+  border-top: 1px solid rgba(255, 107, 107, 0.3);
+}
+.bulins-error-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+.bulins-error-detail {
+  margin-top: 2px;
+  font: 11px "Cascadia Mono", Consolas, monospace;
+  color: #e3a9a6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 90px;
+  overflow: auto;
+}
+.bulins-error-meta {
+  margin-top: 2px;
+  font-size: 11px;
+  color: #d99a96;
+}
+.bulins-error-actions {
+  display: flex;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
 .actions-row {
   margin-top: 16px;
 }

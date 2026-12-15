@@ -389,6 +389,35 @@ function updateEmailCard(entry) {
 // ---------------------------------------------------------------------------
 const requestCards = new Map(); // request id -> { request, node }
 
+// How GET /requests answers are kept from undoing a socket push.
+//
+// The list is a snapshot: a card whose lease was just released (the form that
+// held it has closed) or a decision just taken may be missing from an answer
+// that was asked for before the push. Every request_new / request_updated /
+// request_deleted push carries a sequence number; a list answer remembers the
+// sequence it was asked at and never overrides a newer push (it would park a
+// released card again, or re-add a deleted one, until the next relist).
+let requestPushSeq = 0;
+const requestPushState = new Map(); // request id -> seq of its newest push
+const REQUEST_PUSH_STATE_MAX = 300;
+
+/** Remember that a socket push about this request has just been applied. */
+function noteRequestPush(request) {
+  const id = Number(request && request.id);
+  if (!Number.isInteger(id) || id <= 0) return;
+  requestPushSeq += 1;
+  requestPushState.set(id, requestPushSeq);
+  while (requestPushState.size > REQUEST_PUSH_STATE_MAX) {
+    requestPushState.delete(requestPushState.keys().next().value);
+  }
+}
+
+/** True when a push newer than the given list request knows this request. */
+function requestPushedSince(id, seqBefore) {
+  return (requestPushState.get(Number(id)) || 0) > seqBefore;
+}
+
+
 // The local date the cards were last rendered for. A decided request is only
 // searchable for the rest of its day, so the date changing below has to take
 // its card off the dashboard (see requestsArchive.js).
@@ -678,6 +707,7 @@ function pruneRequestCards(now = Date.now()) {
 // which is the whole point of storing it server-side first.
 async function loadBrokerRequests() {
   if (userRole !== "1" && userRole !== "2") return;
+  const seqBefore = requestPushSeq;
   try {
     const data = await api("/requests");
     const list = Array.isArray(data.requests) ? data.requests : [];
@@ -688,14 +718,24 @@ async function loadBrokerRequests() {
       // card of an earlier day is removed by the cleanup below instead of
       // lingering (see requestsArchive.js).
       if (requestCardState(request) === REQUEST_CARD_EXPIRED) continue;
-      seen.add(Number(request.id));
+      const id = Number(request.id);
+      // A socket push about this request arrived after the list was asked for:
+      // the answer is older than that push, so its copy must not overwrite the
+      // card (it would re-park a lease the server has just released).
+      if (requestPushedSince(id, seqBefore)) continue;
+      seen.add(id);
       upsertRequestCard(request);
     }
     // A request that is no longer listed (withdrawn by the broker, handled
-    // elsewhere, deleted, or swept) must not keep a card on screen.
+    // elsewhere, deleted, or swept) must not keep a card on screen. One a push
+    // announced while this answer was on its way is kept.
     for (const id of Array.from(requestCards.keys())) {
-      if (seen.has(id)) continue;
+      if (seen.has(id) || requestPushedSince(id, seqBefore)) continue;
       dropRequestCard(id);
+    }
+    // Pushes this answer already knew about can never win over a later list.
+    for (const [id, seq] of Array.from(requestPushState)) {
+      if (seq <= seqBefore) requestPushState.delete(id);
     }
     renderEmailCardsIfVisible();
   } catch (err) {
@@ -1976,6 +2016,11 @@ function setupBulinsHandlers() {
       nonTurk: context.nonTurk === true,
       // Cash or Card, chosen on the saved page.
       paymentType: context.paymentType === "Card" ? "Card" : "Cash",
+      // The errors the visit ended with: the form lists them and asks before
+      // saving a policy with one of them unresolved (see AddInsurance.js).
+      errors: Array.isArray(context.errors) ? context.errors : [],
+      // The portal confirmed the policy was saved (a completed walk-in).
+      issued: context.issued === true,
     };
     try {
       localStorage.setItem("bulinsPrefill", JSON.stringify(prefill));
@@ -2514,13 +2559,101 @@ function setupScanHandlers() {
   }
 }
 
-function reconcileEmailCards(serverEmails, archived) {
+// ---------------------------------------------------------------------------
+// Keeping the email cards in step with the socket pushes
+// ---------------------------------------------------------------------------
+// list_emails answers are SNAPSHOTS of the server's waiting pool. An email that
+// is still claimed when the snapshot is taken is not in it - and a card released
+// a moment later is not in it either. The release reaches the dashboards as its
+// own `email_released` push; when that push arrives AFTER the list was asked for,
+// it is newer than the answer, and reconcileEmailCards() must not take off the
+// card the push had just restored (the card then stayed gone until the next
+// relist - a relog). A `new_email` arriving mid-refresh is the same story, and a
+// stale answer that still lists an email a push has just claimed/completed must
+// not bring it back.
+//
+// Every card push carries a sequence number (`live`: added/released, or gone:
+// claimed/completed/discarded/read). The list request remembers the sequence it
+// was asked at: only pushes OLDER than that may be overridden by the answer.
+let emailListInFlight = false;
+let emailListSeqBefore = 0;
+let emailListAgain = false;
+let emailPushSeq = 0;
+const emailPushState = new Map(); // messageId -> { seq, live }
+const EMAIL_PUSH_STATE_MAX = 500;
+
+/** Remember the newest socket push about one email card. */
+function noteEmailCardPush(messageId, live) {
+  if (!messageId) return;
+  emailPushSeq += 1;
+  emailPushState.set(String(messageId), {
+    seq: emailPushSeq,
+    live: Boolean(live),
+  });
+  while (emailPushState.size > EMAIL_PUSH_STATE_MAX) {
+    emailPushState.delete(emailPushState.keys().next().value);
+  }
+}
+
+/** True when a push newer than the list request says the email is NOT waiting. */
+function emailPushedGoneSince(messageId, seqBefore) {
+  const state = emailPushState.get(String(messageId));
+  return Boolean(state && state.live === false && state.seq > seqBefore);
+}
+
+/** True when a push newer than the list request says the email IS waiting. */
+function emailPushedSince(messageId, seqBefore) {
+  const state = emailPushState.get(String(messageId));
+  return Boolean(state && state.live === true && state.seq > seqBefore);
+}
+
+// Ask the server for the waiting email cards. One request is kept in flight at
+// a time so its answer can be matched with the push sequence it was asked at;
+// an ask that comes in meanwhile is answered by one more request as soon as
+// this one lands (the answer at hand may predate the push it came with).
+function requestEmailList() {
+  if ((userRole !== "1" && userRole !== "2") || !emailSocket) return;
+  if (!emailSocket.isReady()) return;
+  if (emailListInFlight) {
+    emailListAgain = true;
+    return;
+  }
+  emailListInFlight = true;
+  emailListAgain = false;
+  emailListSeqBefore = emailPushSeq;
+  try {
+    emailSocket.send({ type: "list_emails" });
+  } catch (err) {
+    emailListInFlight = false;
+    reportError("Failed to request unread emails", err, "emailSendFailed");
+  }
+}
+
+// A dropped connection will never answer the list request it carried.
+function dropEmailListRequest() {
+  emailListInFlight = false;
+  emailListAgain = false;
+}
+
+function handleEmailListAnswer(serverEmails, archived) {
+  const seqBefore = emailListInFlight ? emailListSeqBefore : emailPushSeq;
+  emailListInFlight = false;
+  const askedAgain = emailListAgain;
+  emailListAgain = false;
+  reconcileEmailCards(serverEmails, archived, seqBefore);
+  if (askedAgain) fetchUnreadEmails();
+}
+
+function reconcileEmailCards(serverEmails, archived, seqBefore = emailPushSeq) {
   const seen = new Set();
   // Emails whose policy is already waiting in the outbox are handled: they
   // must not be offered again, and must not keep a card alive on their own.
   const handled = outboxEmailIds();
   for (const email of serverEmails || []) {
     if (!email || !email.messageId || handled.has(email.messageId)) continue;
+    // A push newer than this answer has already claimed/completed/discarded
+    // the email: the stale list must not rebuild its card.
+    if (emailPushedGoneSince(email.messageId, seqBefore)) continue;
     seen.add(email.messageId);
     addEmailCard(email);
   }
@@ -2528,9 +2661,14 @@ function reconcileEmailCards(serverEmails, archived) {
   // client was disconnected). A card left behind here would otherwise become
   // unclickable: the server no longer has the email to claim it. A card whose
   // remaining emails are still unread stays, rebuilt around the newest one.
+  // An email a push ADDED after this list was asked for (a released claim, a
+  // new email) is not in the answer's snapshot yet - keeping it is what brings
+  // the released card back instead of removing it until the next relist.
   for (const entry of Array.from(emailCards.values())) {
-    const remaining = entry.emails.filter((email) =>
-      seen.has(email.messageId)
+    const remaining = entry.emails.filter(
+      (email) =>
+        seen.has(email.messageId) ||
+        emailPushedSince(email.messageId, seqBefore)
     );
     if (remaining.length === entry.emails.length) continue;
     if (remaining.length === 0) {
@@ -2539,6 +2677,10 @@ function reconcileEmailCards(serverEmails, archived) {
       entry.emails = remaining;
       updateEmailCard(entry);
     }
+  }
+  // Pushes this answer already knew about can never win over a later list.
+  for (const [messageId, state] of Array.from(emailPushState)) {
+    if (state.seq <= seqBefore) emailPushState.delete(messageId);
   }
   reconcileArchivedEmails(archived);
   renderEmailCardsIfVisible();
@@ -2588,14 +2730,19 @@ function setupEmailSocket() {
   if (userRole !== "1" && userRole !== "2") return;
 
   emailSocket = new UnreadEmailSocket({
-    new_email: (msg) => addEmailCard(msg.data),
+    new_email: (msg) => {
+      noteEmailCardPush(msg && msg.data && msg.data.messageId, true);
+      addEmailCard(msg.data);
+    },
     // Broker requests live on the server; the socket only says that one
     // changed, and the card is re-read from there.
     request_new: (msg) => {
+      noteRequestPush(msg.data);
       upsertRequestCard(msg.data);
       renderEmailCardsIfVisible();
     },
     request_updated: (msg) => {
+      noteRequestPush(msg.data);
       upsertRequestCard(msg.data);
       renderEmailCardsIfVisible();
     },
@@ -2603,6 +2750,7 @@ function setupEmailSocket() {
     // the card leaves this dashboard at once, exactly as it left the broker's
     // list. Without this it would linger until the next list refresh.
     request_deleted: (msg) => {
+      noteRequestPush(msg.data);
       dropRequestCard(msg.data && msg.data.id);
       renderEmailCardsIfVisible();
     },
@@ -2611,11 +2759,7 @@ function setupEmailSocket() {
       // whatever happened while the connection was down is picked up here.
       void loadBrokerRequests();
       // After (re)connecting, re-sync cards with the server's source of truth.
-      try {
-        emailSocket.send({ type: "list_emails" });
-      } catch (err) {
-        reportError("Failed to request unread emails", err, "emailSendFailed");
-      }
+      requestEmailList();
       // Keep emails of queued policies reserved; complete delivered ones.
       syncOutboxEmails(emailSocket);
       // Share this connection for the presence board so the page only opens one
@@ -2639,10 +2783,12 @@ function setupEmailSocket() {
     close: () => {
       // The server released this connection's claims: re-claim on reconnect.
       resetOutboxEmailClaims();
+      // The list request this connection carried will never be answered.
+      dropEmailListRequest();
       if (!pendingClaimEmail) return;
       pendingClaimSent = false;
     },
-    list_emails: (msg) => reconcileEmailCards(msg.data, msg.archived),
+    list_emails: (msg) => handleEmailListAnswer(msg.data, msg.archived),
     presence_update: (msg) => {
       presenceWorkers = Array.isArray(msg.data) ? msg.data : [];
       renderPresence(presenceWorkers);
@@ -2668,12 +2814,24 @@ function setupEmailSocket() {
         toast(t("emailClaimed"), "error");
       }
     },
-    email_claimed: (msg) => removeEmailCard(msg.messageId),
-    email_completed: (msg) => removeEmailMessage(msg.messageId),
-    email_irrelevant: (msg) => removeEmailMessage(msg.messageId),
+    email_claimed: (msg) => {
+      noteEmailCardPush(msg.messageId, false);
+      removeEmailCard(msg.messageId);
+    },
+    email_completed: (msg) => {
+      noteEmailCardPush(msg.messageId, false);
+      removeEmailMessage(msg.messageId);
+    },
+    email_irrelevant: (msg) => {
+      noteEmailCardPush(msg.messageId, false);
+      removeEmailMessage(msg.messageId);
+    },
     // The original Gmail message was read outside the app: drop it from its
     // card; a still-unread reply in the same conversation keeps the card alive.
-    email_read: (msg) => removeEmailMessage(msg.messageId),
+    email_read: (msg) => {
+      noteEmailCardPush(msg.messageId, false);
+      removeEmailMessage(msg.messageId);
+    },
     // The reply to the broker's email could not be sent immediately: show
     // whether it is being re-tried automatically or failed for good.
     email_send_failed: handleEmailSendFailed,
@@ -2683,6 +2841,7 @@ function setupEmailSocket() {
     email_released: (msg) => {
       const email = msg.data;
       if (email && email.messageId) {
+        noteEmailCardPush(email.messageId, true);
         addEmailCard(email);
         return;
       }
@@ -2706,18 +2865,8 @@ function setupEmailSocket() {
 }
 
 function fetchUnreadEmails() {
-  if (
-    (userRole !== "1" && userRole !== "2") ||
-    !emailSocket ||
-    !emailSocket.isReady()
-  ) {
-    return;
-  }
-  try {
-    emailSocket.send({ type: "list_emails" });
-  } catch (err) {
-    reportError("Failed to request unread emails", err, "emailSendFailed");
-  }
+  if (userRole !== "1" && userRole !== "2") return;
+  requestEmailList();
 }
 
 // ---------------------------------------------------------------------------
@@ -4809,9 +4958,13 @@ function openInsuranceEditor(insurance, onDone) {
       if ("PolicyNumber" in payload) {
         payload.PolicyNumber = String(payload.PolicyNumber ?? "").trim();
         // A hand-priced policy's blank policy number keeps the reference the
-        // server made up for it, exactly like its blanc number above.
+        // server made up for it, exactly like its blanc number above. A policy
+        // with border details must keep one: clearing it used to send "" and the
+        // server wrote an empty PolicyNumber onto the row.
         if (!payload.PolicyNumber && !needsPolicyDetails) {
           delete payload.PolicyNumber;
+        } else if (!payload.PolicyNumber && needsPolicyDetails) {
+          throw new Error(t("add.policyNumberRequired"));
         }
       }
       // The "Annulled" checkbox is only shown for annulled policies, so leaving

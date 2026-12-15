@@ -34,10 +34,23 @@ contextBridge.exposeInMainWorld("bulinsBridge", {
   autoLoginStarted: () => ipcRenderer.send("BulinsAutoLoginStarted"),
   // The portal's own .NET error page/alert, written to bulins-errors.log.
   pageError: (payload) => ipcRenderer.send("BulinsPageError", payload),
+  // An error the overlay caught itself (a script error, a value that does not
+  // fit its box): the app keeps it in the visit's error list and draws it in
+  // the error box with the rest.
+  error: (payload) => ipcRenderer.send("BulinsReportError", payload),
+  // The worker dismissed one error in the error box.
+  dismissError: (id) => ipcRenderer.send("BulinsDismissError", String(id || "")),
   // Live "which of the two PDFs are here" state for the completion button.
   onDownloads: (callback) => {
     const listener = (event, state) => callback(state);
     ipcRenderer.on("BulinsDownloadState", listener);
     return () => ipcRenderer.removeListener("BulinsDownloadState", listener);
+  },
+  // The visit's error list, re-sent whenever it changes (a new error, one
+  // dismissed).
+  onErrors: (callback) => {
+    const listener = (event, list) => callback(list);
+    ipcRenderer.on("BulinsErrors", listener);
+    return () => ipcRenderer.removeListener("BulinsErrors", listener);
   },
 });

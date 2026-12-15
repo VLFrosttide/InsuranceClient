@@ -1576,17 +1576,6 @@ function autoFillNumber(id, value) {
   return true;
 }
 
-// Whether a value has the shape of the field it is meant for. A policy number
-// is 8 digits and the blank number 6 digits (the numbers this office issues;
-// see numberField.js), so a value read from the wrong place - a sticker/slip
-// saved under the policy's name, a portal record that named both numbers the
-// same - can never land in the other field.
-function numberValueFitsInput(id, value) {
-  if (id === "PolicyNumberInput") return policyNumberLooksRight(value);
-  if (id === "BlancNumberInput") return blankNumberLooksRight(value);
-  return true;
-}
-
 // One persisted line per number hand-off (userData/logs/network.log), so a
 // report of "the numbers were wrong" can be answered from the field itself.
 function logNumbers(message) {
@@ -3359,12 +3348,12 @@ function startDesktopPdfWatch() {
   }
 
   // A broker policy - an email card AND a broker request - attaches the
-  // downloaded PDFs to the form and prints only the invoice (never the policy
-  // file); the server refuses to save it without at least one attachment, so a
+  // downloaded PDFs to the form, while only the invoice (the non-BG file) is
+  // printed; the server refuses to save it without at least one attachment, so a
   // request whose PDFs never reached the form could not be saved at all.
   // Walk-in insurances have no return email or attachment area: the main process
-  // simply prints both files - the policy first, then the invoice - and deletes
-  // each one once its print has finished.
+  // reads both files for their numbers, prints only the invoice, and deletes
+  // each one from the Desktop once it has been handled.
   if (OpenedFromEmail || OpenedFromRequest) {
     window.bridge.OnDesktopPdfFound((file) => attachDesktopPdf([file]));
   }
@@ -4272,6 +4261,19 @@ const BULINS_NUMBER_INPUTS = new Set([
   "BlancNumberInput",
 ]);
 
+// Whether a value has the shape of the field it is meant for. A policy number
+// is 8 digits and the blank number 6 digits (the numbers this office issues;
+// see numberField.js), so a value read from the wrong place - a sticker/slip
+// saved under the policy's name, a portal record that named both numbers the
+// same, a VIN under a shared "Полица / Бланка №" label - can never land in
+// either number box. (Defined inside the number block so the number tests can
+// run the exact same rule.)
+function numberValueFitsInput(id, value) {
+  if (id === "PolicyNumberInput") return policyNumberLooksRight(value);
+  if (id === "BlancNumberInput") return blankNumberLooksRight(value);
+  return true;
+}
+
 // Every field the worker has typed in since this page loaded. A result from the
 // portal replaces what this page wrote into a field itself, never the worker's
 // own value. A programmatic write fires no event, so it is never mistaken for
@@ -4320,7 +4322,35 @@ function bulinsPrefillValues(record) {
         `blank; kept it as ${values.PolicyNumberInput ? "the policy number" : "the blank number"}`
     );
   }
+  // A number that does not have the shape of its field is not written at all:
+  // the portal record can carry a VIN (17 characters) under a number key when a
+  // shared label named both numbers, and it must never reach the form's box.
+  for (const [id, value] of Object.entries(values)) {
+    if (!BULINS_NUMBER_INPUTS.has(id)) continue;
+    if (numberValueFitsInput(id, value)) continue;
+    logNumbers(
+      `${id} "${stripWhitespace(value)}" from the portal does not fit the field; not prefilled`
+    );
+    delete values[id];
+  }
   return values;
+}
+
+// The numbers a portal record carried that were left out because they do not
+// fit their box (a VIN under a shared "Полица / Бланка №" label, the other
+// number's value). Reported to the worker, never silently dropped.
+function bulinsRejectedNumbers(record) {
+  const out = [];
+  if (!record || typeof record !== "object") return out;
+  for (const [id, key] of BULINS_PREFILL_INPUTS) {
+    if (!BULINS_NUMBER_INPUTS.has(id)) continue;
+    const raw = record[key];
+    const text = stripWhitespace(raw == null ? "" : String(raw).trim());
+    if (!text) continue;
+    if (numberValueFitsInput(id, text)) continue;
+    out.push({ id, value: text });
+  }
+  return out;
 }
 
 // Write one value the way the portal writes into its own form: a <select> only
@@ -4367,6 +4397,7 @@ function writeBulinsValue(input, value) {
 // portal, and the outline goes away with the first keystroke.
 function applyBulinsPrefill(record, suspicious = []) {
   const values = bulinsPrefillValues(record);
+  reportRejectedBulinsNumbers(record);
   for (const [id, value] of Object.entries(values)) {
     const input = document.getElementById(id);
     if (!input) continue;
@@ -4393,6 +4424,7 @@ function applyBulinsPrefill(record, suspicious = []) {
 // typed on this page is kept.
 function applyBulinsResult(record) {
   const values = bulinsPrefillValues(record);
+  reportRejectedBulinsNumbers(record);
   for (const [id, value] of Object.entries(values)) {
     const input = document.getElementById(id);
     if (!input) continue;
@@ -4446,6 +4478,243 @@ function markNumberIfItDoesNotFit(input, id) {
   logNumbers(
     `${id} "${stripWhitespace(input.value)}" from the portal does not fit the field`
   );
+}
+
+// ---------------------------------------------------------------------------
+// The Bulins visit's errors
+// ---------------------------------------------------------------------------
+// Every Bulins error the main process caught (the portal's own .NET page, a
+// page that did not load, a PDF that did not download, a number that did not
+// fit its box, a policy the portal saved without a policy number) reaches this
+// page: the portal covers the form, so the same list is shown here (above the
+// Save button) and saving a policy with one of them unresolved asks for
+// confirmation first. The list lives in the main process for the visit and in
+// the hand-off (`bulinsPrefill.errors`) once it closes.
+const bulinsErrors = new Map();
+// Set when the Bulins site confirmed the policy was saved: a save without a
+// policy number then means the site gave none (see reportMissingPolicyNumberIfIssued).
+let bulinsIssuedSeen = false;
+
+function bulinsErrorKey(entry) {
+  if (entry && entry.id) return String(entry.id);
+  return `${(entry && entry.kind) || "error"}|${(entry && entry.message) || ""}`;
+}
+
+/** Add or update one error from the main process / the visit's hand-off. */
+function rememberBulinsError(entry) {
+  if (!entry || typeof entry !== "object") return false;
+  const message = String(entry.message == null ? "" : entry.message).trim();
+  if (!message) return false;
+  const id = bulinsErrorKey(entry);
+  const previous = bulinsErrors.get(id) || null;
+  bulinsErrors.set(id, {
+    id,
+    at: String(entry.at || (previous && previous.at) || ""),
+    kind: String(entry.kind || (previous && previous.kind) || "error"),
+    message,
+    detail: String(entry.detail || (previous && previous.detail) || ""),
+    // A dismissal is final for that error: the main process keeps sending its
+    // list without a local dismissal, so it must not bring the error back.
+    resolved: entry.resolved === true || Boolean(previous && previous.resolved),
+  });
+  return true;
+}
+
+/** Replace the visit's list with the one the main process just sent. */
+function applyBulinsErrorList(list) {
+  if (!Array.isArray(list)) return;
+  let changed = false;
+  for (const entry of list) {
+    if (rememberBulinsError(entry)) changed = true;
+  }
+  if (!changed) return;
+  renderBulinsErrorPanel();
+  maybeResolveBulinsNumberErrors();
+}
+
+/** The errors still unresolved: the save confirmation asks about these. */
+function unresolvedBulinsErrors() {
+  return [...bulinsErrors.values()].filter((entry) => !entry.resolved);
+}
+
+function dismissBulinsError(id) {
+  const entry = bulinsErrors.get(String(id || ""));
+  if (!entry) return;
+  entry.resolved = true;
+  renderBulinsErrorPanel();
+}
+
+// An error this form caught itself about the visit (the saved policy has no
+// policy number): kept locally and reported to the main process so the portal
+// page's error box shows it too while the portal is open.
+function reportBulinsError(kind, message, detail = "") {
+  const kindText = String(kind || "error");
+  const text = String(message || "").trim();
+  if (!text) return null;
+  // The same error reported again (a re-close, a re-render) keeps its entry.
+  const existing = [...bulinsErrors.values()].find(
+    (item) => item.kind === kindText && item.message === text
+  );
+  if (existing) {
+    if (detail && !existing.detail) existing.detail = String(detail);
+    renderBulinsErrorPanel();
+    return existing;
+  }
+  const entry = {
+    id: `form-${kindText}-${Date.now()}`,
+    at: new Date().toISOString(),
+    kind: kindText,
+    message: text,
+    detail: String(detail || ""),
+    resolved: false,
+  };
+  rememberBulinsError(entry);
+  renderBulinsErrorPanel();
+  try {
+    if (window.bridge && typeof window.bridge.BulinsReportError === "function") {
+      window.bridge.BulinsReportError({
+        kind: entry.kind,
+        message: entry.message,
+        detail: entry.detail,
+      });
+    }
+  } catch (err) {
+    // The list on this page already has it.
+  }
+  return entry;
+}
+
+// The portal record carried a number that does not fit its field (a VIN under a
+// shared "Полица / Бланка №" label, a blanc in the policy box): it was not
+// prefilled, and the worker is told so they type it instead of saving it in
+// the wrong box.
+function reportRejectedBulinsNumbers(record) {
+  for (const { id, value } of bulinsRejectedNumbers(record)) {
+    const isPolicy = id === "PolicyNumberInput";
+    const what = isPolicy ? "the policy number" : "the blank number";
+    const shown = String(value).slice(0, 40);
+    const looksLikeVin = /^[A-HJ-NPR-Z0-9]{17}$/i.test(
+      String(value).replace(/[\s-]+/g, "")
+    );
+    const message = looksLikeVin
+      ? `The value "${shown}" looks like a VIN and was not put into ${what}.`
+      : `${isPolicy ? "The policy number" : "The blank number"} "${shown}" does not look like a ${
+          isPolicy ? "policy number (8 digits)" : "blank number (6 digits)"
+        } and was not put into the form.`;
+    reportBulinsError(
+      "number",
+      message,
+      `${id}=${value}${record && record.CarNumber ? ` · car=${record.CarNumber}` : ""}`
+    );
+  }
+}
+
+function bulinsErrorPanelNode() {
+  if (!InsuranceForm) return null;
+  let panel = document.getElementById("BulinsErrorPanel");
+  if (panel) return panel;
+  panel = el("section", null, {
+    id: "BulinsErrorPanel",
+    class: "bulins-errors hidden",
+  });
+  if (DisplayMsg && DisplayMsg.parentNode === InsuranceForm) {
+    InsuranceForm.insertBefore(panel, DisplayMsg.nextSibling);
+  } else {
+    InsuranceForm.appendChild(panel);
+  }
+  return panel;
+}
+
+function renderBulinsErrorPanel() {
+  const panel = bulinsErrorPanelNode();
+  if (!panel) return;
+  const list = unresolvedBulinsErrors();
+  panel.classList.toggle("hidden", list.length === 0);
+  if (!list.length) {
+    panel.replaceChildren();
+    delete panel.dataset.signature;
+    return;
+  }
+  const signature = list.map((entry) => entry.id).join("|");
+  if (panel.dataset.signature === signature) return;
+  panel.dataset.signature = signature;
+  panel.replaceChildren();
+  panel.appendChild(el("h3", t("bulins.errorsTitle")));
+  panel.appendChild(el("p", t("bulins.errorHint"), { class: "muted" }));
+  for (const entry of list) {
+    const row = el("div", null, { class: "bulins-error-row", role: "alert" });
+    const text = el("div", null, { class: "bulins-error-text" });
+    text.appendChild(el("span", entry.message));
+    if (entry.detail) {
+      text.appendChild(el("div", entry.detail, { class: "bulins-error-detail" }));
+    }
+    const when = entry.at ? ` · ${formatDateTime(entry.at)}` : "";
+    text.appendChild(
+      el("div", `${entry.kind}${when}`, { class: "bulins-error-meta" })
+    );
+    row.appendChild(text);
+    const actions = el("div", null, { class: "bulins-error-actions" });
+    const copyBtn = el("button", t("bulins.errorCopy"), {
+      type: "button",
+      class: "secondary small",
+    });
+    copyBtn.addEventListener("click", () => {
+      const payload = [entry.message, entry.detail, entry.kind, entry.at]
+        .filter(Boolean)
+        .join("\n");
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(payload).then(
+          () => {
+            copyBtn.textContent = t("bulins.errorCopied");
+            setTimeout(() => {
+              copyBtn.textContent = t("bulins.errorCopy");
+            }, 1200);
+          },
+          () => {}
+        );
+      }
+    });
+    const dismissBtn = el("button", t("bulins.errorDismiss"), {
+      type: "button",
+      class: "secondary small",
+    });
+    dismissBtn.addEventListener("click", () => dismissBulinsError(entry.id));
+    actions.appendChild(copyBtn);
+    actions.appendChild(dismissBtn);
+    row.appendChild(actions);
+    panel.appendChild(row);
+  }
+}
+
+// A number error goes away by itself once the three numbers are in the form in
+// their own shapes: the cause the worker was warned about is fixed.
+function maybeResolveBulinsNumberErrors() {
+  const errors = [...bulinsErrors.values()].filter(
+    (entry) =>
+      !entry.resolved && (entry.kind === "number" || entry.kind === "policy-number")
+  );
+  if (!errors.length) return;
+  const policy = document.getElementById("PolicyNumberInput");
+  const blanc = document.getElementById("BlancNumberInput");
+  const car = document.getElementById("CarNumberInput");
+  const policyOk = policyNumberLooksRight(policy ? policy.value : "");
+  const numbersOk =
+    policyOk &&
+    Boolean(car && String(car.value || "").trim()) &&
+    blankNumberLooksRight(blanc ? blanc.value : "");
+  let changed = false;
+  for (const entry of errors) {
+    if (entry.kind === "policy-number") {
+      if (!policyOk) continue;
+      entry.resolved = true;
+      changed = true;
+      continue;
+    }
+    if (!numbersOk) continue;
+    entry.resolved = true;
+    changed = true;
+  }
+  if (changed) renderBulinsErrorPanel();
 }
 
 // ---------------------------------------------------------------------------
@@ -4745,6 +5014,15 @@ function setupBulinsCloseWatcher() {
       ];
     }
     applyBulinsResult(context.record || {});
+    // The errors the visit ended with travel with the context: listed on the
+    // form, and saving asks about the unresolved ones.
+    if (Array.isArray(context.errors) && context.errors.length) {
+      applyBulinsErrorList(context.errors);
+    }
+    // The portal said the policy is saved. Whether it gave a policy number is
+    // checked when one is needed (the auto-save deadline, or pressing Save): the
+    // PDFs may still be on their way here.
+    if (context.issued === true) bulinsIssuedSeen = true;
     // The worker may have chosen Cash / Card on the portal's saved page. Carry
     // that choice into this form (only a walk-in has the two controls).
     if (
@@ -4765,6 +5043,42 @@ function setupBulinsCloseWatcher() {
     // so the button is set up here).
     setupBulinsSwitch();
   });
+}
+
+// The portal confirmed the save, but no 8-digit policy number reached the form:
+// the Bulins site does not always give one (the PDF's name can carry no number,
+// the result page can be empty). The policy cannot be saved without one, so the
+// worker is told exactly that instead of a generic "check the numbers".
+function reportMissingPolicyNumberIfIssued(issued) {
+  if (!issued) return false;
+  const input = document.getElementById("PolicyNumberInput");
+  const value = normalizePolicyNumber(input ? input.value : "");
+  if (policyNumberLooksRight(value)) return false;
+  const already = unresolvedBulinsErrors().some(
+    (entry) => entry.kind === "policy-number"
+  );
+  if (already) return true;
+  reportBulinsError("policy-number", t("bulins.noPolicyNumber"), `policy="${value}"`);
+  return true;
+}
+
+// The visit's error list, live from the main process, plus the errors of the
+// hand-off this page opened with. The form's own number boxes clear a number
+// error the moment the three numbers are in their shapes.
+function setupBulinsErrorWatch() {
+  if (Array.isArray(BulinsPrefill && BulinsPrefill.errors)) {
+    applyBulinsErrorList(BulinsPrefill.errors);
+  }
+  if (window.bridge && typeof window.bridge.OnBulinsErrors === "function") {
+    window.bridge.OnBulinsErrors((list) => applyBulinsErrorList(list));
+  }
+  for (const id of ["PolicyNumberInput", "BlancNumberInput", "CarNumberInput"]) {
+    const input = document.getElementById(id);
+    if (!input) continue;
+    input.addEventListener("input", maybeResolveBulinsNumberErrors);
+    input.addEventListener("change", maybeResolveBulinsNumberErrors);
+  }
+  renderBulinsErrorPanel();
 }
 
 // ---------------------------------------------------------------------------
@@ -4921,6 +5235,11 @@ InsuranceForm.addEventListener("submit", async function (e) {
   for (const [id, messageKey] of requiredNumbers) {
     trimmed[id] = FormObject[id] ? String(FormObject[id]).trim() : "";
     if (!trimmed[id]) {
+      // The Bulins site said it saved the policy, yet no policy number is here:
+      // name that, instead of a bare "required" the worker cannot explain.
+      if (id === "PolicyNumberInput" && bulinsIssuedSeen) {
+        reportMissingPolicyNumberIfIssued(true);
+      }
       setMessage(t(messageKey), true);
       const inputEl = document.getElementById(id);
       if (inputEl) inputEl.focus();
@@ -4943,6 +5262,9 @@ InsuranceForm.addEventListener("submit", async function (e) {
   ];
   for (const [id, value, length, messageKey] of exactLengths) {
     if (String(value).trim().length !== length) {
+      if (id === "PolicyNumberInput" && bulinsIssuedSeen) {
+        reportMissingPolicyNumberIfIssued(true);
+      }
       setMessage(t(messageKey), true);
       const inputEl = document.getElementById(id);
       if (inputEl) inputEl.focus();
@@ -4990,6 +5312,30 @@ InsuranceForm.addEventListener("submit", async function (e) {
       DropArea.focus();
     }
     return;
+  }
+
+  // An unresolved Bulins error (the portal's own .NET page, a PDF that did not
+  // download, a number the portal gave in the wrong shape, a policy the site
+  // saved without a policy number): the worker is asked before saving like
+  // this, every time - the question is never answered for them.
+  const openBulinsErrors = unresolvedBulinsErrors();
+  if (openBulinsErrors.length) {
+    const confirmed = await appConfirm(
+      fmt(t("bulins.errorConfirm"), { e: openBulinsErrors[0].message }),
+      {
+        title: t("bulins.errorConfirmTitle"),
+        tone: "error",
+        confirmLabel: t("bulins.errorSaveAnyway"),
+      }
+    );
+    if (!confirmed) {
+      setMessage(openBulinsErrors[0].message, true);
+      renderBulinsErrorPanel();
+      return;
+    }
+    logNumbers(
+      `saving with ${openBulinsErrors.length} unresolved Bulins error(s): ${openBulinsErrors[0].message}`
+    );
   }
 
   // Nothing is sent until the numbers are known to be free: the blank number is
@@ -5743,6 +6089,18 @@ function setupAutoSave() {
     if (policyNumber.length !== 8 || blancNumber.length !== 6 || !carNumber) {
       status.textContent = t("add.autoSaveWaitingPdf");
       if (Date.now() > deadline) {
+        // A missing POLICY NUMBER is not "the PDF did not arrive": the Bulins
+        // site saved the policy without giving a number. Say exactly that.
+        if (!policyNumberLooksRight(policyNumber)) {
+          const message = t("bulins.noPolicyNumber");
+          reportBulinsError(
+            "policy-number",
+            message,
+            `policy="${policyNumber}" blanc="${blancNumber}" car="${carNumber}"`
+          );
+          setMessage(message, true);
+          return;
+        }
         revealAutoSaveForm("add.autoSaveTimeout");
         return;
       }
@@ -5781,6 +6139,14 @@ function setupAutoSave() {
 
     if (!durationOk || !typeOk || currentTotalPrice() === null) {
       revealAutoSaveForm("add.autoSaveNoPrice");
+      return;
+    }
+
+    // A still-unresolved Bulins error: the "save anyway" question needs the
+    // worker's answer, so the auto-save stops and shows the form with the error.
+    const openErrors = unresolvedBulinsErrors();
+    if (openErrors.length) {
+      setMessage(openErrors[0].message, true);
       return;
     }
 
@@ -5874,6 +6240,9 @@ if (BulinsPrefill && !OpenedFromEmail) {
 // With the form filled in, its values are the base of the next portal visit, and
 // the header gets the way back to the portal (see setupBulinsSwitch).
 setupBulinsSwitch();
+// The portal said the policy was saved: remember it, so a save without a policy
+// number is reported as the site's own failure.
+if (BulinsPrefill && BulinsPrefill.issued === true) bulinsIssuedSeen = true;
 // The worker's own draft comes back on top of the pre-fills: a value typed
 // before a Back/reopen wins over the scan, the portal or the broker's original
 // values. It is restored after the baseline above, so a restored field is sent
@@ -5888,6 +6257,9 @@ if (FormDraftKey) {
 setupEmailSocket();
 setupPresenceSocket();
 startDesktopPdfWatch();
+// The Bulins visit's errors: listed on the form, and saving asks about the
+// unresolved ones (see setupBulinsErrorWatch).
+setupBulinsErrorWatch();
 // A walk-in the worker completed on the portal saves itself from this page (no
 // form), then goes back to the dashboard.
 setupAutoSave();

@@ -43,7 +43,7 @@ function eq(actual, expected, label) {
     desktopPdfBelongsToForm,
     desktopPdfCreatedMs,
     desktopPdfIdentity,
-    desktopPdfPrintOrder,
+    desktopPdfShouldPrint,
   } = rules;
 
   const CLICK = 1_700_000_000_000; // the moment the form was opened
@@ -158,35 +158,28 @@ function eq(actual, expected, label) {
     eq(desktopPdfAlreadyHandled({ size: 1, createdMs: CLICK }, null), false, "no identity");
   });
 
-  // --- print order ----------------------------------------------------------
+  // --- which PDFs are printed ------------------------------------------------
 
-  // The policy ("BG_02_ FI<policy>.pdf") always prints before the invoice /
-  // payment slip, however the two downloads reached the Desktop.
+  // Only the invoice / payment slip (the non-policy PDF, named after the upload
+  // id) is ever printed. The policy ("BG_02_ FI<policy>.pdf") is uploaded /
+  // attached and read for its numbers, never auto-printed.
   const invoice = { filename: "8a15af00-4c7b-4e2a-9f11.pdf" };
   const policy = { filename: "BG_02_ FI26192158.pdf" };
 
-  check("the policy prints before the invoice when the invoice arrived first", () => {
-    eq(desktopPdfPrintOrder([invoice, policy]), [policy, invoice], "invoice first");
+  check("the invoice is the file that gets a paper copy", () => {
+    eq(desktopPdfShouldPrint(invoice.filename), true, "invoice");
+    eq(desktopPdfShouldPrint("7786912d-c345-4815-868c-c46dd5644016.pdf"), true, "upload id");
   });
 
-  check("the policy prints before the invoice when it already arrived first", () => {
-    eq(desktopPdfPrintOrder([policy, invoice]), [policy, invoice], "policy first");
+  check("the policy PDF is never printed", () => {
+    eq(desktopPdfShouldPrint(policy.filename), false, "policy");
+    eq(desktopPdfShouldPrint("BG_02_FI26192159.pdf"), false, "policy without the space");
+    eq(desktopPdfShouldPrint("bg_02_ fi26192160.pdf"), false, "lower-case name");
   });
 
-  check("the policy name is recognised with and without the space", () => {
-    const tight = { filename: "BG_02_FI26192159.pdf" };
-    eq(desktopPdfPrintOrder([invoice, policy, tight]), [policy, tight, invoice], "both shapes");
-  });
-
-  check("documents that are not policies keep their order after the policy", () => {
-    const a = { filename: "a.pdf" };
-    const b = { filename: "b.pdf" };
-    eq(desktopPdfPrintOrder([a, policy, b]), [policy, a, b], "stable order");
-  });
-
-  check("an empty print set has no policy to move", () => {
-    eq(desktopPdfPrintOrder([]), [], "empty");
-    eq(desktopPdfPrintOrder(null), [], "none");
+  check("a filename that does not match the policy pattern is printed as an invoice", () => {
+    eq(desktopPdfShouldPrint("a.pdf"), true, "other document");
+    eq(desktopPdfShouldPrint(""), true, "empty name is not a policy");
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);

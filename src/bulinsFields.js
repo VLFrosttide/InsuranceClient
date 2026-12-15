@@ -94,6 +94,19 @@ const DEFAULT_LABELS = {
   charge: "За плащане / To charge",
   chargeUnavailable: "—",
   cardFee: "вкл. +2 € такса карта / includes +2 € card fee",
+  // The visit's error box (see renderErrors in the script below).
+  errorTitle: "Грешка в Bulins / Bulins error",
+  errorCopy: "Копирай / Copy",
+  errorCopied: "Копирано / Copied",
+  errorDetails: "Подробности / Details",
+  errorHide: "Скрий / Hide",
+  errorDismiss: "Скрий грешката / Dismiss",
+  errorNumberPolicy:
+    "Полица номер „{value}“ не изглежда като номер на полица (8 цифри) - не е попълнен в портала. / The policy number \"{value}\" does not look like a policy number (8 digits) - it was not typed into the portal.",
+  errorNumberBlanc:
+    "Бланка номер „{value}“ не изглежда като номер на бланка (6 цифри) - не е попълнен в портала. / The blank number \"{value}\" does not look like a blank number (6 digits) - it was not typed into the portal.",
+  errorVin:
+    "Стойността „{value}“ изглежда като VIN и не е попълнена в друго поле. / The value \"{value}\" looks like a VIN and was not typed into another field.",
 };
 
 // The portal's own "the policy was successfully saved" page. It offers the two
@@ -172,6 +185,7 @@ export function overlayPayload(
     charge = null,
     payment = "Cash",
     series = "",
+    errors = [],
   } = {}
 ) {
   const source = context && typeof context === "object" ? context : {};
@@ -267,10 +281,28 @@ export function overlayPayload(
       // The blank series last used at this branch (see ./bulinsSeries.js).
       series: String(series == null ? "" : series).slice(0, 40),
     },
+    // An unbalanced/invalid label table must never take the overlay down: only
+    // plain strings reach the page.
     labels: {
       ...DEFAULT_LABELS,
       ...(source.labels && typeof source.labels === "object" ? source.labels : {}),
     },
+    // Every Bulins error caught during this visit (see
+    // BulinsController.noteError). The page draws them so the worker sees what
+    // went wrong while the portal covers the app - a toast on the form page is
+    // hidden underneath. Dismissed entries stay in the list (`resolved`), so
+    // the banner does not come back on the next page load.
+    errors: (Array.isArray(errors) ? errors : [])
+      .filter((entry) => entry && typeof entry === "object")
+      .slice(0, 40)
+      .map((entry) => ({
+        id: String(entry.id == null ? "" : entry.id).slice(0, 80),
+        at: String(entry.at == null ? "" : entry.at).slice(0, 40),
+        kind: String(entry.kind == null ? "" : entry.kind).slice(0, 40),
+        message: String(entry.message == null ? "" : entry.message).slice(0, 500),
+        detail: String(entry.detail == null ? "" : entry.detail).slice(0, 1500),
+        resolved: entry.resolved === true,
+      })),
   };
 }
 
@@ -301,6 +333,46 @@ export const OVERLAY_SCRIPT = String.raw`
         .replace(/\u0307/g, "")
         .replace(/\s+/g, " ")
         .trim();
+    };
+
+    // A word character (letters of any of the portal's languages, digits). Used
+    // to keep a SHORT keyword from matching inside another word: "vin" used to
+    // match "vinç", "вид"/"име" matched inside longer words, and a value could
+    // land in a field that merely contained the letters.
+    var isWordChar = function (ch) {
+      return Boolean(ch) && /[0-9A-Za-z\u00C0-\u024F\u0400-\u04FF]/.test(ch);
+    };
+    var textHasKeyword = function (text, keyword) {
+      var hay = String(text == null ? "" : text);
+      var word = String(keyword == null ? "" : keyword);
+      if (!word) return false;
+      if (word.length > 4) return hay.indexOf(word) !== -1;
+      var from = 0;
+      while (from <= hay.length) {
+        var at = hay.indexOf(word, from);
+        if (at === -1) return false;
+        var before = at > 0 ? hay.charAt(at - 1) : "";
+        var after = hay.charAt(at + word.length);
+        if (!isWordChar(before) && !isWordChar(after)) return true;
+        from = at + 1;
+      }
+      return false;
+    };
+
+    // The two numbers, by shape - the same rule the form keeps (a policy number
+    // is 8 digits, a blank 6). A value that does not have the shape never goes
+    // into that box, and a VIN never goes into anything but the VIN field.
+    var numberShapeFits = function (key, value) {
+      var text = String(value == null ? "" : value).replace(/\s+/g, "");
+      if (key === "PolicyNumber") return /^[0-9]{8}$/.test(text);
+      if (key === "BlancNumber") return /^[0-9]{6}$/.test(text);
+      return true;
+    };
+    var looksLikeVin = function (value) {
+      var text = String(value == null ? "" : value)
+        .toUpperCase()
+        .replace(/[\s-]/g, "");
+      return /^[A-HJ-NPR-Z0-9]{17}$/.test(text);
     };
 
     // The one piece of styling this script adds: an orange OUTLINE on a value
@@ -542,17 +614,23 @@ export const OVERLAY_SCRIPT = String.raw`
       var text = labelOf(el);
       var bestKey = "";
       var bestLen = 0;
+      var matched = {};
       (PAYLOAD.targets || []).forEach(function (entry) {
         var key = entry[0];
         (entry[1] || []).forEach(function (keyword) {
           var word = norm(keyword);
-          if (!word || text.indexOf(word) === -1) return;
+          if (!word || !textHasKeyword(text, word)) return;
+          matched[key] = true;
           if (word.length > bestLen) {
             bestLen = word.length;
             bestKey = key;
           }
         });
       });
+      // A label that names BOTH numbers ("Полица / Бланка №", the portal's
+      // shared hint) does not say which box this is: no guess at all. Guessing
+      // one of them is how a worker's edit was filed under the wrong number.
+      if (matched.PolicyNumber && matched.BlancNumber) return "";
       return bestKey;
     };
 
@@ -1499,6 +1577,30 @@ export const OVERLAY_SCRIPT = String.raw`
       return Boolean(pageErrorText());
     };
 
+    // Anything else that went wrong on the page (a script error, a value that
+    // could not be typed into the portal) is reported to the app through the
+    // visit's error list, so it is shown in the error box below and kept in
+    // bulins-errors.log. Once per message per page: a broken page must not
+    // flood the list.
+    var reportedLocalErrors = {};
+    var reportBulinsError = function (kind, message, detail) {
+      var text = String(message == null ? "" : message);
+      if (!text) return;
+      var key = String(kind || "") + "|" + text;
+      if (reportedLocalErrors[key]) return;
+      reportedLocalErrors[key] = true;
+      if (window.bulinsBridge && typeof window.bulinsBridge.error === "function") {
+        try {
+          window.bulinsBridge.error({
+            kind: String(kind || "error"),
+            message: text.slice(0, 400),
+            detail: String(detail == null ? "" : detail).slice(0, 1200),
+            url: (typeof location !== "undefined" && location.href) || "",
+          });
+        } catch (e) {}
+      }
+    };
+
     // Report a JS exception/alert too; the .NET message is often shown in a
     // modal or an alert that never reaches the body text.
     if (typeof window.alert === "function" && !window.__insuranceAlertWrapped) {
@@ -1517,14 +1619,32 @@ export const OVERLAY_SCRIPT = String.raw`
             (event && event.error && event.error.message) ||
             ""
         );
-        if (text) reportPageError(text);
+        if (!text) return;
+        reportPageError(text);
+        // The portal's own script error (not the .NET page): shown to the
+        // worker and logged, once per message.
+        if (!PAGE_ERROR_PATTERN.test(text)) {
+          reportBulinsError(
+            "page-script",
+            "The Bulins page reported a script error: " + text.slice(0, 160),
+            text + (event && event.filename ? " (" + event.filename + ")" : "")
+          );
+        }
       });
       window.addEventListener("unhandledrejection", function (event) {
         var reason = event && event.reason;
         var text = String(
           (reason && reason.message) || reason || ""
         );
-        if (text) reportPageError(text);
+        if (!text) return;
+        reportPageError(text);
+        if (!PAGE_ERROR_PATTERN.test(text)) {
+          reportBulinsError(
+            "page-script",
+            "The Bulins page reported a script error: " + text.slice(0, 160),
+            text
+          );
+        }
       });
     }
 
@@ -2020,10 +2140,32 @@ export const OVERLAY_SCRIPT = String.raw`
       pairs.forEach(function (pair) {
         var value = PAYLOAD.fields[pair.key];
         if (value == null || value === "") return;
+        // A number only goes into a field in its own shape, and a VIN never
+        // goes anywhere but the VIN field: the portal shows what is typed and
+        // would take a VIN as the number it sits in. The worker is told (the
+        // error box on the page) instead of the value silently going missing.
+        var numberKey = pair.key === "PolicyNumber" || pair.key === "BlancNumber";
+        if (numberKey && (!numberShapeFits(pair.key, value) || looksLikeVin(value))) {
+          var shapeText = String(
+            pair.key === "PolicyNumber"
+              ? PAYLOAD.labels.errorNumberPolicy
+              : PAYLOAD.labels.errorNumberBlanc
+          ).replace("{value}", String(value));
+          reportBulinsError("number", shapeText);
+          return;
+        }
+        if (pair.key !== "Vin" && looksLikeVin(value)) {
+          var vinText = String(PAYLOAD.labels.errorVin).replace(
+            "{value}",
+            String(value).slice(0, 40)
+          );
+          reportBulinsError("number", vinText);
+          return;
+        }
         for (var j = 0; j < elements.length; j++) {
           var item = elements[j];
           if (item.used) continue;
-          if (item.text.indexOf(pair.keyword) === -1) continue;
+          if (!textHasKeyword(item.text, pair.keyword)) continue;
           if (pair.key === "Duration" && !looksLikePeriodField(item)) continue;
           // Never overwrite a value that is already there: it may be the
           // worker's own, or one the portal generated. A select still on its
@@ -2187,6 +2329,129 @@ export const OVERLAY_SCRIPT = String.raw`
       });
       shadow.appendChild(back);
     }
+
+    // ------------------------------------------------------------------
+    // The visit's errors. Everything the app caught (the portal's own .NET
+    // error page, a page that did not load, a PDF that did not download, a
+    // number that did not fit its box, a policy the portal saved without a
+    // number) is shown here: the portal covers the app, so a toast on the form
+    // underneath would never be seen. The box stays until the worker dismisses
+    // the error; the list lives in the app, so it survives the page load.
+    // ------------------------------------------------------------------
+    var errorEntries = function () {
+      return (PAYLOAD.errors || []).filter(function (entry) {
+        return entry && !entry.resolved && entry.message;
+      });
+    };
+    var errorBox = shadow.getElementById("errorBox");
+    if (!errorBox) {
+      errorBox = document.createElement("div");
+      errorBox.id = "errorBox";
+      errorBox.setAttribute("role", "alert");
+      errorBox.style.cssText =
+        "position:fixed;bottom:14px;left:50%;transform:translateX(-50%);" +
+        "z-index:2147483647;width:min(640px,92vw);max-height:46vh;overflow:auto;" +
+        "background:#2a1416;border:2px solid #e5534b;border-radius:10px;" +
+        "box-shadow:0 8px 26px rgba(0,0,0,.5);padding:10px 12px;" +
+        "font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#ffd7d5;" +
+        "pointer-events:auto;display:none;";
+      shadow.appendChild(errorBox);
+    }
+    var errorButtonStyle =
+      "padding:5px 10px;background:#3a4250;color:#e8ecf3;border:1px solid #3a4250;" +
+      "border-radius:6px;font-size:12px;cursor:pointer;";
+    var renderErrors = function () {
+      if (!errorBox) return;
+      var list = errorEntries();
+      errorBox.textContent = "";
+      if (!list.length) {
+        errorBox.style.display = "none";
+        return;
+      }
+      errorBox.style.display = "block";
+      var head = document.createElement("div");
+      head.style.cssText =
+        "font-weight:700;font-size:13px;margin-bottom:2px;color:#ffb4af;";
+      head.textContent =
+        String(PAYLOAD.labels.errorTitle || "Bulins error") + " (" + list.length + ")";
+      errorBox.appendChild(head);
+      list.forEach(function (entry) {
+        var item = document.createElement("div");
+        item.style.cssText =
+          "margin-top:8px;padding-top:8px;border-top:1px solid rgba(229,83,75,.45);";
+        var msg = document.createElement("div");
+        msg.style.cssText = "font-size:13px;line-height:1.4;word-break:break-word;";
+        msg.textContent = String(entry.message);
+        item.appendChild(msg);
+        var meta = document.createElement("div");
+        meta.style.cssText = "font-size:11px;color:#e3a9a6;margin-top:2px;";
+        meta.textContent = [entry.kind, entry.at].filter(Boolean).join(" · ");
+        if (meta.textContent) item.appendChild(meta);
+        var actions = document.createElement("div");
+        actions.style.cssText = "display:flex;gap:8px;margin-top:6px;flex-wrap:wrap;";
+        var detailBox = null;
+        if (entry.detail) {
+          var detailsBtn = document.createElement("button");
+          detailsBtn.type = "button";
+          detailsBtn.textContent = PAYLOAD.labels.errorDetails || "Details";
+          detailsBtn.style.cssText = errorButtonStyle;
+          detailsBtn.addEventListener("click", function () {
+            if (!detailBox) {
+              detailBox = document.createElement("pre");
+              detailBox.style.cssText =
+                "margin:6px 0 0;padding:6px 8px;background:#1e1113;border-radius:6px;" +
+                "font:11px Consolas,monospace;white-space:pre-wrap;word-break:break-word;" +
+                "max-height:140px;overflow:auto;";
+              detailBox.textContent = String(entry.detail);
+              item.appendChild(detailBox);
+              detailsBtn.textContent = PAYLOAD.labels.errorHide || "Hide";
+            } else {
+              detailBox.remove();
+              detailBox = null;
+              detailsBtn.textContent = PAYLOAD.labels.errorDetails || "Details";
+            }
+          });
+          actions.appendChild(detailsBtn);
+        }
+        var copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.textContent = PAYLOAD.labels.errorCopy || "Copy";
+        copyBtn.style.cssText = errorButtonStyle;
+        copyBtn.addEventListener("click", function () {
+          copy(
+            [entry.message, entry.detail, entry.kind, entry.at]
+              .filter(Boolean)
+              .join("\n")
+          );
+          copyBtn.textContent = PAYLOAD.labels.errorCopied || "Copied";
+          setTimeout(function () {
+            copyBtn.textContent = PAYLOAD.labels.errorCopy || "Copy";
+          }, 1200);
+        });
+        actions.appendChild(copyBtn);
+        var dismissBtn = document.createElement("button");
+        dismissBtn.type = "button";
+        dismissBtn.textContent = PAYLOAD.labels.errorDismiss || "Dismiss";
+        dismissBtn.style.cssText = errorButtonStyle;
+        dismissBtn.addEventListener("click", function () {
+          if (
+            window.bulinsBridge &&
+            typeof window.bulinsBridge.dismissError === "function"
+          ) {
+            try {
+              window.bulinsBridge.dismissError(String(entry.id || ""));
+            } catch (e) {}
+          }
+          entry.resolved = true;
+          renderErrors();
+        });
+        actions.appendChild(dismissBtn);
+        item.appendChild(actions);
+        errorBox.appendChild(item);
+      });
+    };
+    shadow.__insuranceErrors = renderErrors;
+    renderErrors();
 
     // The info panel belongs to a walk-in only. An email or a broker request
     // shows the same rows, the non-Turk tick and the two buttons in its own

@@ -1731,6 +1731,127 @@ function fakePage() {
     eq(typed.value, "7", "a value the worker typed is never overwritten");
   });
 
+  await check("the visit's errors are drawn on the page and can be dismissed", async () => {
+    const page = fakePage();
+    const dismissed = [];
+    page.sandbox.window.bulinsBridge = {
+      dismissError: (id) => dismissed.push(id),
+    };
+    runOverlay(
+      page,
+      overlayPayload(
+        {},
+        {
+          fill: false,
+          ready: true,
+          errors: [
+            {
+              id: "e1",
+              at: "2026-12-15T10:00:00.000Z",
+              kind: "portal-error",
+              message: "The Bulins site showed an internal error.",
+              detail: "Object reference not set to an instance of an object.",
+            },
+          ],
+        }
+      )
+    );
+    const box = page.document.getElementById("errorBox");
+    ok(box, "the error box exists");
+    eq(box.style.display, "block", "it is shown while an error is unresolved");
+    const flatten = (node) =>
+      [node.textContent || ""]
+        .concat((node.children || []).map(flatten))
+        .join(" ");
+    const buttons = (node) => {
+      const out = [];
+      const walk = (item) => {
+        if (item.tagName === "BUTTON") out.push(item);
+        (item.children || []).forEach(walk);
+      };
+      walk(node);
+      return out;
+    };
+    ok(flatten(box).includes("The Bulins site showed an internal error"), "the message is shown");
+    ok(flatten(box).includes("portal-error"), "its kind is shown");
+    const allButtons = buttons(box);
+    const details = allButtons.find((b) => String(b.textContent).includes("Details"));
+    ok(details, "there is a Details button");
+    details.click();
+    ok(flatten(box).includes("Object reference not set"), "Details opens the excerpt");
+    const dismiss = allButtons.find((b) => String(b.textContent).includes("Dismiss"));
+    ok(dismiss, "there is a Dismiss button");
+    dismiss.click();
+    eq(dismissed, ["e1"], "the dismissal reaches the app");
+    eq(box.style.display, "none", "the box goes away");
+
+    const resolved = fakePage();
+    runOverlay(
+      resolved,
+      overlayPayload(
+        {},
+        {
+          fill: false,
+          ready: true,
+          errors: [{ id: "e2", message: "already dismissed", resolved: true }],
+        }
+      )
+    );
+    eq(
+      resolved.document.getElementById("errorBox").style.display,
+      "none",
+      "a dismissed error never comes back on the next page load"
+    );
+  });
+
+  await check("a VIN is never typed into the policy or blank box", async () => {
+    const page = fakePage();
+    const reported = [];
+    page.sandbox.window.bulinsBridge = {
+      error: (payload) => reported.push(payload),
+    };
+    const shared = page.makeInput("Полица / Бланка №");
+    const rama = page.makeInput("РАМА:");
+    const vin = "WVWZZZ1JZ3W386752";
+    runOverlay(
+      page,
+      overlayPayload(
+        { fields: { PolicyNumber: vin, Vin: vin } },
+        { fill: true, ready: true }
+      )
+    );
+    eq(shared.value, "", "the VIN is not put into the number box");
+    eq(rama.value, vin, "the VIN still goes into Рама");
+    ok(
+      reported.some((entry) => entry.kind === "number" && /VIN|policy number/.test(entry.message)),
+      "and the worker is told"
+    );
+  });
+
+  await check("a short keyword does not match inside another word", async () => {
+    const page = fakePage();
+    const vinc = page.makeInput("VİNÇ TİPİ");
+    runOverlay(
+      page,
+      overlayPayload({ fields: { Vin: "WVWZZZ1JZ3W386752" } }, { fill: true, ready: true })
+    );
+    eq(vinc.value, "", "the VIN is not typed into a field that only contains the letters");
+  });
+
+  await check("a shared Полица / Бланка label never guesses one number for an edit", async () => {
+    const page = fakePage();
+    page.sandbox.window.bulinsBridge = {
+      remember: (list) => page.remembered.push(...list),
+    };
+    const shared = page.makeInput("Полица / Бланка №");
+    runOverlay(page, overlayPayload({}, { fill: false, ready: true }));
+    shared.value = "26192158";
+    page.document.dispatch("input", shared, true);
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    eq(page.remembered.length, 1, "the edit was reported");
+    eq(page.remembered[0].target, "", "no number is guessed from the shared label");
+  });
+
   console.log(`\nbulinsFill: ${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 

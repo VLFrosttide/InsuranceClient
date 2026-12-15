@@ -16,7 +16,7 @@ broker request card → click the file → blue Print in the viewer  ─┘     
                                                        │
                           the app downloads both to the Desktop (through the
                           view's session manager, not the browser's download
-                          folder); a walk-in's two copies print right there
+                          folder); a walk-in's invoice prints right there
                                                        │
                           "✓ Mark as completed", clickable only at PDFs 2/2
                                                        │
@@ -40,10 +40,12 @@ nothing has to be hunted in a corner:
   (`will-download`): the policy and the payment slip are written to the
   Desktop, whatever the machine's download folder is, and a second click on the
   same link is cancelled so nothing is printed twice.
-* **A walk-in's paper comes out while the site is still open.** Main starts a
-  flow watch on that page (before the links are clicked, so a preview
+* **A walk-in's invoice comes out while the site is still open.** Main starts a
+  flow watch on that page (before the links are clicked, so a preview PDF
   downloaded earlier is not mistaken for the issued policy) and prints the
-  policy, then the invoice, deleting each Desktop file once its print settles.
+  invoice - the payment slip, never the policy PDF ("BG_02_ FI…"), which is
+  read for its numbers and then deleted from the Desktop. The same print rule
+  covers email and broker-request policies: only the invoice is ever printed.
   When the form opens it attaches to the same watch - no second print - and
   receives the policy / blank / car numbers already read from the PDFs.
 * **"Mark as completed" is the only way to finish the visit.** It sits on that
@@ -217,6 +219,8 @@ the policy is not issued through Bulins.
   are only shown when the document is ready and are debounced, so a partial
   postback is less likely. The 12-hour session removes the most likely cause:
   a postback after the portal's one-hour session has silently expired.
+  It is now also **shown** (see "Errors" below).
+* **Every Bulins error is caught and shown.** See "Errors" below.
 * **The email or request has its own read-only window.** An email or a broker
   request opens its title, the latest description (or the broker's message) and
   the rows the portal is being filled with in an ordinary window beside the app
@@ -231,6 +235,49 @@ the policy is not issued through Bulins.
   the whole area. The form header's **Email** button opens it on demand from the
   form. Nothing of it is attached to the portal page. It closes when the visit
   ends.
+
+## Errors
+
+Every Bulins failure is caught and shown, never left to the console:
+
+| Where | What the worker sees |
+| --- | --- |
+| the portal page (the injected overlay) | a red **error box** at the bottom centre: the message, when it happened and its kind, `Details` (the excerpt / URL), `Copy` and `Dismiss`. It stays until dismissed and survives page loads (the list lives in the app) |
+| the in-app form (`AddInsurance`) | the same list as a red **card above the Save button** (message, detail, kind + time, `Copy`, `Dismiss`), fed live by the main process and, once the visit closes, by the hand-off (`bulinsPrefill.errors`) |
+| `%APPDATA%/…/bulins-errors.log` | one JSON line per error (`at`, `source`/`kind`, `url`, `message`, `detail`) |
+
+What is caught (`BulinsController.noteError`, one entry per distinct unresolved
+error, at most 40 per visit):
+
+* the portal's own .NET `Object reference not set…` page/alert/console message
+  (`portal-error`) and the portal's uncaught script errors (`page-script`);
+* a page that failed to load (`did-fail-load` for the main frame, not an
+  aborted/replaced navigation) or could not be opened (`page-load`);
+* the renderer process crashing (`view-crash`);
+* a policy PDF that failed to download after its one retry (`download`);
+* the app failing to reach the page for its overlay/scrape/complete actions
+  (`overlay`, `scrape`, `complete`);
+* the saved 12-hour login being refused (`login`);
+* a number left out because it does not fit its box (`number`) — from the
+  portal record, the PDFs or the injected fill pass;
+* a policy the Bulins site **saved without a policy number** (`policy-number`):
+  the walk-in auto-save (at its deadline) and pressing Save without an 8-digit
+  policy number both show "The Bulins site saved the policy, but no policy
+  number came from it. Check the policy on the site and enter the number." The
+  warning clears itself as soon as a valid policy number is in the field.
+
+**Saving with an unresolved error asks first.** Any unresolved error is a
+question on every Save: "There is an unresolved Bulins error: … Are you sure
+you want to save the policy with the error unresolved?" (`Cancel` keeps the
+form and highlights the error, `Yes, save anyway` sends the policy and logs
+the decision to `network.log`). The walk-in auto-save never answers that
+question itself: with an unresolved error it reveals the pre-filled form with
+the error instead of submitting. A `number` error resolves itself once the three
+numbers are in the form in their own shapes; any other stays until dismissed.
+
+The flow-info window (an email or a broker request) mirrors the visit's rows and
+the non-Turk tick; errors are always in the portal page's error box and on the
+form.
 
 ## The rules
 
@@ -257,9 +304,18 @@ the policy is not issued through Bulins.
   once ("Полица / Бланка №"), and its download has been seen naming the
   sticker / payment slip like the policy (`BG_02_ FI<number>.pdf`): the shape is
   what decides the field, so a 6-digit value never becomes a policy number and
-  the two fields can never hold the same value. A portal value that does not fit
-  its field never replaces a good one; it is outlined (or left out) and written
-  to `network.log`.
+  the two fields can never hold the same value. **A value in the wrong shape is
+  not taken at all** - from the portal record (`extractInsuranceRecord`), from a
+  remembered edit (`mergeRememberedInputs`), from the form's pre-fill
+  (`bulinsPrefillValues`), from the PDFs (`pdfFields`) or into the portal's own
+  fields (`runFill`) - and the worker is told instead of the value silently
+  landing in the wrong box. A **VIN** (17 letters/digits) is never a number:
+  `stickerNumberFromText` needs a 6-digit run to stand alone (so the last six
+  digits of a VIN printed on the sheet are not a blank), a spaced VIN is removed
+  before the plate is read, a shared "Полица / Бланка №" label yields no guessed
+  target, and short keywords ("vin", "вид", "име", …) must match a whole word.
+  A portal value that does not fit its field never replaces a good one; it is
+  outlined (or left out) and written to `network.log`.
 * **The broker's own files never come back to them.** The registration
   certificate is printed and viewed; the attachments are the policy/invoice PDFs
   the portal downloads to the Desktop. Both an email and a broker request use
@@ -315,10 +371,10 @@ values are typed into the portal, then merged into our form, and the scan image
 is deleted only after the policy is saved). Both open the portal in the same
 `walkin` mode and both end in the same form. When the portal cannot open, both
 fall back to the in-app form; the scanned one hands its OCR values over instead
-of losing them. The paper copies are the same two PDFs through the same flow
-watch: they are printed as soon as the portal downloads them, while the worker
-is still on the saved page, and the form that follows attaches to that watch
-and receives the numbers it read.
+of losing them. The invoice is printed through the same flow watch - never the
+policy PDF - as soon as the portal downloads it, while the worker is still on
+the saved page, and the form that follows attaches to that watch and receives
+the numbers it read.
 
 ## Broker requests
 
@@ -379,8 +435,8 @@ offers it again. Every step is written to `logs/scans.log`.
 
 | File | Role |
 | --- | --- |
-| `src/bulins.js` | the view: open/close, the saved page, downloads, completion, the injected bar and the fill pass |
-| `src/bulinsFields.js` | the keyword tables, the overlay (bar, walk-in panel, completion button, non-Turk tick, suggestions/seats dropdowns, auto-login, error watcher) and the script typed into the portal |
+| `src/bulins.js` | the view: open/close, the saved page, downloads, completion, the injected bar and the fill pass, the visit's error list (`noteError`, the error log, the broadcast to the form) |
+| `src/bulinsFields.js` | the keyword tables, the overlay (bar, walk-in panel, completion button, error box, non-Turk tick, suggestions/seats dropdowns, auto-login, error watcher) and the script typed into the portal |
 | `src/bulinsScrape.js` | one page -> our fields by the portal's own control names, the remembered worker edits, and a visit's pages folded into one record |
 | `src/bulinsPrice.js` | the walk-in charge shown on the saved-page banner (branch tariff + non-Turk) |
 | `src/bulinsSeries.js` | the blank series ("Серия:") last used, per branch |

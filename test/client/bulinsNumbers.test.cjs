@@ -150,6 +150,29 @@ check("a record with no numbers gives nothing", () => {
   eq(runValues(null).values, {}, "null record");
 });
 
+check("a VIN under a number key is never prefilled", () => {
+  // The portal's shared "Полица / Бланка №" label can put a VIN under a number
+  // key in the record: it must never reach the form's box.
+  const { values, logged } = runValues({
+    PolicyNumber: "WVWZZZ1JZ3W386752",
+    BlancNumber: "175973",
+  });
+  eq(values, { BlancNumberInput: "175973" }, "only the real blank number");
+  ok(
+    logged.some((line) => line.includes("does not fit")),
+    "the rejected VIN is logged"
+  );
+
+  const both = runValues({ PolicyNumber: "WVWZZZ1JZ3W386752" });
+  eq(both.values, {}, "a VIN alone fills nothing");
+
+  const fitted = runValues({
+    PolicyNumber: "26 192 158",
+    BlancNumber: "175 973",
+  });
+  eq(fitted.values, { PolicyNumberInput: "26192158", BlancNumberInput: "175973" }, "real numbers still fit");
+});
+
 // --- wiring: the same rule is applied at every hand-off ---------------------
 
 check("the form only writes a number that fits its field", () => {
@@ -175,6 +198,18 @@ check("the form only writes a number that fits its field", () => {
   ok(
     restore.includes("!numberValueFitsInput(id, value)"),
     "a draft number that does not fit is not restored"
+  );
+  ok(
+    FORM.includes("function bulinsRejectedNumbers("),
+    "a rejected number is collected for the worker"
+  );
+  ok(
+    fnBody(FORM, "applyBulinsPrefill").includes("reportRejectedBulinsNumbers(record)"),
+    "the prefill reports it instead of dropping it silently"
+  );
+  ok(
+    fnBody(FORM, "applyBulinsResult").includes("reportRejectedBulinsNumbers(record)"),
+    "the portal result reports it too"
   );
 });
 

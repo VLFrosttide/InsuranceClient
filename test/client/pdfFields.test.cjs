@@ -279,6 +279,47 @@ function pagePdf({ content, pageResources = "/Font << /F1 5 0 R >>", compressed 
     eq(stickerNumberFromText("СТИКЕР 26192158 831830482 175973 175973"), "175973", "only the 6-digit one");
   });
 
+  await check("the last six digits of a VIN are never the blank number", () => {
+    // A VIN very often ends in six digits ("...W386752"). Without the token
+    // boundaries that tail counted as a 6-digit blank candidate - printed four
+    // times it beat the real blank, which is printed three times.
+    eq(
+      stickerNumberFromText(
+        "СТИКЕР WVWZZZ1JZ3W386752 WVWZZZ1JZ3W386752 WVWZZZ1JZ3W386752"
+      ),
+      null,
+      "only the VIN's digits"
+    );
+    eq(
+      stickerNumberFromText(
+        "СТИКЕР 175973 175973 175973 WVWZZZ1JZ3W386752 WVWZZZ1JZ3W386752 WVWZZZ1JZ3W386752 WVWZZZ1JZ3W386752"
+      ),
+      "175973",
+      "the real blank wins over the VIN"
+    );
+  });
+
+  await check("a VIN printed in groups is not a plate", () => {
+    eq(
+      carNumberFromText("WVWZZZ1J Z3W386752 WVWZZZ1J Z3W386752 WVWZZZ1J Z3W386752"),
+      null,
+      "a spaced VIN"
+    );
+    eq(
+      carNumberFromText("WVWZZZ1J-Z3W386752 WVWZZZ1J-Z3W386752"),
+      null,
+      "a hyphenated VIN"
+    );
+  });
+
+  await check("the printed policy number stops at its own digits", () => {
+    eq(
+      policyNumberFromText("BG/02/FI26192158WVWZZZ1JZ3W386752"),
+      "26192158",
+      "no VIN glued after the number"
+    );
+  });
+
   // --- whole-document rules -------------------------------------------------
 
   await check("the policy PDF gives the policy and car number, never a blank", () => {

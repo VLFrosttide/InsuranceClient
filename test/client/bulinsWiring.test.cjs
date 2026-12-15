@@ -924,9 +924,13 @@ check("printing starts while the walk-in is still on the portal", () => {
     "no DesktopPdfFields is sent while the dashboard is under the view"
   );
   ok(
-    MAIN.includes("watch.printedCount >= 2 &&") &&
-      MAIN.includes("watch.flow !== true"),
+    MAIN.includes("watch.flow !== true") &&
+      MAIN.includes("if (watch.foundPolicy && watch.foundOther) {"),
     "a flow watch is kept for the form that follows"
+  );
+  ok(
+    MAIN.includes("desktopPdfShouldPrint(entry.name)"),
+    "only the invoice (the non-BG file) is ever printed"
   );
   ok(
     MAIN.includes("DesktopPdfWatch.flow = true"),
@@ -1265,6 +1269,70 @@ check("an email or a request shows its info in the flow-info window, not on the 
     "and so does the broker's message"
   );
   ok(COMMON.includes('"bulinsScan.valuesTitle"'), "the rows heading is translated");
+});
+
+check("every Bulins error is caught, shown on the portal page and listed on the form", () => {
+  // The controller keeps the visit's errors, logs them, broadcasts them and
+  // redraws the portal page's error box.
+  for (const method of [
+    "errorList()",
+    "rememberError(",
+    "writeErrorLog(",
+    "publishErrors()",
+    "noteError(",
+    "noteReportedError(",
+    "dismissError(",
+  ]) {
+    ok(BULINS.includes(method), `the controller has ${method}`);
+  }
+  ok(BULINS.includes('wc.send("BulinsErrors", list)'), "the view is sent the list");
+  ok(BULINS.includes("errors: this.errorList()"), "the overlay payload carries the errors");
+  ok(BULINS.includes("context.errors = this.errorList()"), "the close hand-off carries them");
+  ok(BULINS.includes("this.onErrors(list)"), "the app pages get the same list");
+  ok(MAIN.includes("onErrors: (list) => BroadcastToWindows(\"BulinsErrors\", list)"), "main broadcasts it");
+  ok(MAIN.includes('ipcMain.on("BulinsReportError"'), "an error the page caught reaches main");
+  ok(MAIN.includes('ipcMain.on("BulinsDismissError"'), "a dismissal reaches main");
+  ok(VIEW_PRELOAD.includes('ipcRenderer.send("BulinsReportError"'), "the page's bridge reports errors");
+  ok(VIEW_PRELOAD.includes('ipcRenderer.send("BulinsDismissError"'), "and dismissals");
+  ok(PRELOAD.includes("OnBulinsErrors"), "the form listens for the list");
+
+  // The sources that used to be console-only now feed noteError.
+  for (const kind of ['"portal-error"', '"page-load"', '"view-crash"', '"download"', '"scrape"', '"overlay"', '"login"', '"complete"']) {
+    ok(BULINS.includes(kind), `the ${kind} error is recorded`);
+  }
+  ok(FIELDS.includes('id = "errorBox"'), "the overlay draws an error box");
+  ok(FIELDS.includes("renderErrors"), "the box is rendered from the payload");
+  ok(FIELDS.includes("window.bulinsBridge.dismissError"), "Dismiss reaches the app");
+  ok(FIELDS.includes("reportBulinsError"), "the page can report its own errors");
+
+  // The form: the list, the panel, the "save anyway" question, the auto-save
+  // guard, and the missing policy number message.
+  ok(FORM.includes("function setupBulinsErrorWatch()"), "the form watches the list");
+  ok(FORM.includes("OnBulinsErrors"), "it subscribes to the main process");
+  ok(FORM.includes("function renderBulinsErrorPanel()"), "it draws the panel");
+  ok(FORM.includes('id: "BulinsErrorPanel"'), "above the Save button");
+  ok(FORM.includes("function unresolvedBulinsErrors()"), "and knows what is unresolved");
+  const submit = FORM.slice(FORM.indexOf('InsuranceForm.addEventListener("submit"'));
+  ok(submit.includes("unresolvedBulinsErrors()"), "saving checks the unresolved errors");
+  ok(submit.includes("appConfirm("), "and asks before saving with one");
+  ok(submit.includes('t("bulins.errorConfirm")'), "with the confirmation wording");
+  ok(submit.includes('confirmLabel: t("bulins.errorSaveAnyway")'), "and a clear 'save anyway'");
+  const auto = FORM.slice(FORM.indexOf("function setupAutoSave()"));
+  ok(auto.includes("unresolvedBulinsErrors()"), "the auto-save stops with an unresolved error");
+  ok(auto.includes('reportBulinsError(\n            "policy-number"'), "a saved policy without a number is named");
+  ok(FORM.includes("function reportMissingPolicyNumberIfIssued("), "the missing policy number is caught");
+  ok(COMMON.includes('"bulins.noPolicyNumber"'), "and its message exists");
+  ok(BOARD.includes("errors: Array.isArray(context.errors) ? context.errors : []"), "the dashboard hands the errors to the form");
+  ok(
+    BOARD.includes("throw new Error(t(\"add.policyNumberRequired\"))"),
+    "the edit dialog refuses to blank a border policy's number"
+  );
+  const html = read("renderer/AddInsurance/AddInsurance.css");
+  ok(html.includes(".bulins-errors"), "the form's error card is styled");
+  for (const key of ["bulins.errorsTitle", "bulins.errorHint", "bulins.errorConfirm", "bulins.errorSaveAnyway"]) {
+    const hits = COMMON.split(`"${key}"`).length - 1;
+    ok(hits >= 2, `${key} must exist in English and Bulgarian`);
+  }
 });
 
 console.log(`\nbulinsWiring: ${passed} passed, ${failed} failed`);

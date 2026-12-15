@@ -46,7 +46,7 @@ import {
   desktopPdfAlreadyHandled,
   desktopPdfBelongsToForm,
   desktopPdfIdentity,
-  desktopPdfPrintOrder,
+  desktopPdfShouldPrint,
 } from "./desktopPdfWatch.js";
 import { API } from "./config.js";
 const { autoUpdater } = electronUpdater;
@@ -1136,18 +1136,23 @@ ipcMain.handle("WsHandshakeProbe", () => probeWsHandshake());
 // the modification time instead — either would make a fresh PDF look old and
 // leave it on the Desktop forever.
 //
-// Email mode: both PDFs are pushed to the form at once and deleted from the
-// Desktop; the policy PDF ("BG_02_ FI<policy>.pdf") is uploaded but never
-// auto-printed - an email card only ever prints invoices (the payment slip),
-// never the policy itself. The watcher stops once it has collected both files.
+// Only the invoice (the payment slip, the PDF NOT named like the policy) is
+// ever auto-printed, in every mode. The policy PDF ("BG_02_ FI<policy>.pdf") is
+// read for its numbers and uploaded/attached where the flow has attachments,
+// but it is never sent to the printer: an email card, a broker request and a
+// walk-in all get a paper copy of the invoice only (see desktopPdfShouldPrint
+// in ./desktopPdfWatch.js).
 //
-// Walk-in mode: both PDFs get a paper copy - the policy first, the invoice
-// after it, whichever of the two was downloaded first (QueueWalkInPrint holds
-// an invoice until the policy is in the print queue, for at most
-// WalkInPolicyWaitMs) - and each Desktop file is deleted only after its print
-// has settled - printed, cancelled or failed - so a file this watch took over
-// is never left behind.
-let DesktopPdfWatch = null; // { mode, sinceMs, timer, existing, emitted, sizes, foundPolicy, foundOther, foundCount, printedCount, pendingPrints, policyWaitTimer, fields }
+// Email / request mode: both PDFs are pushed to the form at once and deleted
+// from the Desktop; only the invoice is queued for printing. The watcher stops
+// once it has collected both files.
+//
+// Walk-in mode: the invoice gets a paper copy and its Desktop file is deleted
+// only after that print has settled - printed, cancelled or failed - so a file
+// this watch took over is never left behind. The policy PDF still fills the
+// form's numbers and drives the "both PDFs are downloaded" completion button,
+// then its Desktop file is removed.
+let DesktopPdfWatch = null; // { mode, sinceMs, timer, existing, emitted, sizes, foundPolicy, foundOther, fields }
 
 function DesktopPdfDirectory() {
   try {
@@ -1261,18 +1266,14 @@ function StopDesktopPdfWatch() {
   watch.stopping = true;
   if (watch.timer) clearInterval(watch.timer);
   watch.timer = null;
-  if (watch.policyWaitTimer) {
-    clearTimeout(watch.policyWaitTimer);
-    watch.policyWaitTimer = null;
-  }
 
-  // A walk-in's paper copies are the whole point of its flow: both PDFs were
+  // A walk-in's invoice copy is the whole point of its flow: both PDFs were
   // downloaded while the portal was still open, so they are already on the
   // Desktop when the form starts its watch - and the worker may save before the
   // next one-second poll. One last pass queues whatever the last poll did not
-  // see. For a walk-in it only reads stats and queues prints (no `await`), so
-  // the files are picked up before the watch is dropped: do not add an await
-  // before QueueWalkInPrint in that branch.
+  // see. For a walk-in it only reads stats and queues the print (no `await`),
+  // so the file is picked up before the watch is dropped: do not add an await
+  // before the invoice's print in that branch.
   if (watch.mode === "walkin") {
     LogPrint("[DesktopPdfWatch]", "Final scan before the watch stops.");
     try {
@@ -1298,21 +1299,8 @@ function StopDesktopPdfWatch() {
     }
   }
 
-  // The final pass may have started the invoice's wait timer: there is no next
-  // poll to release it, so its job is handed over below.
-  if (watch.policyWaitTimer) {
-    clearTimeout(watch.policyWaitTimer);
-    watch.policyWaitTimer = null;
-  }
-
-  // Walk-in invoices still held for the policy must not be dropped when the
-  // watch ends (the worker may save and close the form seconds after the
-  // downloads): hand them to the print queue now. There is no watch left to
-  // count them, so the queue just prints and deletes them.
-  const held = watch.pendingPrints;
   DesktopPdfWatch = null;
   LogPrint("[DesktopPdfWatch]", `Stopped (${watch.mode} mode).`);
-  if (held && held.length) EnqueueWalkInPrints(held, null);
 }
 
 // Give up loading a document for printing after this long (did-finish-load
@@ -1678,6 +1666,17 @@ function SendDesktopPdfFields(watch, filename, bytes) {
       (Object.keys(found).length ? `; kept ${describe(found)}` : "") +
       (rejected.length ? `; rejected ${rejected.join(", ")}` : "")
   );
+  // A value that was read out of a PDF but does not fit its field is a number
+  // problem the worker should see (the visit's error box / the form's list),
+  // never a silent drop: a number in the wrong shape usually comes from a mis-read
+  // PDF or a value from another document.
+  if (rejected.length && bulins) {
+    bulins.noteError(
+      "number",
+      `The PDF "${filename}" carried a number that does not fit its field.`,
+      rejected.join(", ")
+    );
+  }
   if (!Object.keys(found).length) return;
 
   console.log(`[DesktopPdfWatch] "${filename}" -> ${describe(found)}`);
@@ -1723,10 +1722,11 @@ async function ScanDesktopPdfsOnce({ final = false } = {}) {
 
     const filePath = path.join(dir, entry.name);
 
-    // The policy PDF ("BG_02_ FI<policy>.pdf") is auto-attached like every
-    // other PDF, but it is never auto-printed for an email card: there only the
-    // invoice (the payment slip) gets a paper copy. `/^BG_02_\s*FI/i` lives in
-    // pdfFields.js as policyPdfName so this and the field reader cannot drift.
+    // The policy PDF ("BG_02_ FI<policy>.pdf") is attached like every other PDF,
+    // but it is never auto-printed in any mode: only the invoice (the payment
+    // slip, the non-BG file) gets a paper copy. `/^BG_02_\s*FI/i` lives in
+    // pdfFields.js as policyPdfName so this and the field reader cannot drift;
+    // desktopPdfShouldPrint in ./desktopPdfWatch.js is the print rule itself.
     const isPolicyPdf = policyPdfName(entry.name);
 
     let stat;
@@ -1783,7 +1783,6 @@ async function ScanDesktopPdfsOnce({ final = false } = {}) {
     const base64 = bytes.toString("base64");
 
     watch.emitted.set(filePath, identity);
-    watch.foundCount += 1;
     if (isPolicyPdf) {
       watch.foundPolicy = true;
     } else {
@@ -1810,27 +1809,37 @@ async function ScanDesktopPdfsOnce({ final = false } = {}) {
     SendDesktopPdfFields(watch, entry.name, bytes);
 
     if (isWalkIn) {
-      // Walk-ins are print-only: nothing is attached to the form. Every PDF
-      // downloaded for the visit gets a paper copy - the policy first, the
-      // invoice after it, however the two arrived (QueueWalkInPrint) - and the
-      // Desktop file is kept until that print has settled (see the print queue
-      // below), so the source is still there if the print fails. A copy that did
-      // come out deletes its file; one that did not is moved into the "not
-      // printed" folder, so nothing is left on the Desktop either way.
-      QueueWalkInPrint(watch, {
-        base64,
-        filename: entry.name,
-        filePath,
-        isPolicy: isPolicyPdf,
-      });
+      // Walk-ins are print-only: nothing is attached to the form. Only the
+      // invoice (the non-policy PDF) gets a paper copy; the policy PDF is read
+      // for its numbers and removed from the Desktop. A printed copy keeps its
+      // Desktop source until its print has settled (see the print queue below),
+      // so the source is still there if the print fails: a copy that did come
+      // out deletes its file; one that did not is moved into the "not printed"
+      // folder, so nothing is left on the Desktop either way.
+      if (desktopPdfShouldPrint(entry.name)) {
+        enqueueDesktopPrint(base64, entry.name, {
+          filePath,
+          deleteAfterPrint: true,
+        });
+      } else {
+        // Not awaited: this branch must stay synchronous so the final pass
+        // queues the invoice before the watch is dropped (see
+        // StopDesktopPdfWatch).
+        void DeleteDesktopPdfFile(filePath);
+      }
 
       // Both downloads are in hand: stop polling so unrelated PDFs saved to
-      // the Desktop are not picked up. The watcher stays alive (without a
-      // timer) until both print jobs settle, which is when it is stopped. The
-      // final pass keeps going, so nothing that landed late is left behind.
-      if (!final && watch.foundCount >= 2) {
-        if (watch.timer) clearInterval(watch.timer);
-        watch.timer = null;
+      // the Desktop are not picked up. The final pass keeps going, so nothing
+      // that landed late is left behind. A flow watch stays alive (without a
+      // timer) until the form attaches and takes it over - it still holds the
+      // values read out of the PDFs; a form's own watch stops at once.
+      if (watch.foundPolicy && watch.foundOther) {
+        if (watch.flow !== true) {
+          StopDesktopPdfWatch();
+        } else if (!final) {
+          if (watch.timer) clearInterval(watch.timer);
+          watch.timer = null;
+        }
         break;
       }
       continue;
@@ -1849,125 +1858,23 @@ async function ScanDesktopPdfsOnce({ final = false } = {}) {
       });
     }
 
-    // An email card only prints invoices: the policy PDF is attached and
-    // uploaded, never auto-printed, so only the payment slip gets a paper copy.
-    if (isPolicyPdf) {
-      // A PDF that was just downloaded is often still locked for a moment, so the
-      // delete retries instead of leaving the file on the Desktop.
-      await DeleteDesktopPdfFile(filePath);
-    } else {
+    // Only the invoice is auto-printed: the policy PDF is attached and
+    // uploaded, never sent to the printer.
+    if (desktopPdfShouldPrint(entry.name)) {
       enqueueDesktopPrint(base64, entry.name, {
         filePath,
         deleteAfterPrint: true,
       });
+    } else {
+      // A PDF that was just downloaded is often still locked for a moment, so the
+      // delete retries instead of leaving the file on the Desktop.
+      await DeleteDesktopPdfFile(filePath);
     }
 
     if (watch.foundPolicy && watch.foundOther) {
       StopDesktopPdfWatch();
       break;
     }
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Walk-in print order
-// ---------------------------------------------------------------------------
-// A walk-in gets two paper copies: the policy ("BG_02_ FI<policy>.pdf") and the
-// invoice (the payment slip, named after the upload id). The policy must always
-// be the first sheet printed, but the tool downloads the two files in no
-// guaranteed order and the queue starts a job as soon as it is handed one - so
-// an invoice that arrives first is held here until the policy PDF is queued (or
-// WalkInPolicyWaitMs passes), and only then handed to the queue after it.
-//
-// Holding an invoice cannot lose it: its Desktop file is left untouched until
-// the job is queued, and a watch that ends while an invoice is still held (the
-// worker saved and closed the form) flushes it from StopDesktopPdfWatch.
-const WalkInPolicyWaitMs = 15 * 1000;
-
-// Queue one PDF downloaded for a walk-in, policy first. `job` is
-// { base64, filename, filePath, isPolicy }.
-function QueueWalkInPrint(watch, job) {
-  if (!watch || !job || !job.base64) return;
-
-  // The policy goes straight into the queue: it is first by definition. An
-  // invoice that has been waiting for it may follow now.
-  if (job.isPolicy) {
-    enqueueDesktopPrint(job.base64, job.filename, {
-      filePath: job.filePath,
-      deleteAfterPrint: true,
-      onSettled: () => CountWalkInPrint(watch),
-    });
-    FlushWalkInPrints(watch);
-    return;
-  }
-
-  watch.pendingPrints.push(job);
-
-  // The policy is already in hand (queued, printing or printed): the invoice
-  // can be queued after it.
-  if (watch.foundPolicy) {
-    FlushWalkInPrints(watch);
-    return;
-  }
-
-  // The policy may still be downloading: give it until WalkInPolicyWaitMs
-  // before printing the invoice on its own, so a missing policy can only delay
-  // the copy, never lose it.
-  if (watch.policyWaitTimer) return;
-  watch.policyWaitTimer = setTimeout(() => {
-    watch.policyWaitTimer = null;
-    if (watch !== DesktopPdfWatch) return;
-    if (!watch.foundPolicy) {
-      console.warn(
-        `[DesktopPdfWatch] The policy PDF did not arrive within ` +
-          `${WalkInPolicyWaitMs / 1000}s; printing the invoice without it.`
-      );
-    }
-    FlushWalkInPrints(watch);
-  }, WalkInPolicyWaitMs);
-}
-
-// Hand every held walk-in print to the queue, policy first.
-function FlushWalkInPrints(watch) {
-  if (!watch || !watch.pendingPrints || !watch.pendingPrints.length) return;
-  if (watch.policyWaitTimer) {
-    clearTimeout(watch.policyWaitTimer);
-    watch.policyWaitTimer = null;
-  }
-  EnqueueWalkInPrints(watch.pendingPrints.splice(0), watch);
-}
-
-// Queue walk-in jobs in print order (desktopPdfPrintOrder puts the policy
-// first). `watch` is null when the watch that collected the jobs is already
-// gone - the copies are still printed and their Desktop files deleted, there is
-// simply nothing left to count them for.
-function EnqueueWalkInPrints(jobs, watch) {
-  for (const job of desktopPdfPrintOrder(jobs)) {
-    enqueueDesktopPrint(job.base64, job.filename, {
-      filePath: job.filePath,
-      deleteAfterPrint: true,
-      onSettled: watch ? () => CountWalkInPrint(watch) : null,
-    });
-  }
-}
-
-// Count one finished paper copy (printed, cancelled or failed) for the walk-in
-// that queued it and stop the watcher once both copies are done. Only a print
-// for the watch that queued it counts: the form may have been closed and
-// reopened (a new walk-in watch) while an older job was still being handed to
-// the printer.
-function CountWalkInPrint(watch) {
-  if (watch !== DesktopPdfWatch || watch.mode !== "walkin") return;
-  watch.printedCount += 1;
-  // A flow watch is kept until the form takes it over: it still holds the
-  // values read out of the PDFs, which the form needs when it loads. The same
-  // goes for a form's own watch lent to a visit ("Bulins →").
-  if (
-    watch.printedCount >= 2 &&
-    watch.attached !== false &&
-    watch.flow !== true
-  ) {
-    StopDesktopPdfWatch();
   }
 }
 
@@ -1981,7 +1888,7 @@ function CountWalkInPrint(watch) {
 // dismissed) the job is never retried on its own, so the print window cannot
 // pop up again after the worker has already moved on. A missing copy is
 // reprinted on demand with the Print button.
-let DesktopPrintQueue = []; // { base64, filename, filePath, deleteAfterPrint, onSettled }
+let DesktopPrintQueue = []; // { base64, filename, filePath, deleteAfterPrint }
 let DesktopPrintRunning = false;
 
 function enqueueDesktopPrint(base64, filename, options = {}) {
@@ -1994,9 +1901,6 @@ function enqueueDesktopPrint(base64, filename, options = {}) {
   if (queued) {
     if (options.filePath && !queued.filePath) queued.filePath = options.filePath;
     if (options.deleteAfterPrint === true) queued.deleteAfterPrint = true;
-    if (typeof options.onSettled === "function" && !queued.onSettled) {
-      queued.onSettled = options.onSettled;
-    }
     return;
   }
   // One line per paper copy in the print log: the outcome line (PrintDocument)
@@ -2005,11 +1909,9 @@ function enqueueDesktopPrint(base64, filename, options = {}) {
   DesktopPrintQueue.push({
     base64,
     filename,
-    // Walk-in jobs keep the Desktop source around until this print settles.
+    // The invoice keeps the Desktop source around until this print settles.
     filePath: options.filePath || "",
     deleteAfterPrint: options.deleteAfterPrint === true,
-    onSettled:
-      typeof options.onSettled === "function" ? options.onSettled : null,
   });
   drainDesktopPrintQueue();
 }
@@ -2061,19 +1963,6 @@ async function drainDesktopPrintQueue() {
           }
         } else {
           await KeepUnprintedPdf(job.filePath);
-        }
-      }
-
-      // Lets the walk-in watcher count finished prints and stop itself once
-      // both paper copies are done.
-      if (job.onSettled) {
-        try {
-          job.onSettled(result);
-        } catch (err) {
-          console.error(
-            `[DesktopPdfWatch] Print callback threw for "${job.filename}":`,
-            err
-          );
         }
       }
     }
@@ -2344,10 +2233,10 @@ function CreateDesktopPdfWatch({ mode, sinceMs, flow = false, attached = true } 
   DesktopPdfWatch = {
     mode,
     sinceMs: since,
-    // A "flow" watch belongs to the portal visit: it prints a walk-in's two
-    // PDFs while the worker is still on the site. `attached` stays false until
-    // the form loads and takes the same watch over (StartDesktopPdfWatch), so
-    // the values read out of the PDFs are kept for it.
+    // A "flow" watch belongs to the portal visit: it prints a walk-in's invoice
+    // while the worker is still on the site. `attached` stays false until the
+    // form loads and takes the same watch over (StartDesktopPdfWatch), so the
+    // values read out of the PDFs are kept for it.
     flow: flow === true,
     attached: attached !== false,
     timer: setInterval(ScanDesktopPdfs, 1000),
@@ -2365,12 +2254,6 @@ function CreateDesktopPdfWatch({ mode, sinceMs, flow = false, attached = true } 
     stopping: false,
     foundPolicy: false,
     foundOther: false,
-    foundCount: 0,
-    printedCount: 0,
-    // Walk-in paper copies waiting for the policy PDF and the timer that
-    // releases them if it never arrives (see QueueWalkInPrint).
-    pendingPrints: [],
-    policyWaitTimer: null,
     // Values read out of the PDFs for the add-insurance form; each is sent to
     // the renderer once, the first time it is found (see SendDesktopPdfFields).
     fields: {},
@@ -2388,7 +2271,7 @@ function CreateDesktopPdfWatch({ mode, sinceMs, flow = false, attached = true } 
 }
 
 // The portal has just confirmed the policy (BorderStatusStep-Save.isc). For a
-// walk-in, the two PDFs must come out while the worker is still on the site, so
+// walk-in, the invoice must come out while the worker is still on the site, so
 // the Desktop watch starts here - before the links are clicked. The snapshot is
 // taken now, on the saved page, so a preview PDF downloaded earlier is not
 // mistaken for the issued policy.
@@ -2425,10 +2308,11 @@ function StartWalkInFlowPrintWatch(info) {
 
 ipcMain.handle("StartDesktopPdfWatch", (event, sinceMs, options) => {
   const opts = options && typeof options === "object" ? options : {};
-  // Three modes: a walk-in prints both PDFs and keeps nothing; an email policy
-  // and a broker request attach both PDFs and print only the invoice. "request"
-  // is its own mode (not "email") so the two can drift apart later without one
-  // changing the other (see ScanDesktopPdfsOnce).
+  // Three modes: all of them print only the invoice (never the policy PDF); a
+  // walk-in keeps nothing and attaches nothing, while an email policy and a
+  // broker request attach both PDFs to the form. "request" is its own mode (not
+  // "email") so the two can drift apart later without one changing the other
+  // (see ScanDesktopPdfsOnce).
   const mode =
     opts.mode === "walkin" ? "walkin" : opts.mode === "request" ? "request" : "email";
   const since = Number(sinceMs) || Date.now();
@@ -2436,7 +2320,7 @@ ipcMain.handle("StartDesktopPdfWatch", (event, sinceMs, options) => {
   const current = DesktopPdfWatch;
   if (current && current.flow === true && mode === "walkin") {
     // The visit's own watch is already printing. Attach the form to it instead
-    // of starting a second watch (which would print the same files again) and
+    // of starting a second watch (which would print the same invoice again) and
     // hand it the values already read out of the two PDFs.
     current.attached = true;
     current.sinceMs = Math.min(Number(current.sinceMs) || since, since);
@@ -3076,6 +2960,9 @@ const SetupBulins = () => {
       // The window belongs to the visit: the form under it is back in view.
       CloseEmailInfoWindow();
     },
+    // The visit's error list: every page (the form, the dashboard) lists the
+    // same errors the portal page shows in its error box.
+    onErrors: (list) => BroadcastToWindows("BulinsErrors", list),
     // The portal's "policy saved" page: a walk-in's two PDFs are printed from
     // there, while the worker is still on the site.
     onSavedPage: (info) => StartWalkInFlowPrintWatch(info),
@@ -3165,6 +3052,13 @@ const SetupBulins = () => {
   ipcMain.on("BulinsAutoLoginStarted", () => bulins.noteAutoLoginStarted());
   // The portal's own .NET error, written to bulins-errors.log.
   ipcMain.on("BulinsPageError", (event, payload) => bulins.notePageError(payload));
+  // An error the injected page caught itself (a script error, a number that
+  // was not typed because it does not fit its box): shown in the error box.
+  ipcMain.on("BulinsReportError", (event, payload) =>
+    bulins.noteReportedError(payload)
+  );
+  // The worker dismissed one error (its "Dismiss" button in the error box).
+  ipcMain.on("BulinsDismissError", (event, id) => bulins.dismissError(id));
   // A "ФАЙЛ ЗА ПРИНТИРАНЕ" link on the saved page: downloaded through the
   // session's manager, straight to the Desktop.
   ipcMain.on("BulinsViewDownload", (event, url) => bulins.download(url));

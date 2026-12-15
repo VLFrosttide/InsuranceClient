@@ -151,6 +151,7 @@ export class BulinsController {
     onScraped,
     onClosed,
     onSavedPage,
+    onErrors,
     log,
     onOverlayState,
   }) {
@@ -172,6 +173,9 @@ export class BulinsController {
     // there, so the paper comes out while the worker is still on the site.
     this.onSavedPage =
       typeof onSavedPage === "function" ? onSavedPage : () => {};
+    // The visit's error list (see noteError): broadcast to the app's pages so
+    // the form shows the same errors the portal page does.
+    this.onErrors = typeof onErrors === "function" ? onErrors : () => {};
     // The rows/ticks the flow-info window mirrors after every fill pass and
     // non-Turk change (email and broker-request visits only; a walk-in has
     // its panel in the page).
@@ -197,6 +201,14 @@ export class BulinsController {
     // written here, with the URL, so the next occurrence can be traced.
     this.errorLogPath = path.join(app.getPath("userData"), "bulins-errors.log");
     this.reportedPageErrors = new Set();
+    // Everything that went wrong in this visit (see noteError): the portal's
+    // own .NET error page, a page that did not load, a PDF that did not
+    // download, a number that did not fit its box, a policy the portal saved
+    // without a policy number. Drawn in the portal page's error box, listed on
+    // the form (which asks before saving with one unresolved), and written to
+    // bulins-errors.log.
+    this.errors = [];
+    this.errorSeq = 0;
     // Client names/addresses the worker entered before (this PC only).
     this.suggestionsFile = path.join(
       app.getPath("userData"),
@@ -289,7 +301,133 @@ export class BulinsController {
       paymentType: this.paymentType,
       branch: this.branch,
       downloads: this.downloadSummary(),
+      errors: this.errorList(),
     };
+  }
+
+  // -------------------------------------------------------------------------
+  // The visit's errors
+  // -------------------------------------------------------------------------
+  /** The errors of this visit, since the oldest retained one (copies). */
+  errorList() {
+    return this.errors.map((entry) => ({ ...entry }));
+  }
+
+  // Store one error (a copy) and return `{ entry, isNew }`. The same error
+  // reported twice while it is still unresolved is kept once, so a retry loop
+  // or a re-drawn page cannot fill the list.
+  rememberError(kind, message, detail = "") {
+    const text = String(message == null ? "" : message).trim().slice(0, 500);
+    if (!text) return { entry: null, isNew: false };
+    const kindText = String(kind || "error").trim().slice(0, 40) || "error";
+    const detailText = String(detail == null ? "" : detail)
+      .trim()
+      .slice(0, 1500);
+    const existing = this.errors.find(
+      (entry) =>
+        !entry.resolved &&
+        entry.kind === kindText &&
+        entry.message === text &&
+        entry.detail === detailText
+    );
+    if (existing) return { entry: existing, isNew: false };
+    const wc = this.view && this.view.webContents;
+    const entry = {
+      id: `${Date.now()}-${++this.errorSeq}`,
+      at: new Date().toISOString(),
+      kind: kindText,
+      message: text,
+      detail: detailText,
+      url: wc && !wc.isDestroyed() ? wc.getURL() : "",
+      resolved: false,
+    };
+    this.errors.push(entry);
+    if (this.errors.length > 40) this.errors.shift();
+    return { entry, isNew: true };
+  }
+
+  /** One JSON line in bulins-errors.log for a caught error. */
+  writeErrorLog(entry) {
+    try {
+      fs.appendFileSync(
+        this.errorLogPath,
+        `${JSON.stringify({
+          at: entry.at,
+          source: entry.kind,
+          kind: entry.kind,
+          url: entry.url || "",
+          message: entry.message,
+          detail: entry.detail || "",
+        })}\n`,
+        "utf8"
+      );
+    } catch (err) {
+      console.error("[Bulins] Could not write the error log:", err);
+    }
+  }
+
+  /** Show the error list: in the portal page, on the app's pages, and in the log. */
+  publishErrors() {
+    const list = this.errorList();
+    try {
+      this.onErrors(list);
+    } catch (err) {
+      console.error("[Bulins] could not broadcast the errors:", err);
+    }
+    const wc = this.view && this.view.webContents;
+    if (wc && !wc.isDestroyed()) {
+      try {
+        wc.send("BulinsErrors", list);
+      } catch (err) {
+        // The page is gone: the list still reaches the form.
+      }
+      if (this.isOpen) void this.injectOverlay({ fill: false, ready: true });
+    }
+    return list;
+  }
+
+  /**
+   * A Bulins error, caught wherever it happened. Logged to bulins-errors.log,
+   * broadcast to the app's pages (the form lists it and asks before saving
+   * with it unresolved) and drawn in the portal page's error box.
+   */
+  noteError(kind, message, detail = "") {
+    const { entry, isNew } = this.rememberError(kind, message, detail);
+    if (!entry) return null;
+    if (isNew) {
+      this.writeErrorLog(entry);
+      console.error(
+        `[Bulins] error (${entry.kind}): ${entry.message}` +
+          (entry.detail ? ` - ${entry.detail}` : "")
+      );
+      this.publishErrors();
+    }
+    return entry;
+  }
+
+  /** An error reported by the injected page (a script error, a rejected value). */
+  noteReportedError(payload) {
+    if (!payload || typeof payload !== "object") return { ok: false };
+    const entry = this.noteError(
+      payload.kind || "error",
+      payload.message || "",
+      payload.detail || ""
+    );
+    return { ok: Boolean(entry), id: entry ? entry.id : "" };
+  }
+
+  /** The worker dismissed one error: it leaves the page/form, not the log. */
+  dismissError(id) {
+    const wanted = String(id || "");
+    let changed = false;
+    for (const entry of this.errors) {
+      if (entry && entry.id === wanted && !entry.resolved) {
+        entry.resolved = true;
+        changed = true;
+      }
+    }
+    if (changed) this.publishErrors();
+    return { ok: true, changed };
   }
 
   // The newest scrape of this session, as our insurance fields.
@@ -949,6 +1087,11 @@ export class BulinsController {
         this.clearCredentials(
           "the automatic login failed; credentials cleared."
         );
+        this.noteError(
+          "login",
+          "The saved Bulins login was refused. Sign in to Bulins again on this page.",
+          "The portal returned to its login page after the automatic login."
+        );
         // A failed auto-login must not leave an old auth cookie behind.
         void this.removeAuthCookies();
       }
@@ -965,20 +1108,20 @@ export class BulinsController {
   // confirmed the save AND both PDFs are here may finish.
   complete() {
     if (!this.isOpen) {
-      return { ok: false, error: "The Bulins view is not open." };
+      const error = "The Bulins view is not open.";
+      this.noteError("complete", "The policy could not be marked as completed.", error);
+      return { ok: false, error };
     }
     if (!this.issued) {
-      return {
-        ok: false,
-        error: "The policy has not been saved on the portal yet.",
-      };
+      const error = "The policy has not been saved on the portal yet.";
+      this.noteError("complete", "The policy could not be marked as completed.", error);
+      return { ok: false, error };
     }
     const summary = this.downloadSummary();
     if (summary.count < 2) {
-      return {
-        ok: false,
-        error: `The two PDFs are not downloaded yet (${summary.count}/2).`,
-      };
+      const error = `The two PDFs are not downloaded yet (${summary.count}/2).`;
+      this.noteError("complete", "The policy could not be marked as completed.", error);
+      return { ok: false, error };
     }
     this.completed = true;
     this.log(
@@ -1025,11 +1168,15 @@ export class BulinsController {
   download(url) {
     const wc = this.view && this.view.webContents;
     if (!wc || wc.isDestroyed()) {
-      return { ok: false, error: "The Bulins view is not open." };
+      const error = "The Bulins view is not open.";
+      this.noteError("download", "A policy PDF could not be downloaded.", error);
+      return { ok: false, error };
     }
     const target = String(url || "").trim();
     if (!/^https?:/i.test(target)) {
-      return { ok: false, error: "Not a web address." };
+      const error = "Not a web address.";
+      this.noteError("download", "A policy PDF could not be downloaded.", error);
+      return { ok: false, error };
     }
     if (this.requestedUrls.has(target) || this.seenUrls.has(target)) {
       return { ok: true, duplicate: true };
@@ -1039,7 +1186,9 @@ export class BulinsController {
       wc.downloadURL(target);
     } catch (err) {
       this.requestedUrls.delete(target);
-      return { ok: false, error: String((err && err.message) || err) };
+      const error = String((err && err.message) || err);
+      this.noteError("download", "A policy PDF could not be downloaded.", error);
+      return { ok: false, error };
     }
     this.log("[Bulins]", `asked the portal for ${target}`);
     return { ok: true };
@@ -1161,7 +1310,18 @@ export class BulinsController {
       }
 
       this.log("[Bulins]", `download of "${filename}" ended as "${state}".`);
-      if (!url || this.retriedUrls.has(url)) return;
+      if (!url || this.retriedUrls.has(url)) {
+        // The one retry is spent and the file is still not here: the worker
+        // must know, or the completion button simply never lights up.
+        if (state !== "completed") {
+          this.noteError(
+            "download",
+            `"${filename}" could not be downloaded (${state || "failed"}).`,
+            url || ""
+          );
+        }
+        return;
+      }
       // One retry: a dropped connection or a stray cancel must not leave the
       // visit without a PDF. The URL leaves `seenUrls` first, or the retry
       // would be treated as a duplicate and cancelled.
@@ -1172,6 +1332,11 @@ export class BulinsController {
         this.log("[Bulins]", `retrying "${filename}".`);
       } catch (err) {
         console.error("[Bulins] could not retry the download:", err);
+        this.noteError(
+          "download",
+          `"${filename}" could not be downloaded.`,
+          String((err && err.message) || err || "")
+        );
       }
     });
   }
@@ -1273,7 +1438,7 @@ export class BulinsController {
       // not echoed (it could contain personal data).
       this.handleConsoleMessage(message, sourceId || String(line || ""));
     });
-    wc.on("did-fail-load", (_event, errorCode, errorDescription, url) => {
+    wc.on("did-fail-load", (_event, errorCode, errorDescription, url, isMainFrame) => {
       console.error(
         `[Bulins] failed to load ${url} (${errorCode}${
           errorDescription ? ": " + errorDescription : ""
@@ -1281,6 +1446,17 @@ export class BulinsController {
       );
       // The error page can still host the overlay so the worker can return.
       this.injectOverlay({ fill: false, ready: false });
+      // A sub-frame failing, or a navigation the app itself replaced
+      // (ERR_ABORTED = -3), is not an error of the visit.
+      const aborted = Number(errorCode) === -3;
+      if (isMainFrame === false || aborted) return;
+      this.noteError(
+        "page-load",
+        `The Bulins page did not load (${errorCode}${
+          errorDescription ? ": " + errorDescription : ""
+        }).`,
+        String(url || "")
+      );
     });
     // Ctrl/Cmd+Shift+B closes the Bulins form - a fallback for pages where the
     // injected button cannot be shown.
@@ -1299,6 +1475,11 @@ export class BulinsController {
       console.error(
         "[Bulins] renderer gone:",
         (details && details.reason) || "unknown"
+      );
+      this.noteError(
+        "view-crash",
+        "The Bulins page stopped working and had to be closed.",
+        String((details && details.reason) || "unknown")
       );
       // A dead view must not keep `open` true for ever: a scan checks that flag
       // and would stay queued behind a window that can never be used again.
@@ -1339,7 +1520,9 @@ export class BulinsController {
   open(context) {
     const win = this.getWindow();
     if (!win || win.isDestroyed()) {
-      return { ok: false, error: "The main window is not available." };
+      const message = "The main window is not available.";
+      this.noteError("open", "The Bulins form could not be opened.", message);
+      return { ok: false, error: message };
     }
 
     this.context =
@@ -1411,6 +1594,7 @@ export class BulinsController {
     // portal's server-side draft is not abandoned by reloading the start page.
     if (!sameVisit) {
       this.lastSnapshots = [];
+      this.errors = [];
       this.issued = false;
       this.completed = false;
       this.issuedAt = 0;
@@ -1443,6 +1627,11 @@ export class BulinsController {
         : BULINS_START_URL;
     view.webContents.loadURL(targetUrl).catch((err) => {
       console.error("[Bulins] failed to open the portal page:", err);
+      this.noteError(
+        "page-load",
+        "The Bulins page could not be opened.",
+        String((err && err.message) || err || "")
+      );
     });
     view.webContents.focus();
     // A scan can start this flow by itself while the app is behind another
@@ -1484,6 +1673,9 @@ export class BulinsController {
     context.completed = this.completed;
     context.nonTurk = this.nonTurk;
     context.paymentType = this.paymentType;
+    // The errors this visit ended with, so the form can list them and ask
+    // before saving a policy with one unresolved.
+    context.errors = this.errorList().filter((entry) => !entry.resolved);
     // The series this policy was issued with becomes the branch's next default.
     // A missing key simply means this visit never touched the field; a value the
     // worker cleared was already forgotten by rememberInputs.
@@ -1506,6 +1698,9 @@ export class BulinsController {
       this.formSuppressed.clear();
       this.visitId = "";
       this.lastPageUrl = "";
+      // The context above carries the errors to the form; a finished visit
+      // starts the next one clean (the log keeps them all).
+      this.errors = [];
     }
   }
 
@@ -1584,6 +1779,7 @@ export class BulinsController {
       charge: this.chargeSummary(),
       payment: this.paymentType,
       series: this.currentSeries(),
+      errors: this.errorList(),
     });
     return wc
       .executeJavaScript(
@@ -1594,7 +1790,16 @@ export class BulinsController {
       )
       // The popup (email/request) mirrors the ✓/• marks the fill just set.
       .then(() => this.publishPanelState())
-      .catch(() => {});
+      .catch((err) => {
+        // The page cannot be reached (a dead view, a page still loading): the
+        // error is kept and shown on the form. Never re-entered from here - a
+        // failure that repeats is deduplicated by noteError.
+        this.noteError(
+          "overlay",
+          "The Bulins page could not be reached by the app.",
+          String((err && err.message) || err || "")
+        );
+      });
   }
 
   // True for the flows that show the rows in their own window instead of the
@@ -1671,7 +1876,13 @@ export class BulinsController {
     this.scrapeTimer = setTimeout(() => {
       this.scrapeTimer = null;
       if (!this.isOpen) return;
-      void this.scrape().catch(() => {});
+      void this.scrape().catch((err) => {
+        this.noteError(
+          "scrape",
+          "The Bulins page could not be read.",
+          String((err && err.message) || err || "")
+        );
+      });
     }, 300);
   }
 
@@ -1707,6 +1918,14 @@ export class BulinsController {
       console.error("[Bulins] Could not write the portal error log:", err);
     }
     console.error(`[Bulins] portal error (${source || "page"}) on ${pageUrl}: ${excerpt}`);
+    // The worker sees it too: the portal page shows its own .NET error with no
+    // way back, so the error box names it and the form lists it.
+    const { isNew } = this.rememberError(
+      "portal-error",
+      "The Bulins site showed an internal error (Object reference not set to an instance of an object).",
+      `${excerpt}${pageUrl ? ` (${pageUrl})` : ""}`
+    );
+    if (isNew) this.publishErrors();
     return true;
   }
 
@@ -1723,12 +1942,22 @@ export class BulinsController {
 
   handleConsoleMessage(message, sourceId) {
     const text = String(message || "");
-    if (!/object reference|not set to an instance|nullreference|изключение/i.test(text)) {
-      return;
-    }
     const wc = this.view && this.view.webContents;
     const url = wc && !wc.isDestroyed() ? wc.getURL() : "";
-    this.notePortalError("console", url, `${text} (${sourceId || ""})`);
+    if (/object reference|not set to an instance|nullreference|изключение/i.test(text)) {
+      this.notePortalError("console", url, `${text} (${sourceId || ""})`);
+      return;
+    }
+    // The portal's own uncaught script errors are the other half of "the site
+    // is broken": kept (deduplicated) so the next occurrence has a trace and the
+    // worker sees the page is not to be trusted.
+    if (/uncaught|is not defined|cannot read propert|null is not an object|undefined is not/i.test(text)) {
+      this.noteError(
+        "page-script",
+        `The Bulins page reported a script error: ${text.slice(0, 160)}`,
+        `${text} (${sourceId || ""})${url ? ` @ ${url}` : ""}`
+      );
+    }
   }
 
   async scrape() {
@@ -1740,6 +1969,11 @@ export class BulinsController {
       snapshot = await wc.executeJavaScript(SCRAPE_SCRIPT, true);
     } catch (err) {
       console.error("[Bulins] scrape failed:", err);
+      this.noteError(
+        "scrape",
+        "The Bulins page could not be read.",
+        String((err && err.message) || err || "")
+      );
       return null;
     }
     if (!snapshot || typeof snapshot !== "object") return null;

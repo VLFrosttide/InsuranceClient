@@ -573,10 +573,24 @@ export function policyNumberFromFilename(filename) {
 
 // Both PDFs print the policy number in full ("BG/02/FI26192158"), so the text
 // is a fallback for when the policy PDF was renamed or is missing. The office
-// code is cut off and only the number is kept.
+// code is cut off and only the digits of the number are kept - the number this
+// office issues is numeric, and stopping at the first non-digit means a value
+// glued after it (a VIN printed right behind it, say) can never be swallowed.
 export function policyNumberFromText(text) {
-  const match = String(text || "").match(/BG\s*\/\s*02\s*\/\s*FI\s*([0-9A-Z]+)/i);
+  const match = String(text || "").match(/BG\s*\/\s*02\s*\/\s*FI\s*([0-9]+)/i);
   return match ? match[1] : null;
+}
+
+// A VIN printed somewhere in the PDF, as one token or in groups ("WVW ZZZ 1JZ
+// 3W386752"). Its digits are never one of our numbers: a 17-character VIN very
+// often ends in six digits ("...W123456"), and without the token boundaries
+// that tail counted as a 6-digit blank candidate - the VIN's own digits could
+// become the blank (or a chunk of it the plate).
+const VIN_RUN =
+  /(?<![A-Z0-9])(?:[A-HJ-NPR-Z0-9][\s-]?){16}[A-HJ-NPR-Z0-9](?![A-Z0-9])/gi;
+
+function stripVins(text) {
+  return String(text || "").replace(VIN_RUN, " ");
 }
 
 // Bulgarian plates are written with letters that look like Cyrillic ones
@@ -621,7 +635,9 @@ const PLATE_GROUP_SHAPES = [
 
 export function carNumberFromText(text, options) {
   const requireRepeat = Boolean(options && options.requireRepeat);
-  const source = String(text || "");
+  // The VIN is removed first: it is letters and digits too, and printed in
+  // groups ("WVWZZZ1J Z3W386752") one of its parts would look like a plate.
+  const source = stripVins(text);
   const candidates = new Map();
 
   const record = (raw, joined) => {
@@ -675,13 +691,17 @@ export function carNumberFromText(text, options) {
 //   stickerNumberFromText("СТИКЕР ... 175973 ... 175973 ... 175973") -> "175973"
 //   stickerNumberFromText("policy 26192158")                        -> null
 export function stickerNumberFromText(text) {
-  const source = String(text || "");
+  const source = stripVins(text);
   // Only the sticker document carries this label; without it a 6-digit value
   // (an invoice row, an account fragment) could belong to anything.
   if (!/стикер|sticker/i.test(source)) return null;
 
   const candidates = new Map();
-  const valuePattern = /(?<![0-9.,])[0-9]{6}(?![0-9]|[.,][0-9])/g;
+  // The value must stand alone: a 6-digit run inside a longer number or code
+  // ("...W123456", a piece of a VIN, an IBAN) is never the blank. The old
+  // pattern allowed a preceding letter through, so the last six digits of a
+  // VIN were counted like a blank.
+  const valuePattern = /(?<![0-9A-Za-z.,])[0-9]{6}(?![0-9A-Za-z]|[.,][0-9])/g;
   for (const match of source.matchAll(valuePattern)) {
     const seen = candidates.get(match[0]);
     if (seen) seen.count += 1;

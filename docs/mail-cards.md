@@ -199,6 +199,27 @@ SELECT Account, MessageId, Status,
    could not be written (the database was down); the card is still in memory and
    in the file mirror for that run.
 
+## Releasing a card while the dashboard refreshes
+
+`list_emails` is a snapshot of the waiting pool taken when it is asked: an email
+that is still claimed at that moment is not in it. A release is announced
+separately (`email_released`). When that push lands on a dashboard whose list
+answer is still on its way, the answer predates the release - letting it win
+took the card the push had just restored off the screen again, and it stayed
+gone until the next relist (a relog).
+
+`renderer/WorkPage/WorkPage.js` numbers every card push (`new_email`,
+`email_released`, `email_claimed`, `email_completed`, ...) and remembers the
+number a list request was asked at. A list answer only overrides pushes OLDER
+than that: a released card keeps its place, a just-claimed one is not rebuilt,
+and an ask that came in meanwhile is answered by one more (fresh) request. The
+same rule guards `GET /requests` - a lease released by `request_updated` while
+the list is in flight is not parked again by the older copy.
+
+`test/client/emailCardRefreshRace.test.cjs` and
+`test/client/requestCardRefreshRace.test.cjs` run the real reconcile code for
+both directions.
+
 ## Tests
 
 `test/server/mailCardsDb.test.cjs` - the table and the write-through: a card is
