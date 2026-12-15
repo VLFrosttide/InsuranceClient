@@ -1516,7 +1516,7 @@ const I18N = {
     "replyEmails.nextAttempt": "Next attempt in {m} min",
     "replyEmails.attempts": "{n} attempt(s)",
     "replyEmails.explain":
-      "The insurance is saved. The email with its files has not reached the broker yet - it is retried automatically until it goes out.",
+      "The insurance is saved. The email with its files has not reached the broker yet - it is retried automatically for a few hours, then stopped (you can retry it here or send the files by hand).",
     "replyEmails.reason": "Retries stopped: {e}",
     "replyEmails.stoppedToast":
       "The reply email for insurance {b} cannot be sent ({e}). The insurance is saved - the files have to be sent by hand.",
@@ -1528,7 +1528,7 @@ const I18N = {
     "replyEmails.cancelled": "Retries stopped - the files have to be sent by hand",
     "replyEmails.pill": "Files not sent",
     "replyEmails.pillHint":
-      "The insurance is saved. The email with its files has not reached the broker; it is retried automatically.",
+      "The insurance is saved. The email with its files has not reached the broker; it is retried automatically for a few hours.",
     "replyEmails.pillStoppedHint":
       "The insurance is saved, but the email with its files could not be sent and the retries were stopped. The files have to be sent by hand.",
     "outbox.nextRetry": "Next attempt in {s} s",
@@ -3173,7 +3173,7 @@ const I18N = {
     "replyEmails.nextAttempt": "Следващ опит след {m} мин",
     "replyEmails.attempts": "{n} опит(а)",
     "replyEmails.explain":
-      "Застраховката е запазена. Имейлът с файловете още не е стигнал до брокера - изпращането се повтаря автоматично, докато успее.",
+      "Застраховката е запазена. Имейлът с файловете още не е стигнал до брокера - изпращането се повтаря автоматично около пет часа, после се спира (можете да го опитате отново от тук или да изпратите файловете ръчно).",
     "replyEmails.reason": "Опитите са спрени: {e}",
     "replyEmails.stoppedToast":
       "Обратният имейл за застраховка {b} не може да бъде изпратен ({e}). Застраховката е запазена - файловете трябва да се изпратят ръчно.",
@@ -3185,7 +3185,7 @@ const I18N = {
     "replyEmails.cancelled": "Опитите са спрени - файловете трябва да се изпратят ръчно",
     "replyEmails.pill": "Файловете не са изпратени",
     "replyEmails.pillHint":
-      "Застраховката е запазена. Имейлът с файловете не е стигнал до брокера; изпращането се повтаря автоматично.",
+      "Застраховката е запазена. Имейлът с файловете не е стигнал до брокера; изпращането се повтаря автоматично около пет часа.",
     "replyEmails.pillStoppedHint":
       "Застраховката е запазена, но имейлът с файловете не можа да бъде изпратен и опитите са спрени. Файловете трябва да се изпратят ръчно.",
     "outbox.nextRetry": "Следващ опит след {s} с",
@@ -4517,9 +4517,11 @@ function handleEmailSendFailed(msg) {
 // Reply emails that never reached the broker
 //
 // When one of these exists, the POLICY IS ALREADY SAVED - only the return email
-// with its files is missing. The server retries that email forever (backoff
-// 1 min .. 1 h, then again) and only stops on a permanent error or when a human
-// cancels it here. The list below is how the office sees it: a banner on every
+// with its files is missing. The server retries that email on a backoff cycle
+// (1 min .. 1 h) inside a fixed attempt budget (about five hours; it stops
+// earlier on a permanent error) and only after that - or when a human cancels
+// it here - does it stay stopped, with the Retry button giving it a fresh
+// budget. The list below is how the office sees it: a banner on every
 // page, an entry in the queue panel with an X, and a "Files not sent" pill next
 // to the policy it belongs to.
 // ---------------------------------------------------------------------------

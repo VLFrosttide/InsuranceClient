@@ -6,8 +6,8 @@ handled separately:
 * **the policy** - the row, the cash/card movement and the broker charge. It is
   saved once, or not at all.
 * **the return email** - the reply to the broker with the policy files. It is
-  retried until it goes out, and while it is missing the policy is marked as
-  incomplete.
+  retried for a few hours (a fixed attempt budget), then a human takes over,
+  and while it is missing the policy is marked as incomplete.
 
 The only thing a worker may never be shown is *"that policy already exists"*
 about a policy he created himself. Everything below exists to make that
@@ -126,21 +126,36 @@ longer turn the worker's own policy into a duplicate error. The check compares
 text case-insensitively: MySQL's `Author = ?` is case-insensitive, so a row
 returned as `Ivan` must match a request made as `ivan`.
 
-## 2. The return email: retried forever, stopped by a human
+## 2. The return email: retried for a few hours, then a human decides
 
 `Mail/SendReply.js` tries the Gmail send three times in-process. If it still
 fails, the reply goes into `email_outbox` (MySQL) and
 `Mail/emailOutbox.js` retries it in the background:
 
-* **the delay never stops growing, it cycles**: 1, 2, 4, 8, 16, 32, 60 minutes,
-  then 1 minute again - forever (`backoffFor`). There is no attempt limit: the
-  policy is saved, so the documents must reach the broker eventually.
-* **a permanent error ends the job** (the original email no longer exists, the
-  account has no Gmail client): retrying can never succeed, so the row is parked
-  as `failed` - and kept, so nothing disappears silently. A **Gmail quota error
-  is not one of those**: the mailbox is only over its per-minute budget, so it is
-  retried like a transient failure (see [gmail-quota.md](gmail-quota.md)). It used
-  to fall into this bucket and the reply - with the policy files - was dropped.
+* **the delay cycles 1..60 minutes inside a fixed budget**: 1, 2, 4, 8, 16, 32,
+  60 minutes, then 1 minute again (`backoffFor`), for at most
+  `EMAIL_OUTBOX_MAX_ATTEMPTS` attempts - 20 by default, about five hours. A
+  reply that cannot be sent (an inbox nobody re-authorized, an address that
+  keeps refusing it) must not be tried forever: every attempt can spend a
+  100-unit Gmail send call, and a job that cannot complete would sit in the
+  panel for good. When the budget is spent the job is parked as `failed` with
+  *retry limit reached after N attempt(s)* in its reason, and the office is
+  told once. The **Retry** button in the panel gives it a fresh budget
+  (`POST /email-replies/:id/retry` resets the counter).
+* **a permanent error ends the job** (the original email no longer exists):
+  retrying can never succeed, so the row is parked as `failed` - and kept, so
+  nothing disappears silently. A **Gmail quota error is not one of those**: the
+  mailbox is only over its per-minute budget, so it is retried like a transient
+  failure (see [gmail-quota.md](gmail-quota.md)). It used to fall into this
+  bucket and the reply - with the policy files - was dropped. Neither is an
+  inbox that has **no Gmail client** in this process (its tokens were rejected
+  at startup, so `Mail/Mail.js` skipped it, or it is missing from the deployed
+  `.env`): the message is still there and sends as soon as the inbox is
+  authorized again, so the reply is queued and retried. Its error names the
+  inboxes that ARE connected, which is what points at the missing one. The
+  reply also waits for the inboxes to finish authorizing after a restart even
+  when the card was restored from the database - "the email is cached" is not
+  proof that its inbox has a client yet.
 * **a human can stop it**: `POST /email-replies/:id/cancel` sets `cancelled` and
   keeps the row. The confirmation says what that means - the insurance is saved,
   the files will have to be sent by hand. A stopped job can be restarted with
@@ -159,7 +174,7 @@ All three are fed by `GET /email-replies` and kept live by the
 | Where | What it shows |
 | --- | --- |
 | Banner (every page, bottom centre) | "N saved insurance(s) whose files were not sent to the broker" - opens the queue panel |
-| Queue panel (the ⇅ badge) | one entry per job: recipient, blend number, attempts, next attempt in N min, and the **✕** that stops the retries (with the confirmation above) |
+| Queue panel (the ⇅ badge) | one entry per job: recipient, blend number, attempts, next attempt in N min, and the **✕** that stops the retries (with the confirmation above); a stopped job (permanent error or budget spent) offers **Retry** |
 | Policy row | a **Files not sent** pill (`appendReplyEmailPill`), yellow while retrying, red once stopped |
 
 Nothing removes those markers except a successful send or a cancel - a restart

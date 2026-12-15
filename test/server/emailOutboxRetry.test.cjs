@@ -3,11 +3,15 @@
 // Node test for the reply-email retry queue (InsuranceServer/Mail/emailOutbox.js).
 //
 // The policy is already saved when a reply email is queued; the documents still
-// have to reach the broker. So the retries NEVER stop on their own for a
-// transient error - the delay grows 1, 2, 4, 8, 16, 32, 60 minutes and then
-// starts again at 1 minute, forever - and only a human (cancel) or a permanent
-// error (the original email no longer exists) ends a job. A stopped job stays in
-// the table so the missing files remain visible.
+// have to reach the broker. A transient error is retried on a cycle of 1, 2, 4,
+// 8, 16, 32, 60 minutes, then 1 minute again - but only for a fixed attempt
+// budget (MAX_ATTEMPTS, 20 by default, about five hours). A reply that cannot
+// be sent (a mailbox nobody re-authorized, an address that keeps refusing it)
+// must not be tried forever, spending a 100-unit send call on every attempt. A
+// job ends when the mail goes out, on a permanent error (the original email no
+// longer exists), when the budget is spent or when a human cancels it - and a
+// stopped job stays in the table so the missing files remain visible (Retry
+// gives it a fresh budget).
 //
 // Run with:  node test/server/emailOutboxRetry.test.cjs   (or: npm test)
 
@@ -128,20 +132,85 @@ const lastUpdate = () =>
     eq(outbox.BACKOFF_STEPS.length, 7);
   });
 
-  await check("a transient failure is retried forever (no attempt limit)", async () => {
+  await check("the attempt budget is a finite, sensible number", () => {
+    ok(
+      Number.isInteger(outbox.MAX_ATTEMPTS) && outbox.MAX_ATTEMPTS > 1,
+      "MAX_ATTEMPTS: " + outbox.MAX_ATTEMPTS
+    );
+    eq(outbox.MAX_ATTEMPTS, 20, "the default budget");
+  });
+
+  await check("a transient failure is rescheduled while the budget lasts", async () => {
     reset();
     state.due = [
-      { id: 1, MessageId: "m-1", Attempts: 49, Attachments: "[]", BlancNumber: "123456" },
+      { id: 1, MessageId: "m-1", Attempts: 3, Attachments: "[]", BlancNumber: "123456" },
     ];
     state.sendResult = transient();
     await outbox.drain();
     const update = lastUpdate();
     ok(update, "the job was rescheduled");
-    eq(update.params[0], 50, "attempt counter keeps growing");
+    eq(update.params[0], 4, "attempt counter keeps growing");
     ok(!update.sql.includes("'failed'"), "it was not given up on");
     eq(notifications, [], "no give-up notification");
     eq(statePushes[statePushes.length - 1].status, "pending");
   });
+
+  await check(
+    "the attempt that spends the budget stops the retries for good",
+    async () => {
+      reset();
+      const last = outbox.MAX_ATTEMPTS;
+      state.due = [
+        {
+          id: 1,
+          MessageId: "m-1",
+          Attempts: last - 1,
+          Attachments: "[]",
+          BlancNumber: "123456",
+        },
+      ];
+      state.sendResult = transient();
+      await outbox.drain();
+      const update = lastUpdate();
+      ok(update.sql.includes("Status = 'failed'"), update.sql);
+      ok(update.sql.includes("Attempts = ?"), "the count reached is kept");
+      eq(update.params[0], last, "the attempt that spent the budget");
+      ok(
+        /retry limit reached after \d+ attempt\(s\)/.test(update.params[1]),
+        update.params[1]
+      );
+      ok(
+        String(update.params[1]).startsWith("Internal error"),
+        "the real reason stays in front: " + update.params[1]
+      );
+      eq(notifications.length, 1, "the office is told once");
+      eq(notifications[0].status, "failed");
+      eq(notifications[0].attempts, last);
+      const pushed = statePushes[statePushes.length - 1];
+      eq(pushed.status, "failed", "the panel shows it stopped");
+      eq(pushed.attempts, last);
+    }
+  );
+
+  await check(
+    "one attempt before the budget is still retried, not stopped",
+    async () => {
+      reset();
+      state.due = [
+        {
+          id: 1,
+          MessageId: "m-1",
+          Attempts: outbox.MAX_ATTEMPTS - 2,
+          Attachments: "[]",
+        },
+      ];
+      state.sendResult = transient();
+      await outbox.drain();
+      ok(!lastUpdate().sql.includes("'failed'"), lastUpdate().sql);
+      eq(notifications, [], "not given up on yet");
+      eq(statePushes[statePushes.length - 1].status, "pending");
+    }
+  );
 
   await check("a permanent error stops the retries and stays visible", async () => {
     reset();
