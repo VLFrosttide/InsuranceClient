@@ -265,6 +265,10 @@ const STUBS = {
       return decimal;
     },
   },
+  "./OrderTypes.js": {
+    CURRENCY_ERROR: "Currency is always EUR for broker orders",
+    expressFeeConfig: () => ({ enabled: true, amount: 10, currency: "EUR" }),
+  },
   "./Brokers.js": {
     // Only this sender is linked to a broker; any other address is unknown.
     // Like the real helper, a "Name <address>" header value is accepted.
@@ -2576,6 +2580,73 @@ async function patch(body, opts = {}) {
     eq(accepted.status, 200, "status");
     eq(accepted.row.NonTurk, 0, "the tax flag is cleared");
     eq(accepted.row.PaymentType, "Broker", "the broker pays");
+  });
+
+  await check("an admin flags a policy as express and adds the folded fee to Price", async () => {
+    const r = await patch({ Express: true }, { row: { Price: "100.00" } });
+    eq(r.status, 200, "status");
+    eq(r.row.OrderType, "express", "the flag is stored");
+    eq(r.row.ExpressFee, 10, "the configured fee is recorded");
+    eq(r.row.Price, "110", "the fee is folded into Price");
+    ok(r.updated.length > 0, "the row is written");
+  });
+
+  await check("an admin clears the express flag and takes the fee back out of Price", async () => {
+    const r = await patch(
+      { Express: false },
+      { row: { OrderType: "express", ExpressFee: 10, Price: "110.00" } }
+    );
+    eq(r.status, 200, "status");
+    eq(r.row.OrderType, "standard", "the flag is cleared");
+    eq(r.row.ExpressFee, 0, "no fee is recorded");
+    eq(r.row.Price, "100", "the folded fee is removed from Price");
+  });
+
+  await check("the same express value is a no-op and keeps the recorded fee", async () => {
+    const r = await patch(
+      { Express: true, PolicyNumber: "P-002" },
+      { row: { OrderType: "express", ExpressFee: 10, Price: "110.00" } }
+    );
+    eq(r.status, 200, "status");
+    eq(r.row.OrderType, "express", "still express");
+    eq(r.row.ExpressFee, 10, "the fee is untouched");
+    eq(r.row.Price, "110.00", "the price is untouched");
+    eq(r.movements, [], "no money moves");
+  });
+
+  await check("a worker cannot change the express flag", async () => {
+    const r = await patch(
+      { Express: true },
+      { role: 2, username: "worker1", row: { Price: "100.00" } }
+    );
+    eq(r.status, 403, "status");
+    eq(
+      r.body,
+      { error: "Only admins can change the express flag of an insurance" },
+      "error"
+    );
+    eq(r.updated.length, 0, "the row is not written");
+  });
+
+  await check("an annulled policy's express flag cannot be changed", async () => {
+    const r = await patch(
+      { Express: true },
+      {
+        row: {
+          Annulled: 1,
+          AnnulReason: "worker",
+          AnnulFee: 9,
+          Price: "9.00",
+          OriginalPrice: "100.00",
+        },
+      }
+    );
+    eq(r.status, 400, "status");
+    eq(
+      r.body,
+      { error: "Cannot change the express flag of an annulled insurance" },
+      "error"
+    );
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);

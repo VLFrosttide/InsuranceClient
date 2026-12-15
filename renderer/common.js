@@ -1249,6 +1249,7 @@ const I18N = {
     "add.cash": "In cash",
     "add.nonTurk": "Non-Turk (+5 €)",
     "add.cardFee": "Card payment fee (+2 €)",
+    "add.expressFee": "Express fee",
     "add.paidFromBroker":
       "Paid from the broker's balance (email policies cannot be paid in cash or by card).",
     "add.submit": "Save",
@@ -1415,6 +1416,9 @@ const I18N = {
     "email.downloading": "Downloading… {percent}%",
     "email.downloadingUnknown": "Downloading…",
     "email.downloadRetrying": "Connection lost — retrying…",
+    "email.downloadFailed": "Download failed — retrying…",
+    "email.downloadTooLarge": "File too large to download",
+    "email.downloadCompressed": "Compressed copy",
     "email.downloaded": "Downloaded",
     "email.zoomIn": "Zoom in",
     "email.zoomOut": "Zoom out",
@@ -2900,6 +2904,7 @@ const I18N = {
     "add.cash": "В брой",
     "add.nonTurk": "Не-турчин (+5 €)",
     "add.cardFee": "Такса плащане с карта (+2 €)",
+    "add.expressFee": "Експресна такса",
     "add.paidFromBroker":
       "Плаща се от баланса на брокера (имейл полиците не могат да се платят в брой или с карта).",
     "add.submit": "Запиши",
@@ -3068,6 +3073,9 @@ const I18N = {
     "email.downloading": "Изтегляне… {percent}%",
     "email.downloadingUnknown": "Изтегляне…",
     "email.downloadRetrying": "Връзката прекъсна — нов опит…",
+    "email.downloadFailed": "Изтеглянето не успя — нов опит…",
+    "email.downloadTooLarge": "Файлът е твърде голям за изтегляне",
+    "email.downloadCompressed": "Компресирано копие",
     "email.downloaded": "Изтеглено",
     "email.zoomIn": "Увеличи",
     "email.zoomOut": "Намали",
@@ -5767,6 +5775,13 @@ class UnreadEmailSocket {
     this.diagnoseInFlight = false;
     this.redirectCandidate = null;
     this.redirectSeen = 0;
+    // Requests whose reply can arrive as ONE very large WebSocket message (an
+    // email attachment's base64 bytes). The server's pong for our heartbeat
+    // ping is queued BEHIND such a message on the same connection and can only
+    // be read once the whole message has arrived, so a missed pong while one of
+    // these is outstanding proves nothing about the connection. The caller's
+    // own transfer timeout is the watchdog for that window (see sendPing).
+    this.longReplies = 0;
 
     this._onOnline = () => {
       if (this.manuallyClosed) return;
@@ -5829,6 +5844,17 @@ class UnreadEmailSocket {
     }
   }
 
+  // A request that may be answered by one very large message is now in flight.
+  // While at least one of these is outstanding the pong timeout must not tear
+  // the socket down: the reply is on the wire and the pong waits behind it.
+  beginLongReply() {
+    this.longReplies = (this.longReplies || 0) + 1;
+  }
+
+  endLongReply() {
+    this.longReplies = Math.max(0, (this.longReplies || 0) - 1);
+  }
+
   startHeartbeat(ws) {
     if (this.pingTimer) clearInterval(this.pingTimer);
     if (this.pongTimer) {
@@ -5860,6 +5886,12 @@ class UnreadEmailSocket {
       this.pongTimer = null;
       if (this.ws !== ws) return;
       if (this.lastReceivedAt >= pingSentAt) return;
+      // A large reply is on the wire (an attachment arriving as ONE message):
+      // the server's pong sits behind it on the same connection and cannot be
+      // read until the whole message is here. Missing a pong now proves
+      // nothing; the attachment's own transfer timeout guards this window and
+      // the socket is judged again once it ends.
+      if (this.longReplies > 0) return;
       console.warn(
         `Email WebSocket heartbeat timed out after ${timeoutMs} ms; reconnecting`
       );
@@ -5871,6 +5903,8 @@ class UnreadEmailSocket {
     if (this.ws) return;
     this.manuallyClosed = false;
     this.clearSocketTimers();
+    // Everything that was in flight died with the previous connection.
+    this.longReplies = 0;
 
     let ws;
     try {
@@ -6350,6 +6384,7 @@ class UnreadEmailSocket {
     this.ws = null;
     this.authed = false;
     this.pending = [];
+    this.longReplies = 0;
   }
 }
 

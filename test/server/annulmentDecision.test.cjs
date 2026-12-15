@@ -193,6 +193,30 @@ const fakeDb = {
       return [policy ? [{ ...policy }] : []];
     }
     if (
+      q.startsWith("select i.*") &&
+      q.includes("from insurance i") &&
+      q.includes("i.annulpending = 1")
+    ) {
+      const pending =
+        policy &&
+        Number(policy.AnnulPending) === 1 &&
+        !Number(policy.Deleted) &&
+        !Number(policy.Annulled)
+          ? [
+              {
+                ...policy,
+                RequestId: null,
+                RequestBrokerId: null,
+                RequestReason: null,
+                RequestExpiresAt: null,
+                RequestBrokerName: null,
+                RequestBrokerCode: null,
+              },
+            ]
+          : [];
+      return [pending];
+    }
+    if (
       q.startsWith("select * from insurance where annulpending = 1") &&
       q.includes("deleted = 0")
     ) {
@@ -385,6 +409,10 @@ const STUBS = {
       return decimal;
     },
   },
+  "./OrderTypes.js": {
+    CURRENCY_ERROR: "Currency is always EUR for broker orders",
+    expressFeeConfig: () => ({ enabled: false, amount: 0, currency: "EUR" }),
+  },
   "./Brokers.js": {
     resolveBrokerByEmail: async () => null,
     blancInBrokerBatches: async () => true,
@@ -399,6 +427,18 @@ const STUBS = {
     getBrokerAllowNegativeBalance: async () => true,
   },
   "./BrokerCutOff.js": { isCutOffByBill: async () => false },
+  "../db/brokerRequests.js": {
+    normalizeDocuments: (docs) => ({
+      documents: Array.isArray(docs) ? docs : [],
+      error: null,
+    }),
+    MAX_MESSAGE_LENGTH: 2000,
+    API_CARD_TTL_HOURS: 24,
+    addRequestMessage: async () => {},
+    addRequestDocuments: async () => {},
+    getBrokerRequest: async () => null,
+    approveAnnulmentCardForPolicy: async () => null,
+  },
   "./PaymentSchedule.js": { getSchedule: async () => null },
   "../db/branches.js": { isBranchEnabled: async () => true },
   "../Mail/SendReply.js": { sendReply: async () => {} },

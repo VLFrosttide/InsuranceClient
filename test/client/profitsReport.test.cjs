@@ -345,6 +345,57 @@ check("a broker is recognised by its id or its payment type", () => {
   eq(CTX.profitPolicyIsBroker(policy({ BrokerId: "", PaymentType: "Card" })), false);
 });
 
+check("an express policy's folded fee is added as clean profit", () => {
+  // The fee is folded into Price at creation. The Bulins cost stays the same
+  // tariff-grid value, so the whole fee lands in clean profit; it is never
+  // charged to Bulins.
+  const settings = CTX.profitDefaultSettings();
+  settings.bulins.Auto["15"] = "40";
+  settings.profit.Auto["15"] = "5";
+  const standard = CTX.profitPolicyAmounts(
+    policy({ Price: "40.00", Otomobil: "Automobile", Duration: 15 }),
+    settings
+  );
+  const express = CTX.profitPolicyAmounts(
+    policy({
+      Price: "50.00",
+      OrderType: "express",
+      ExpressFee: "10.00",
+      Otomobil: "Automobile",
+      Duration: 15,
+    }),
+    settings
+  );
+  eq(standard.income, 40);
+  eq(standard.profit, 5, "40 - 40 + 5");
+  eq(express.income, 50, "the price includes the folded fee");
+  eq(express.bulins, standard.bulins, "Bulins is still paid the same");
+  eq(express.profit, 15, "the 10 EUR fee is pure profit on top");
+  eq(CTX.profitExpressFee(policy({ OrderType: "express", ExpressFee: "10" })), 10);
+  eq(CTX.profitExpressFee(policy({ OrderType: "standard" })), 0);
+});
+
+check("a lira express policy converted to euros adds its EUR fee to profit", () => {
+  // The euro income of a lira sale comes from the branch tariff, which has no
+  // express fee; the recorded EUR fee is added on top so it still lands in
+  // clean profit.
+  const settings = CTX.profitDefaultSettings();
+  settings.bulins.Auto["15"] = "40";
+  settings.profit.Auto["15"] = "5";
+  const converted = CTX.profitPolicyAmounts(
+    policy({
+      Price: "1000.00",
+      CurrencyType: "TRY",
+      OrderType: "express",
+      ExpressFee: "10.00",
+    }),
+    settings,
+    { income: 40 }
+  );
+  eq(converted.income, 50, "the euro tariff plus the EUR express fee");
+  eq(converted.profit, 15, "40 - 40 + 5 + the 10 fee");
+});
+
 check("a policy with no Bulins price is skipped, not guessed", () => {
   const settings = CTX.profitDefaultSettings();
   const amounts = CTX.profitPolicyAmounts(policy({}), settings);

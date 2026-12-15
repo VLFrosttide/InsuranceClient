@@ -68,6 +68,7 @@ try {
   $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics, ContentType = WindowsRuntime]
   $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
   $null = [Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Storage.Streams, ContentType = WindowsRuntime]
+  $null = [Windows.Storage.Streams.DataWriter, Windows.Storage.Streams, ContentType = WindowsRuntime]
   $null = [Windows.Data.Pdf.PdfDocument, Windows.Data.Pdf, ContentType = WindowsRuntime]
   $null = [Windows.Globalization.Language, Windows.Globalization, ContentType = WindowsRuntime]
 
@@ -148,9 +149,28 @@ try {
   }
 
   $path = $env:SCAN_OCR_FILE
-  $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($path)) ([Windows.Storage.StorageFile])
   $pages = @()
-  if ([IO.Path]::GetExtension($path) -eq '.pdf') {
+  if ($env:SCAN_OCR_INLINE -eq '1') {
+    # The pictures arrive in memory - base64 over stdin, one per line, already
+    # turned upright by the caller (Rotation None below) - so nothing is written
+    # to disk to be read. Each picture is one page: a split certificate sends
+    # its two panels, one picture each.
+    foreach ($line in ([Console]::In.ReadToEnd() -split '\r?\n')) {
+      $text = $line.Trim()
+      if (-not $text) { continue }
+      $bytes = [Convert]::FromBase64String($text)
+      $stream = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
+      $writer = New-Object Windows.Storage.Streams.DataWriter($stream)
+      $writer.WriteBytes($bytes)
+      $null = Await ($writer.StoreAsync()) ([uint32])
+      $writer.DetachStream() | Out-Null
+      $stream.Seek(0)
+      $dec = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+      $pages += (Read-Frame (Await ($dec.GetFrameAsync(0)) ([Windows.Graphics.Imaging.BitmapFrame])) ([Windows.Graphics.Imaging.BitmapRotation]::None))
+      $stream.Dispose()
+    }
+  } elseif ([IO.Path]::GetExtension($path) -eq '.pdf') {
+    $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($path)) ([Windows.Storage.StorageFile])
     $pdf = Await ([Windows.Data.Pdf.PdfDocument]::LoadFromFileAsync($file)) ([Windows.Data.Pdf.PdfDocument])
     for ($i = 0; $i -lt $pdf.PageCount; $i++) {
       $page = $pdf.GetPage($i)
@@ -167,6 +187,7 @@ try {
       $page.Dispose()
     }
   } else {
+    $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($path)) ([Windows.Storage.StorageFile])
     $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
     $dec = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
     # A photo of several pages (a TIFF) is turned once, from its first frame.
@@ -224,7 +245,9 @@ function powershellPath() {
 // -EncodedCommand takes UTF-16LE base64: no quoting problems, no script file.
 const encode = (script) => Buffer.from(script, "utf16le").toString("base64");
 
-function runPowerShell(script, env, timeoutMs) {
+// `stdin` is fed to the child and its stdin closed: the inline picture arrives
+// this way (a file path would have to exist on disk, and it is kept in memory).
+function runPowerShell(script, env, timeoutMs, stdin = null) {
   return new Promise((resolve, reject) => {
     const child = spawn(
       powershellPath(),
@@ -239,6 +262,11 @@ function runPowerShell(script, env, timeoutMs) {
     }, timeoutMs);
     child.stdout.setEncoding("utf8").on("data", (c) => (stdout += c));
     child.stderr.setEncoding("utf8").on("data", (c) => (stderr += c));
+    child.stdin.on("error", () => {
+      // The child stops reading or exits early; its answer/exit code says why.
+    });
+    if (stdin !== null) child.stdin.end(String(stdin));
+    else child.stdin.end();
     child.on("error", (err) => {
       clearTimeout(timer);
       reject(err);
@@ -251,8 +279,8 @@ function runPowerShell(script, env, timeoutMs) {
 }
 
 // The script answers with one JSON line; anything else is a failure.
-async function runOcrScript(env) {
-  const { code, stdout, stderr } = await runPowerShell(OCR_SCRIPT, env, OCR_TIMEOUT_MS);
+async function runOcrScript(env, stdin = null) {
+  const { code, stdout, stderr } = await runPowerShell(OCR_SCRIPT, env, OCR_TIMEOUT_MS, stdin);
   const line = stdout.trim().split(/\r?\n/).pop() || "";
   let answer;
   try {
@@ -276,15 +304,9 @@ export function missingOcrLanguages(installed) {
   return Object.keys(OCR_LANGUAGES).filter((prefix) => !have.has(prefix));
 }
 
-// Read one scan. Resolves with one entry per page:
-//   { texts: [{ language, text,
-//               lines: [{ text, words: [{ text, x, y, width, height }] }] }] }
-export async function recognizeFile(file) {
-  const answer = await runOcrScript({
-    SCAN_OCR_MODE: "ocr",
-    SCAN_OCR_FILE: file,
-    SCAN_OCR_LANGS: Object.keys(OCR_LANGUAGES).join(","),
-  });
+// One page of the script's answer: { texts: [{ language, text,
+// lines: [{ text, words: [{ text, x, y, width, height }] }] }] }.
+function pagesFromAnswer(answer) {
   return [].concat(answer.pages || []).map((page) => ({
     texts: [].concat(page.texts || []).map((entry) => ({
       language: entry.language,
@@ -301,6 +323,51 @@ export async function recognizeFile(file) {
       })),
     })),
   }));
+}
+
+// Read one scan. Resolves with one entry per page (see pagesFromAnswer).
+//
+// `image` is a picture (JPEG/PNG bytes) to read instead of the file at `file`:
+// the straightened crop the caller made in memory. It travels to the engine
+// over the child's stdin and is never written to disk. The page is read as it
+// is (one page, upright), not turned by any EXIF and not per frame.
+//
+// `images` is a list of pictures to read instead, one page each, in one go -
+// the two panels of a split certificate. `sections` names them (e.g.
+// ["left", "right"]); each page comes back tagged with its section's name so
+// the caller can tell which panel a value was read from.
+export async function recognizeFile(
+  file,
+  { image = null, images = null, sections = null } = {}
+) {
+  const pictures =
+    Array.isArray(images) && images.length > 0
+      ? images.map((picture) => Buffer.from(picture))
+      : image
+        ? [Buffer.from(image)]
+        : [];
+  if (pictures.length > 0) {
+    const answer = await runOcrScript(
+      {
+        SCAN_OCR_MODE: "ocr",
+        SCAN_OCR_INLINE: "1",
+        SCAN_OCR_FILE: String(file || ""),
+        SCAN_OCR_LANGS: Object.keys(OCR_LANGUAGES).join(","),
+      },
+      pictures.map((picture) => picture.toString("base64")).join("\n")
+    );
+    const pages = pagesFromAnswer(answer);
+    const names = Array.isArray(sections) ? sections : [];
+    return pages.map((page, index) =>
+      names[index] ? { ...page, section: String(names[index]) } : page
+    );
+  }
+  const answer = await runOcrScript({
+    SCAN_OCR_MODE: "ocr",
+    SCAN_OCR_FILE: file,
+    SCAN_OCR_LANGS: Object.keys(OCR_LANGUAGES).join(","),
+  });
+  return pagesFromAnswer(answer);
 }
 
 // Install OCR language packs (e.g. ["tr-TR"]). Windows shows its permission
@@ -648,6 +715,36 @@ export const SCAN_FIELD_LABELS = [
   ["OwnerAddress", ["adres"]],
 ];
 
+// The words printed on a registration certificate, used to tell a right-way-up
+// read from an upside-down one: an upright page carries several of them, a page
+// read upside down comes back as gibberish and carries none. This is what
+// decides the way up when the QR code cannot be read (see src/scanOrient.js).
+export const SCAN_VOTE_WORDS = [
+  "plaka", "şasi", "sasi", "şase", "sase", "motor no", "motor numarasi", "markasi", "marka",
+  "ticari adi", "ticari ismi", "tipi", "model yili", "renk", "tescil tarihi", "ilk tescil",
+  "tescil", "araç sinifi", "araç cinsi", "cinsi", "yakit", "yakit cinsi", "motor hacmi",
+  "hacmi", "adi soyadi", "ad soyad", "sahibi", "adres", "adresi", "tarihi",
+  "noter", "noterin", "belge", "seri", "imza", "mühür", "muhur", "satis", "satış", "sayi",
+  "sayı", "vergi", "kimlik", "hususi", "nakli", "yük", "yuk", "azami", "ağirlik", "agirlik",
+  "silindir", "koltuk", "katar", "güç", "guc", "onay", "dizel", "benzin", "arac", "araç",
+  "beyaz", "siyah", "gri", "kirmizi", "kırmızı", "mavi", "panelvan", "kamyonet", "otomobil",
+  "motosiklet", "ticaret", "limited", "şirketi", "sirketi", "sanayi", "mahalle", "cadde",
+];
+
+/** How many of the certificate's printed words an OCR read contains. */
+export function scanWordHits(text) {
+  // Turkish dotted/dotless i: "TESCİL".toLowerCase() has a combining dot, so
+  // it is dropped first (see scanRecord).
+  const plain = String(text || "")
+    .toLowerCase()
+    .replace(/\u0307/g, "");
+  let hits = 0;
+  for (const word of SCAN_VOTE_WORDS) {
+    if (plain.includes(word)) hits += 1;
+  }
+  return hits;
+}
+
 // The value a scan typed into the form is checked against these shapes only to
 // decide whether to outline it in orange. Nothing is refused for failing them:
 // a misread VIN is still typed in, because retyping 17 characters is exactly
@@ -726,11 +823,15 @@ export function vehicleClassFromText(text) {
 export function scanRecord(pages) {
   const rows = [];
   for (const page of pages || []) {
+    // A split certificate comes back as panel pages, each tagged with its
+    // section ("left" / "right"); the tag rides along on every row and hint
+    // entry so the caller knows which panel a value came from.
+    const section = page && page.section ? String(page.section) : "";
     for (const row of pageFieldRows(page)) {
       if (!Array.isArray(row) || row.length < 2) continue;
       const label = String(row[0] || "").trim();
       const value = String(row[1] || "").replace(/\s+/g, " ").trim();
-      if (label && value) rows.push({ label, value });
+      if (label && value) rows.push({ label, value, section });
     }
   }
 
@@ -760,7 +861,9 @@ export function scanRecord(pages) {
       if (!label.includes(pair.keyword)) continue;
       fields[pair.key] = rows[i].value;
       used.add(i);
-      hint.push({ label: rows[i].label, value: rows[i].value, key: pair.key });
+      const mapped = { label: rows[i].label, value: rows[i].value, key: pair.key };
+      if (rows[i].section) mapped.section = rows[i].section;
+      hint.push(mapped);
       break;
     }
   }
@@ -768,7 +871,9 @@ export function scanRecord(pages) {
   // Rows we did not map are still worth showing: the worker can copy them.
   rows.forEach((row, index) => {
     if (used.has(index)) return;
-    hint.push({ label: row.label, value: row.value, key: "" });
+    const extra = { label: row.label, value: row.value, key: "" };
+    if (row.section) extra.section = row.section;
+    hint.push(extra);
   });
 
   // The plate is the one value with a reader behind it (the same rule the policy
@@ -837,6 +942,13 @@ export class ScanWatcher {
     pollMs = 5000,
     onScan = null,
     onError = null,
+    // Straightens and crops a scan before it is read (see src/scanOrient.js):
+    // async (file) -> { image, base64, width, height, plan } | null, where
+    // `image` is the picture the OCR engine reads instead of the file - kept in
+    // memory, nothing is written - and `plan` says what was done. Main passes
+    // the nativeImage-based one; a scan it has nothing to do for (a PDF, a
+    // picture with no outline) comes back null and is read as it is.
+    prepare = null,
     // Files already in the folder when the app starts are normally old and must
     // not open a form. Main passes a short window so a scan made while the app
     // was starting (or just before it opened) is still picked up.
@@ -846,14 +958,18 @@ export class ScanWatcher {
     // Where the recognised text goes: next to the scans folder by default.
     this.outFile = outFile;
     this.recognize = recognize;
+    this.prepare = typeof prepare === "function" ? prepare : null;
     this.log = log;
     this.startupGraceMs = Math.max(0, Number(startupGraceMs) || 0);
     // A scan counts as complete once its size held steady for this long.
     this.settleMs = settleMs;
     this.settleTimeoutMs = 2 * 60 * 1000;
     this.pollMs = pollMs;
-    // Called with { file, name, fields, suspicious, hint, rows, text } for every
-    // scan that was read. A scan whose OCR failed never reaches it.
+    // Called with { file, name, fields, suspicious, hint, rows, text,
+    // oriented, picture } for every scan that was read. `picture` is the
+    // straightened crop (base64 JPEG) for the scan window, `oriented` what was
+    // done to get it (null when the scan was read as it is). A scan whose OCR
+    // failed never reaches it.
     this.onScan = typeof onScan === "function" ? onScan : null;
     this.onError = typeof onError === "function" ? onError : null;
     this.watcher = null;
@@ -1056,8 +1172,33 @@ export class ScanWatcher {
     if (this.stopped) return;
     const file = path.join(this.dir, name);
     this.log.log(`[Scans] New scan: ${name}`);
+    let prepared = null;
     try {
-      const pages = await this.recognize(file);
+      // Straighten and crop the picture first: the OCR engine then reads the
+      // upright crop the caller made in memory instead of the photograph, so
+      // nothing is written to disk and the text is not slanted or upside down.
+      if (this.prepare) {
+        try {
+          prepared = await this.prepare(file);
+        } catch (err) {
+          this.log.error(`[Scans] Could not straighten "${name}"; reading it as it is:`, err);
+          prepared = null;
+        }
+      }
+      if (prepared && prepared.plan) {
+        const plan = prepared.plan;
+        this.log.log(
+          `[Scans] "${name}" straightened: ${plan.angle} degrees, ${plan.width}x${plan.height} (${plan.orientation})`
+        );
+        if (plan.split) {
+          this.log.log(
+            plan.split.ok
+              ? `[Scans] "${name}" split at ${plan.split.cut}px (spine ${plan.split.spineWidth}px wide)`
+              : `[Scans] "${name}" has no middle spine (${plan.split.reason}); read as a single page`
+          );
+        }
+      }
+      const pages = await this.recognize(file, prepared || undefined);
       pages.forEach((page, index) => {
         this.log.log(`[Scans] ${name} - page ${index + 1} of ${pages.length}`);
         for (const { language, text } of page.texts) {
@@ -1076,6 +1217,10 @@ export class ScanWatcher {
             file,
             name,
             ...scan,
+            // What the straightening did, for the scan window and the log: the
+            // upright crop kept in memory and a short note of the plan.
+            oriented: prepared && prepared.plan ? prepared.plan : null,
+            picture: prepared && prepared.base64 ? prepared.base64 : "",
             unreadable: !scan.text,
           });
         } catch (err) {
@@ -1091,6 +1236,8 @@ export class ScanWatcher {
             file,
             name,
             error: String((err && err.message) || err),
+            oriented: prepared && prepared.plan ? prepared.plan : null,
+            picture: prepared && prepared.base64 ? prepared.base64 : "",
           });
         } catch (handlerError) {
           this.log.error("[Scans] The scan error handler failed:", handlerError);

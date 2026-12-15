@@ -540,6 +540,44 @@ function isImageAttachment(att) {
   return typeof att.mimeType === "string" && att.mimeType.startsWith("image/");
 }
 
+// A PDF is a document, but the server renders its first page to a picture and
+// sends ONLY that picture (see getAttachment in the server's
+// Mail/ProcessEmail.js): what the form shows, prints and opens for a PDF
+// attachment is the generated image, never the PDF itself.
+function isPdfAttachment(att) {
+  if (!att) return false;
+  const mime = typeof att.mimeType === "string" ? att.mimeType.toLowerCase() : "";
+  if (mime === "application/pdf") return true;
+  return (
+    typeof att.filename === "string" &&
+    att.filename.toLowerCase().endsWith(".pdf")
+  );
+}
+
+// The mime type of the bytes that were actually DELIVERED for an entry (a PDF
+// comes back as image/jpeg), falling back to the card's own metadata.
+function attachmentDeliveredMime(entry) {
+  const delivered = entry && entry.deliveredMime;
+  if (typeof delivered === "string" && delivered) return delivered;
+  return (
+    (entry && entry.att && entry.att.mimeType) || "application/octet-stream"
+  );
+}
+
+// The name the delivered bytes really are: a PDF rendered to a picture is
+// printed/opened as "scan.jpg", not as a ".pdf" holding JPEG bytes.
+function attachmentDeliveryName(filename, mimeType) {
+  const name = String(filename || "attachment");
+  const mime = String(mimeType || "").toLowerCase();
+  if (!mime.startsWith("image/")) return name;
+  if (/\.(jpe?g|png|gif|webp|bmp|heic|heif|tiff?)$/i.test(name)) return name;
+  const ext =
+    mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : "jpg";
+  const dot = name.lastIndexOf(".");
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  return `${stem}.${ext}`;
+}
+
 // --- Attachment loading resilience -------------------------------------------
 // Attachment bytes are fetched lazily over the WebSocket. A slow or unstable
 // connection can lose either the request or its reply (a half-open socket
@@ -551,7 +589,7 @@ function isImageAttachment(att) {
 const ATTACHMENT_TIMEOUT_BASE_MS = 30000; // grace period before assuming the request was lost
 const ATTACHMENT_TIMEOUT_MAX_MS = 5 * 60 * 1000; // hard cap for very large files
 const ATTACHMENT_SLOW_BYTES_PER_SEC = 32 * 1024; // floor for a genuinely slow link
-const ATTACHMENT_MAX_ATTEMPTS = 6; // requests per attachment per connection
+const ATTACHMENT_MAX_ATTEMPTS = 6; // requests per attachment, kept across reconnects
 const ATTACHMENT_RETRY_BASE_MS = 1500; // first retry delay (doubles each time)
 const ATTACHMENT_CONCURRENCY = 2; // max concurrent attachment downloads over the socket
 
@@ -585,6 +623,31 @@ function clearAttachmentTimers(entry) {
   if (entry.progressHideTimer) {
     clearTimeout(entry.progressHideTimer);
     entry.progressHideTimer = null;
+  }
+  // Whatever ended the request (reply, timeout, give-up, re-render, reconnect)
+  // the socket is no longer waiting for a big reply for this attachment.
+  setAttachmentBusy(entry, false);
+}
+
+// --- Long replies and the WebSocket heartbeat -------------------------------
+// An attachment's bytes arrive as ONE WebSocket message. While that frame is
+// on the wire the server's heartbeat pong is queued behind it on the same
+// connection, so the socket's own pong timeout must not judge the connection
+// during that time (see UnreadEmailSocket.sendPing). Tell the socket that a
+// large reply is outstanding for as long as the request is in flight; the
+// attachment's own transfer timeout below stays the watchdog.
+function setAttachmentBusy(entry, busy) {
+  if (!entry) return;
+  const on = Boolean(busy);
+  if (Boolean(entry.longReply) === on) return;
+  entry.longReply = on;
+  if (!emailSocket) return;
+  if (on) {
+    if (typeof emailSocket.beginLongReply === "function") {
+      emailSocket.beginLongReply();
+    }
+  } else if (typeof emailSocket.endLongReply === "function") {
+    emailSocket.endLongReply();
   }
 }
 
@@ -653,16 +716,19 @@ function showQueuedAttachmentProgress(entry) {
   entry.progress.label.textContent = t("email.downloadingUnknown");
 }
 
-// The connection dropped: keep the overlay visible, but say what is happening
-// instead of leaving a bar frozen at its last value.
-function pauseAttachmentProgress(entry) {
+// The connection dropped (or the server reported a problem): keep the overlay
+// visible, but say what is happening instead of leaving a bar frozen at its
+// last value. `labelKey` picks the words: "connection lost" for a timeout or a
+// dropped socket, "download failed" when the server itself answered with an
+// error (a Gmail rate limit, a missing file…).
+function pauseAttachmentProgress(entry, labelKey = "email.downloadRetrying") {
   if (!entry || !entry.progress) return;
   stopAttachmentProgress(entry);
   const overlay = entry.progress.el;
   overlay.classList.add("active", "indeterminate");
   overlay.classList.remove("complete");
   entry.progress.fill.style.width = "";
-  entry.progress.label.textContent = t("email.downloadRetrying");
+  entry.progress.label.textContent = t(labelKey);
 }
 
 // The bytes are here: show 100% for a moment, then fade the overlay out so it
@@ -690,20 +756,20 @@ function hideAttachmentProgress(entry) {
   entry.progress.el.classList.remove("active", "indeterminate", "complete");
 }
 
-// The server answered but could not deliver the bytes (too large / fetch
-// failed). Retry a few times in case it was transient, then fall back to the
-// filename placeholder / a disabled tile.
-function onAttachmentFailed(entry) {
-  if (entry.gaveUp) return;
+// The server answered but could not deliver the bytes (fetch failed, a Gmail
+// quota cooldown…). Retry a few times in case it was transient, then fall back
+// to the filename placeholder / a disabled tile.
+function onAttachmentFailed(entry, labelKey = "email.downloadRetrying") {
+  if (entry.gaveUp || entry.permanent) return;
   if (entry.attempts >= ATTACHMENT_MAX_ATTEMPTS) {
-    giveUpOnAttachment(entry);
+    giveUpOnAttachment(entry, "failed");
   } else {
-    scheduleAttachmentRetry(entry);
+    scheduleAttachmentRetry(entry, labelKey);
   }
 }
 
-function scheduleAttachmentRetry(entry) {
-  if (entry.gaveUp || isAttachmentLoaded(entry)) return;
+function scheduleAttachmentRetry(entry, labelKey = "email.downloadRetrying") {
+  if (entry.gaveUp || entry.permanent || isAttachmentLoaded(entry)) return;
   clearTimeout(entry.retryTimer);
   const delay = Math.min(
     ATTACHMENT_RETRY_BASE_MS * Math.pow(2, Math.max(0, entry.attempts - 1)),
@@ -712,43 +778,141 @@ function scheduleAttachmentRetry(entry) {
   entry.retryTimer = setTimeout(() => {
     entry.retryTimer = null;
     entry.requested = true;
-    showQueuedAttachmentProgress(entry);
-    pumpAttachmentQueue();
+    if (emailSocket && emailSocket.isReady()) {
+      showQueuedAttachmentProgress(entry);
+      pumpAttachmentQueue();
+    } else if (entry.progress) {
+      // Still offline: keep saying what is happening; the reconnect re-queues
+      // everything (retryPendingAttachments).
+      pauseAttachmentProgress(entry, labelKey);
+    }
   }, delay);
 }
 
 // Permanent fallback: show the filename instead of a broken preview.
-function giveUpOnAttachment(entry) {
+// `reason` is "tooLarge" (the server has the bytes but will not send them) or
+// "failed" (retries exhausted); both are final for this card.
+function giveUpOnAttachment(entry, reason = "") {
   if (entry.gaveUp) return;
   entry.gaveUp = true;
   entry.inFlight = false;
   entry.requested = false;
+  entry.giveUpReason = reason || "";
+  if (reason === "tooLarge") entry.permanent = true;
   clearAttachmentTimers(entry);
   hideAttachmentProgress(entry);
+  const name = entry.att.filename || t("email.attachment");
+  const label = reason === "tooLarge" ? `${name} — ${t("email.downloadTooLarge")}` : name;
   if (entry.tile) {
     entry.tile.classList.remove("attachment-loading");
     entry.tile.classList.add("attachment-unavailable");
     entry.tile.disabled = true;
+    if (reason === "tooLarge") entry.tile.title = label;
   } else if (entry.img && entry.preview) {
     // Keep the preview shell (and its overlay) in place; hide the empty image
     // and show the filename instead, so a later successful retry can simply
     // swap the picture back in.
     entry.img.classList.add("attachment-hidden");
     if (!entry.fallback) {
-      entry.fallback = el(
-        "span",
-        entry.att.filename || t("email.attachment"),
-        { class: "muted attachment-fallback" }
-      );
+      entry.fallback = el("span", label, {
+        class: "muted attachment-fallback",
+      });
       entry.preview.appendChild(entry.fallback);
+    } else {
+      entry.fallback.textContent = label;
     }
   } else if (entry.img && entry.img.parentNode) {
-    entry.img.replaceWith(
-      el("span", entry.att.filename || t("email.attachment"), {
-        class: "muted",
-      })
-    );
+    entry.img.replaceWith(el("span", label, { class: "muted" }));
   }
+}
+
+// A small line under the attachment (e.g. "Compressed copy" or the reason the
+// file cannot be opened here). Idempotent: the same node is reused.
+function addAttachmentNote(entry, text) {
+  if (!entry || !entry.wrap || !text) return;
+  if (!entry.note) {
+    entry.note = el("div", text, { class: "muted small attachment-note" });
+    entry.wrap.appendChild(entry.note);
+  } else {
+    entry.note.textContent = text;
+  }
+}
+
+// The server has the bytes but refuses to send them (larger than its hard
+// limit): retrying can never succeed. A PDF's first page still arrives as a
+// picture, so the worker can read the document even though the file itself
+// cannot be opened or printed from the app.
+function markAttachmentTooLarge(entry, preview) {
+  if (!entry || entry.permanent) return;
+  if (!entry.tile) {
+    // A picture: the same filename placeholder as any other failure, kept
+    // permanent.
+    giveUpOnAttachment(entry, "tooLarge");
+    return;
+  }
+  entry.tooLarge = true;
+  entry.permanent = true;
+  entry.inFlight = false;
+  entry.requested = false;
+  clearAttachmentTimers(entry);
+  hideAttachmentProgress(entry);
+  entry.tile.classList.remove("attachment-loading");
+  if (preview && preview.base64) {
+    showAttachmentImage(entry, preview.mimeType, preview.base64);
+  } else {
+    entry.tile.classList.add("attachment-unavailable");
+    entry.tile.disabled = true;
+  }
+  if (entry.printBtn) {
+    entry.printBtn.disabled = true;
+    entry.printBtn.title = t("email.downloadTooLarge");
+  }
+  addAttachmentNote(entry, t("email.downloadTooLarge"));
+  // A right-click that was waiting for the bytes gets its menu now (on the
+  // preview picture, or a message when there is none).
+  if (entry.menuWhenLoaded) {
+    entry.menuWhenLoaded = false;
+    openEmailAttachmentMenu(entry);
+  }
+}
+
+// A tile entry whose reply is a picture (a PDF rendered by the server, or any
+// other file delivered as an image) becomes the same picture preview a photo
+// gets - zoom/pan viewer, certificate pick, right-click menu. The delivered
+// picture is `entry.base64` too, so Print and the menu act on exactly it.
+function showAttachmentImage(entry, mimeType, base64) {
+  if (!entry || !entry.wrap || !base64) return false;
+  const src = `data:${mimeType || "image/jpeg"};base64,${base64}`;
+  if (!entry.preview) {
+    const previewBox = el("div", null, { class: "attachment-preview" });
+    const img = el("img", null, {
+      alt: entry.att.filename || t("email.attachment"),
+    });
+    previewBox.appendChild(img);
+    entry.preview = previewBox;
+    entry.img = img;
+    // The menu acts on the delivered file (a PDF's menu acts on the rendered
+    // picture, since that is the attachment the worker was given).
+    wireAttachmentImage(
+      img,
+      entry.att.filename,
+      { kind: "email", item: entry.att },
+      () => emailAttachmentMenuFile(entry)
+    );
+    trackCtrlCursor(img);
+    if (entry.tile && entry.tile.parentNode) {
+      entry.tile.replaceWith(previewBox);
+    } else if (entry.wrap.firstChild) {
+      entry.wrap.insertBefore(previewBox, entry.wrap.firstChild);
+    } else {
+      entry.wrap.appendChild(previewBox);
+    }
+    entry.tile = null;
+  }
+  entry.img.classList.remove("attachment-hidden");
+  entry.img.src = src;
+  applyCertificateMarks();
+  return true;
 }
 
 function sendAttachmentRequest(entry) {
@@ -759,11 +923,16 @@ function sendAttachmentRequest(entry) {
   // the server for it by the message that actually carries it.
   const messageId = entry.messageId || PendingEmail.messageId;
   if (!messageId) return false;
-  if (entry.inFlight || entry.gaveUp || isAttachmentLoaded(entry)) {
+  if (
+    entry.inFlight ||
+    entry.gaveUp ||
+    entry.permanent ||
+    isAttachmentLoaded(entry)
+  ) {
     return false;
   }
   if (entry.attempts >= ATTACHMENT_MAX_ATTEMPTS) {
-    giveUpOnAttachment(entry);
+    giveUpOnAttachment(entry, "failed");
     return false;
   }
   entry.requested = true;
@@ -783,6 +952,9 @@ function sendAttachmentRequest(entry) {
     scheduleAttachmentRetry(entry);
     return false;
   }
+  // The reply may be one huge message: the socket must not let its heartbeat
+  // tear the connection down while it is on the wire (see setAttachmentBusy).
+  setAttachmentBusy(entry, true);
   startAttachmentProgress(entry);
   // Start the transfer timeout only once the request is actually sent on the
   // wire (not while waiting behind earlier attachments in the queue).
@@ -792,8 +964,9 @@ function sendAttachmentRequest(entry) {
     if (entry.inFlight && !isAttachmentLoaded(entry)) {
       entry.inFlight = false;
       entry.requested = false;
-      pauseAttachmentProgress(entry);
-      scheduleAttachmentRetry(entry);
+      setAttachmentBusy(entry, false);
+      pauseAttachmentProgress(entry, "email.downloadRetrying");
+      scheduleAttachmentRetry(entry, "email.downloadRetrying");
       pumpAttachmentQueue();
     }
   }, attachmentTimeoutMs(entry));
@@ -815,6 +988,7 @@ function pumpAttachmentQueue() {
     } else if (
       entry.requested &&
       !entry.gaveUp &&
+      !entry.permanent &&
       !entry.retryTimer &&
       !isAttachmentLoaded(entry)
     ) {
@@ -839,9 +1013,16 @@ function pumpAttachmentQueue() {
 // a picture is never left spinning forever on a bad connection.
 function requestAttachment(entry) {
   if (!emailSocket || !PendingEmail || !PendingEmail.messageId) return;
-  if (entry.inFlight || entry.gaveUp || isAttachmentLoaded(entry)) return;
+  if (
+    entry.inFlight ||
+    entry.gaveUp ||
+    entry.permanent ||
+    isAttachmentLoaded(entry)
+  ) {
+    return;
+  }
   if (entry.attempts >= ATTACHMENT_MAX_ATTEMPTS) {
-    giveUpOnAttachment(entry);
+    giveUpOnAttachment(entry, "failed");
     return;
   }
   entry.requested = true;
@@ -852,7 +1033,15 @@ function requestAttachment(entry) {
 // or externally (Ctrl/Cmd-click). `certificateItem` is the attachment behind the
 // picture: a plain click also chooses it as the certificate, BEFORE the viewer
 // opens, so the viewer's blue Print button always knows what to accept.
-function wireAttachmentImage(img, filename, certificateItem = null) {
+// `menuFile` optionally supplies the file the right-click menu acts on (a PDF
+// preview's menu acts on the PDF, not on its rendered picture).
+function wireAttachmentImage(
+  img,
+  filename,
+  certificateItem = null,
+  menuFile = null,
+  onContextMenu = null
+) {
   img.addEventListener("click", (e) => {
     if (!img.src) return;
     if (e.ctrlKey || e.metaKey) {
@@ -868,10 +1057,16 @@ function wireAttachmentImage(img, filename, certificateItem = null) {
   // the form or closing this viewer. A picture that has not loaded yet lets the
   // row around it handle the click (a request row fetches the bytes itself).
   img.addEventListener("contextmenu", (e) => {
+    if (typeof onContextMenu === "function") {
+      onContextMenu(e);
+      return;
+    }
     if (!img.src) return;
     e.preventDefault();
     e.stopPropagation();
-    const file = dataUrlAttachment(img.src);
+    const provider =
+      typeof menuFile === "function" ? menuFile() : menuFile || null;
+    const file = (provider && provider.base64 ? provider : null) || dataUrlAttachment(img.src);
     if (!file) return;
     void attachmentContextMenu({
       filename: filename || img.alt || "attachment",
@@ -892,24 +1087,35 @@ function attachmentTypeLabel(att) {
   return (sub.split(/[.+-]/).pop() || "FILE").slice(0, 5).toUpperCase();
 }
 
-// Open a fetched (non-image) attachment with the OS default application.
+// Open a fetched (non-image) attachment with the OS default application. The
+// delivered bytes are what opens - a PDF arrives as its rendered picture, so
+// the file is handed over as the image it really is.
 function openAttachmentExternal(entry) {
-  if (!entry || !entry.base64) return;
+  if (!entry) return;
+  if (!entry.base64) {
+    if (entry.tooLarge) toast(t("email.downloadTooLarge"), "info");
+    return;
+  }
+  const mimeType = attachmentDeliveredMime(entry);
+  const filename = attachmentDeliveryName(
+    entry.att.filename || "attachment",
+    mimeType
+  );
   if (
     window.bridge &&
     typeof window.bridge.OpenAttachmentExternal === "function"
   ) {
     window.bridge.OpenAttachmentExternal({
-      filename: entry.att.filename || "attachment",
-      mimeType: entry.att.mimeType || "application/octet-stream",
+      filename,
+      mimeType,
       base64: entry.base64,
     });
     return;
   }
   // Plain browser fallback (no Electron bridge): download/open via data URL.
   const a = document.createElement("a");
-  a.href = `data:${entry.att.mimeType || "application/octet-stream"};base64,${entry.base64}`;
-  a.download = entry.att.filename || "attachment";
+  a.href = `data:${mimeType};base64,${entry.base64}`;
+  a.download = filename;
   a.click();
 }
 
@@ -918,9 +1124,13 @@ function openAttachmentExternal(entry) {
 // way (the menu then waits for them, see maybeOpenEmailAttachmentMenu).
 function emailAttachmentMenuFile(entry) {
   if (!entry || !entry.att || !entry.base64) return null;
+  const mimeType = attachmentDeliveredMime(entry);
   return {
-    filename: entry.att.filename || "attachment",
-    mimeType: entry.att.mimeType || "application/octet-stream",
+    filename: attachmentDeliveryName(
+      entry.att.filename || "attachment",
+      mimeType
+    ),
+    mimeType,
     base64: entry.base64,
   };
 }
@@ -932,6 +1142,22 @@ function openEmailAttachmentMenu(entry) {
   const file = emailAttachmentMenuFile(entry);
   if (file) {
     void attachmentContextMenu(file);
+    return;
+  }
+  // The file itself will never be fetched (larger than the server sends): the
+  // menu still acts on the preview picture when one is on screen.
+  if (entry.tooLarge || entry.permanent) {
+    const preview =
+      entry.img && entry.img.src ? dataUrlAttachment(entry.img.src) : null;
+    if (preview) {
+      void attachmentContextMenu({
+        filename: entry.att.filename || entry.img.alt || "attachment",
+        mimeType: preview.mimeType,
+        base64: preview.base64,
+      });
+    } else {
+      toast(t("email.downloadTooLarge"), "info");
+    }
     return;
   }
   entry.menuWhenLoaded = true;
@@ -1769,6 +1995,11 @@ function renderEmailAttachment(att, messageId) {
       progressStartedAt: 0,
       base64: null,
       printBtn: null,
+      deliveredMime: null,
+      longReply: false,
+      permanent: false,
+      tooLarge: false,
+      note: null,
     };
     emailAttachmentEntries.set(att.id, entry);
     wireAttachmentImage(img, att.filename, { kind: "email", item: att });
@@ -1797,6 +2028,11 @@ function renderEmailAttachment(att, messageId) {
       tile,
       att,
       messageId,
+      wrap,
+      // Filled in when the reply delivers a picture (a PDF rendered by the
+      // server): the tile then gives way to the preview.
+      preview: null,
+      img: null,
       requested: false,
       attempts: 0,
       gaveUp: false,
@@ -1804,6 +2040,11 @@ function renderEmailAttachment(att, messageId) {
       retryTimer: null,
       base64: null,
       printBtn: null,
+      deliveredMime: null,
+      longReply: false,
+      permanent: false,
+      tooLarge: false,
+      note: null,
     };
     emailAttachmentEntries.set(att.id, entry);
     tile.addEventListener("click", () => openAttachmentExternal(entry));
@@ -1846,9 +2087,13 @@ function renderEmailAttachment(att, messageId) {
     printBtn.disabled = true;
     printBtn.addEventListener("click", () => {
       if (!entry.base64) return;
+      const mimeType = attachmentDeliveredMime(entry);
       printAttachment({
-        filename: entry.att.filename || "attachment",
-        mimeType: entry.att.mimeType || "application/octet-stream",
+        filename: attachmentDeliveryName(
+          entry.att.filename || "attachment",
+          mimeType
+        ),
+        mimeType,
         base64: entry.base64,
       });
     });
@@ -1867,9 +2112,15 @@ async function printRequestDocument(requestId, document) {
     const data = await api(`/requests/${requestId}/documents/${document.id}`);
     const file = data && data.document;
     if (!file || !file.base64) throw new Error(t("serverError"));
+    // The office endpoint delivers a PDF as its rendered picture: print what
+    // was delivered, under the name that matches those bytes.
+    const mimeType = file.mimeType || document.mimeType || "application/octet-stream";
     await printAttachment({
-      filename: file.filename || document.filename,
-      mimeType: file.mimeType || document.mimeType,
+      filename: attachmentDeliveryName(
+        file.filename || document.filename || "attachment",
+        mimeType
+      ),
+      mimeType,
       base64: file.base64,
     });
   } catch (err) {
@@ -1898,9 +2149,14 @@ async function openRequestDocumentMenu(requestId, document) {
     const file = data && data.document;
     if (!file || !file.base64) throw new Error(t("serverError"));
     requestDocumentBytes.set(id, file.base64);
+    const mimeType =
+      file.mimeType || document.mimeType || "application/octet-stream";
     void attachmentContextMenu({
-      filename: file.filename || document.filename || "attachment",
-      mimeType: file.mimeType || document.mimeType || "application/octet-stream",
+      filename: attachmentDeliveryName(
+        file.filename || document.filename || "attachment",
+        mimeType
+      ),
+      mimeType,
       base64: file.base64,
     });
   } catch (err) {
@@ -1916,8 +2172,10 @@ async function openRequestDocumentMenu(requestId, document) {
 // GET /requests/:id/documents/:docId - the endpoint the Print button already
 // uses. A picture is therefore fetched when the panel is drawn and cached by
 // document id, so a language change re-renders the panel without downloading it
-// again. Anything else stays a named row: a PDF is printed on demand.
+// again. A PDF is fetched the same way: the office endpoint delivers it as its
+// rendered first page (a picture), never as PDF bytes.
 const requestDocumentBytes = new Map(); // document id -> base64
+const requestDocumentPreviews = new Map(); // document id -> { mimeType, base64, … }
 
 /** The files a broker attached, with a preview for every picture. */
 function requestDocumentsList(request) {
@@ -1931,7 +2189,11 @@ function requestDocumentsList(request) {
 /** One attached file: a picture preview, or a tile with the file's type. */
 function requestDocumentRow(request, document) {
   const isImage = requestDocumentIsImage(document);
-  const item = el("li", null, isImage ? { class: "is-image" } : null);
+  // A PDF shows a picture too when the server rendered its first page for it
+  // (it arrives with the document's own fetch, see loadRequestDocumentBytes);
+  // until/unless it does, the row falls back to the file's type tile.
+  const isPdf = requestDocumentIsPdf(document);
+  const item = el("li", null, isImage || isPdf ? { class: "is-image" } : null);
   item.dataset.documentId = String(document.id);
   item.addEventListener("contextmenu", (e) => {
     e.preventDefault();
@@ -1943,7 +2205,7 @@ function requestDocumentRow(request, document) {
     item.classList.add("certificate-candidate");
   }
 
-  if (isImage) {
+  if (isImage || isPdf) {
     const img = el("img", null, {
       class: "request-side-thumb attachment-loading",
       alt: document.filename || t("email.attachment"),
@@ -1953,10 +2215,15 @@ function requestDocumentRow(request, document) {
       img.classList.remove("attachment-loading");
       img.classList.add("attachment-unavailable");
     });
-    wireAttachmentImage(img, document.filename, {
-      kind: "request",
-      item: document,
-    });
+    wireAttachmentImage(
+      img,
+      document.filename,
+      { kind: "request", item: document },
+      null,
+      // The menu of a request file acts on what the office endpoint delivers
+      // (a PDF comes back rendered as a picture), fetched on demand.
+      () => void openRequestDocumentMenu(request.id, document)
+    );
     trackCtrlCursor(img);
     item.appendChild(img);
   } else {
@@ -1991,34 +2258,81 @@ function requestDocumentRow(request, document) {
 }
 
 /**
- * Fill a picture's preview in, fetching its bytes once. A failure leaves the
- * file's name in place with the thumbnail marked unavailable: the Print button
- * still works, and the next render tries again.
+ * Fill the thumbnail in, fetching the document once. A picture comes back as
+ * its bytes; a PDF comes back as its rendered first page (the office endpoint
+ * sends the picture, not the PDF). A document without a rendered page falls
+ * back to its type tile. A failure leaves the file's name in place with the
+ * thumbnail marked unavailable: the Print button still works, and the next
+ * render tries again.
  */
 function loadRequestDocumentBytes(requestId, document, item) {
   const id = Number(document && document.id);
   if (!Number.isInteger(id) || id <= 0) return;
-  // Only pictures are downloaded for the panel itself.
-  if (!requestDocumentIsImage(document)) return;
+  const isImage = requestDocumentIsImage(document);
+  const isPdf = requestDocumentIsPdf(document);
+  if (!isImage && !isPdf) return;
 
-  const show = (base64) => {
+  const showImage = (base64) => {
     const img = item.querySelector("img.request-side-thumb");
     if (!img || !base64) return;
     img.src = `data:${requestDocumentImageMime(document)};base64,${base64}`;
     img.classList.remove("attachment-unavailable");
   };
+  const showPreview = (preview) => {
+    const img = item.querySelector("img.request-side-thumb");
+    if (!img || !preview || !preview.base64) return false;
+    img.src = `data:${preview.mimeType || "image/jpeg"};base64,${preview.base64}`;
+    img.classList.remove("attachment-unavailable");
+    return true;
+  };
+  // A PDF without a rendered page is the plain file row it used to be.
+  const showKindTile = () => {
+    const img = item.querySelector("img.request-side-thumb");
+    if (!img || !img.parentNode) return;
+    item.classList.remove("is-image");
+    item.replaceChild(
+      el("span", attachmentTypeLabel(document), { class: "request-side-kind" }),
+      img
+    );
+  };
 
-  const cached = requestDocumentBytes.get(id);
-  if (cached) {
-    show(cached);
+  if (isImage && requestDocumentBytes.has(id)) {
+    showImage(requestDocumentBytes.get(id));
+    return;
+  }
+  if (isPdf && requestDocumentPreviews.has(id)) {
+    if (!showPreview(requestDocumentPreviews.get(id))) showKindTile();
     return;
   }
   api(`/requests/${requestId}/documents/${id}`)
     .then((data) => {
       const file = data && data.document;
-      if (!file || !file.base64) throw new Error(t("serverError"));
-      requestDocumentBytes.set(id, file.base64);
-      show(file.base64);
+      if (!file) throw new Error(t("serverError"));
+      if (isImage) {
+        if (!file.base64) throw new Error(t("serverError"));
+        requestDocumentBytes.set(id, file.base64);
+        showImage(file.base64);
+        return;
+      }
+      // A PDF is delivered as its rendered picture (image/*) by the office
+      // endpoint; an older server sends the PDF bytes plus `preview`.
+      const rendered =
+        file.base64 &&
+        typeof file.mimeType === "string" &&
+        file.mimeType.startsWith("image/")
+          ? { mimeType: file.mimeType, base64: file.base64 }
+          : null;
+      const preview =
+        rendered || (file.preview && file.preview.base64 ? file.preview : null);
+      if (preview) {
+        requestDocumentPreviews.set(id, preview);
+        showPreview(preview);
+      } else {
+        // No rendered page (an older server, a broken PDF): keep the bytes the
+        // row's menu and print will need and show the plain file tile.
+        if (file.base64) requestDocumentBytes.set(id, file.base64);
+        showKindTile();
+      }
     })
     .catch((err) => {
       console.warn("Failed to load a request document:", err);
@@ -2231,22 +2545,182 @@ function requestEmailAttachments() {
 // socket, so allow still-missing attachments to be requested again on the
 // fresh connection. This is the key recovery for an unstable connection that
 // drops in the middle of loading a picture.
+//
+// The retry budget (`attempts`) is deliberately NOT reset here: a connection
+// that keeps dropping must end in the graceful fallback instead of looping
+// forever, and a card the server refused (too large) is never asked again.
 function retryPendingAttachments() {
   for (const entry of emailAttachmentEntries.values()) {
-    if (isAttachmentLoaded(entry)) continue;
+    if (isAttachmentLoaded(entry) || entry.permanent) continue;
     entry.inFlight = false;
     entry.requested = true;
     entry.gaveUp = false;
-    entry.attempts = 0;
     clearAttachmentTimers(entry);
     showQueuedAttachmentProgress(entry);
   }
   pumpAttachmentQueue();
 }
 
+// The connection dropped: every attachment that was mid-download says so on
+// its overlay instead of showing a frozen percentage. The reconnect re-queues
+// them (retryPendingAttachments).
+function pauseInFlightAttachments() {
+  for (const entry of emailAttachmentEntries.values()) {
+    if (!entry || !entry.inFlight) continue;
+    pauseAttachmentProgress(entry, "email.downloadRetrying");
+  }
+}
+
 // Set once the worker completes (saves) or cancels the email. From then on a
 // reconnect must not claim the email again.
 let leavingEmail = false;
+
+// One get_attachment reply: fill the entry in, or record why it did not come.
+// Top-level so the whole attachment lifecycle can be driven by tests
+// (test/client/attachmentPreview.test.cjs).
+function handleAttachmentReply(msg) {
+  const entry = emailAttachmentEntries.get(msg.id);
+  if (!entry) return;
+  // A reply arrived, so cancel the "request was lost" timeout.
+  clearTimeout(entry.timer);
+  entry.timer = null;
+  entry.inFlight = false;
+  entry.requested = false;
+  setAttachmentBusy(entry, false);
+
+  const preview =
+    msg.preview && typeof msg.preview.base64 === "string" && msg.preview.base64
+      ? msg.preview
+      : null;
+
+  // A PDF the server could not render: there is no PDF to fall back on any
+  // more (the card only ever receives the picture), so retrying is pointless.
+  if (msg.failed || msg.permanent) {
+    console.error(
+      `Email attachment "${entry.att.filename || entry.att.id}" could not be delivered:`,
+      msg.error || "unknown error"
+    );
+    entry.permanent = true;
+    giveUpOnAttachment(entry, "failed");
+    pumpAttachmentQueue();
+    return;
+  }
+
+  // The server has the bytes but will not send them (above its hard
+  // limit, or an older server's "too large" answer): retrying can never
+  // help. A PDF's first page still arrives as a picture, so the worker can
+  // read the document even though the file cannot be opened here.
+  if (msg.tooLarge || (msg.ok && !msg.base64)) {
+    markAttachmentTooLarge(entry, preview);
+    pumpAttachmentQueue();
+    return;
+  }
+
+  if (entry.tile) {
+    // Non-image attachment (PDF, document…). A PDF comes back as its rendered
+    // page 1 (mimeType image/*): the tile gives way to the picture, and that
+    // delivered picture is the attachment from then on (Print / menu / open).
+    // Anything else stays the file tile.
+    if (msg.ok) {
+      if (msg.base64) {
+        entry.base64 = msg.base64;
+        // Re-enable a tile that was previously marked unavailable after a
+        // transient failure (e.g. the connection recovered on a reconnect).
+        entry.tile.classList.remove("attachment-unavailable");
+        entry.tile.disabled = false;
+        if (entry.printBtn) entry.printBtn.disabled = false;
+      }
+      entry.tile.classList.remove("attachment-loading");
+      const deliveredMime =
+        typeof msg.mimeType === "string" ? msg.mimeType : "";
+      if (msg.base64 && deliveredMime.startsWith("image/")) {
+        entry.deliveredMime = deliveredMime;
+        showAttachmentImage(entry, deliveredMime, msg.base64);
+      } else if (preview) {
+        // An older server sent the PDF bytes plus a preview: show the picture,
+        // but the PDF remains the delivered file.
+        showAttachmentImage(entry, preview.mimeType, preview.base64);
+      }
+      if (msg.compressed) {
+        addAttachmentNote(entry, t("email.downloadCompressed"));
+      }
+      maybeOpenEmailAttachmentMenu(entry);
+    } else {
+      console.error(
+        `Email attachment "${entry.att.filename || entry.att.id}" was not delivered:`,
+        msg.error || "unknown error"
+      );
+      pauseAttachmentProgress(entry, "email.downloadFailed");
+      onAttachmentFailed(entry, "email.downloadFailed");
+    }
+    pumpAttachmentQueue();
+    return;
+  }
+  if (!entry.img) {
+    pumpAttachmentQueue();
+    return;
+  }
+  if (
+    msg.ok &&
+    msg.base64 &&
+    typeof msg.mimeType === "string" &&
+    msg.mimeType.startsWith("image/")
+  ) {
+    const src = `data:${msg.mimeType};base64,${msg.base64}`;
+    // Keep the bytes as well, so the Print button can print the picture
+    // exactly like a dropped file.
+    entry.base64 = msg.base64;
+    entry.deliveredMime = msg.mimeType;
+    if (entry.printBtn) entry.printBtn.disabled = false;
+    if (msg.compressed) {
+      addAttachmentNote(entry, t("email.downloadCompressed"));
+    }
+    // A give-up leaves the filename placeholder in the preview; the bytes
+    // just arrived, so drop it and show the picture again.
+    if (entry.fallback) {
+      entry.fallback.remove();
+      entry.fallback = null;
+    }
+    entry.img.classList.remove("attachment-hidden");
+    if (entry.img.parentNode) {
+      entry.img.src = src;
+      entry.img.classList.remove("attachment-loading");
+      trackCtrlCursor(entry.img);
+    } else {
+      // The preview was replaced with a filename placeholder after an
+      // earlier give-up; rebuild it now that the bytes have arrived.
+      const img = el("img");
+      img.alt = entry.att.filename || t("email.attachment");
+      img.src = src;
+      wireAttachmentImage(img, entry.att.filename, {
+        kind: "email",
+        item: entry.att,
+      });
+      trackCtrlCursor(img);
+      const placeholder = entry.wrap
+        ? entry.wrap.querySelector("span.muted")
+        : null;
+      if (placeholder) placeholder.replaceWith(img);
+      else if (entry.wrap) entry.wrap.appendChild(img);
+      entry.img = img;
+    }
+    maybeOpenEmailAttachmentMenu(entry);
+    finishAttachmentProgress(entry);
+  } else if (!msg.ok) {
+    // The server answered with an error (a Gmail quota cooldown, a file
+    // that is gone…): that is not "connection lost", and the log says so.
+    console.error(
+      `Email attachment "${entry.att.filename || entry.att.id}" was not delivered:`,
+      msg.error || "unknown error"
+    );
+    pauseAttachmentProgress(entry, "email.downloadFailed");
+    onAttachmentFailed(entry, "email.downloadFailed");
+  } else {
+    pauseAttachmentProgress(entry, "email.downloadRetrying");
+    onAttachmentFailed(entry, "email.downloadRetrying");
+  }
+  pumpAttachmentQueue();
+}
 
 function setupEmailSocket() {
   if (!PendingEmail || !PendingEmail.messageId) {
@@ -2290,7 +2764,11 @@ function setupEmailSocket() {
 
   emailSocket = new UnreadEmailSocket({
     // The server released this connection's claims: re-claim on reconnect.
-    close: () => resetOutboxEmailClaims(),
+    // Anything mid-download is told the connection broke, not left frozen.
+    close: () => {
+      resetOutboxEmailClaims();
+      pauseInFlightAttachments();
+    },
     auth_ok: () => {
       if (getRole() === "2") {
         sendPresence(presenceStatusFor("working", lastActivityAt));
@@ -2338,85 +2816,7 @@ function setupEmailSocket() {
       setMessage(message, true);
       toast(message, "error");
     },
-    get_attachment: (msg) => {
-      const entry = emailAttachmentEntries.get(msg.id);
-      if (!entry) return;
-      // A reply arrived, so cancel the "request was lost" timeout.
-      clearTimeout(entry.timer);
-      entry.timer = null;
-      entry.inFlight = false;
-      entry.requested = false;
-
-      if (entry.tile) {
-        // Non-image attachment (PDF, document…): keep the bytes so a click on
-        // the tile opens the file with the system's default application.
-        if (msg.ok && msg.base64) {
-          entry.base64 = msg.base64;
-          entry.tile.classList.remove("attachment-loading");
-          // Re-enable a tile that was previously marked unavailable after a
-          // transient failure (e.g. the connection recovered on a reconnect).
-          entry.tile.classList.remove("attachment-unavailable");
-          entry.tile.disabled = false;
-          if (entry.printBtn) entry.printBtn.disabled = false;
-          maybeOpenEmailAttachmentMenu(entry);
-        } else {
-          onAttachmentFailed(entry);
-        }
-        pumpAttachmentQueue();
-        return;
-      }
-      if (!entry.img) {
-        pumpAttachmentQueue();
-        return;
-      }
-      if (
-        msg.ok &&
-        msg.base64 &&
-        typeof msg.mimeType === "string" &&
-        msg.mimeType.startsWith("image/")
-      ) {
-        const src = `data:${msg.mimeType};base64,${msg.base64}`;
-        // Keep the bytes as well, so the Print button can print the picture
-        // exactly like a dropped file.
-        entry.base64 = msg.base64;
-        if (entry.printBtn) entry.printBtn.disabled = false;
-        // A give-up leaves the filename placeholder in the preview; the bytes
-        // just arrived, so drop it and show the picture again.
-        if (entry.fallback) {
-          entry.fallback.remove();
-          entry.fallback = null;
-        }
-        entry.img.classList.remove("attachment-hidden");
-        if (entry.img.parentNode) {
-          entry.img.src = src;
-          entry.img.classList.remove("attachment-loading");
-          trackCtrlCursor(entry.img);
-        } else {
-          // The preview was replaced with a filename placeholder after an
-          // earlier give-up; rebuild it now that the bytes have arrived.
-          const img = el("img");
-          img.alt = entry.att.filename || t("email.attachment");
-          img.src = src;
-          wireAttachmentImage(img, entry.att.filename, {
-            kind: "email",
-            item: entry.att,
-          });
-          trackCtrlCursor(img);
-          const placeholder = entry.wrap
-            ? entry.wrap.querySelector("span.muted")
-            : null;
-          if (placeholder) placeholder.replaceWith(img);
-          else if (entry.wrap) entry.wrap.appendChild(img);
-          entry.img = img;
-        }
-        maybeOpenEmailAttachmentMenu(entry);
-        finishAttachmentProgress(entry);
-      } else {
-        pauseAttachmentProgress(entry);
-        onAttachmentFailed(entry);
-      }
-      pumpAttachmentQueue();
-    },
+    get_attachment: (msg) => handleAttachmentReply(msg),
     email_send_failed: handleEmailSendFailed,
     // The server keeps retrying a reply email (the policy is saved, its files
     // have not reached the broker yet) or stopped: keep the banner current.
@@ -2938,16 +3338,37 @@ function dataUrlAttachment(dataUrl) {
 function certificateChoiceBytes(choice) {
   if (!choice) return null;
   if (choice.kind === "request") {
-    const base64 = requestDocumentBytes.get(Number(choice.id));
-    return base64
-      ? { filename: choice.filename, mimeType: choice.mimeType, base64 }
-      : null;
+    const id = Number(choice.id);
+    const base64 = requestDocumentBytes.get(id);
+    if (base64) {
+      return {
+        filename: attachmentDeliveryName(choice.filename, choice.mimeType),
+        mimeType: choice.mimeType,
+        base64,
+      };
+    }
+    // A request PDF is delivered as its rendered picture (the office endpoint
+    // sends the picture, not the PDF): that picture is the certificate.
+    const preview = requestDocumentPreviews.get(id);
+    if (preview && preview.base64) {
+      const mimeType = preview.mimeType || "image/jpeg";
+      return {
+        filename: attachmentDeliveryName(choice.filename, mimeType),
+        mimeType,
+        base64: preview.base64,
+      };
+    }
+    return null;
   }
   const entry = emailAttachmentEntries.get(choice.id);
   if (!entry || !entry.base64) return null;
+  const mimeType = attachmentDeliveredMime(entry);
   return {
-    filename: entry.att.filename || choice.filename,
-    mimeType: entry.att.mimeType || choice.mimeType,
+    filename: attachmentDeliveryName(
+      entry.att.filename || choice.filename,
+      mimeType
+    ),
+    mimeType,
     base64: entry.base64,
   };
 }

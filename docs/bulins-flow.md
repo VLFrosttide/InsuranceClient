@@ -345,6 +345,15 @@ colour, registration date, vehicle class, fuel, engine size, owner name and
 address. Those values are typed into the portal and merged into our form's
 prefill; a long VIN never has to be retyped by hand.
 
+A photograph is straightened and cropped before the engine reads it
+(`src/scanOrient.js`, see `scan-orientation.md`): the blue outline made square,
+the page turned upright by the QR code it prints bottom right - or, when that
+cannot be read, by the OCR engine itself, which reads the certificate's printed
+words in the right way up and only gibberish turned over - and cut to the
+outline. The crop never touches the disk: it goes to the OCR engine and to the
+scan window in memory, and the scan window shows the page the way the engine
+saw it. PDFs and TIFFs are read as they are.
+
 The folder is treated as something that can disappear: it is created on start,
 re-created by a five-second heartbeat if it is deleted, and the listener is
 re-attached when it dies (it does, silently, on some network folders). A scan is
@@ -376,6 +385,8 @@ form without saving offers it again. Every step is written to `logs/scans.log`.
 | `src/emailInfoHtml.js` | the flow-info window page (email/request text, portal rows, tick, buttons) |
 | `renderer/infoWindowPreload.js` | that window's bridge: Fill again / Clear filled and the live marks |
 | `src/scans.js` | the folder watcher, OCR, and what a scan gives the form |
+| `src/scanOrient.js` | straightening and cropping a scan photograph (the outline, the tilt, the way up by the QR code, the crop) |
+| `src/scanSplit.js` | splitting an upright certificate at the blue spine into its two panel pages (no spine = not split) |
 | `src/main.js` | the IPC surface, the walk-in flow print watch and its attachment, the Desktop watcher, the scan queue and the guarded scan deletion, the certificate window |
 | `renderer/portalPolicyFacts.js` | the portal's dates/period/vehicle type mapped onto the form's own values |
 | `renderer/WorkPage/WorkPage.js` | who opens the portal, the request lease and its hand-off to the form, the scan prompt, the completed-walk-in hand-off, the Settings tab (the Bulins switch) |

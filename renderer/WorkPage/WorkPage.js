@@ -3946,6 +3946,16 @@ function editNonTurkFee(currency) {
     : EDIT_NON_TURK_FEE;
 }
 
+// The express fee recorded on a policy (folded into its Price at creation).
+// A tariff recalculation adds it back so editing an express policy's duration
+// or vehicle type never silently drops the fee from its price.
+function editExpressFee(insurance) {
+  if (!insurance) return 0;
+  const fee = Number(String(insurance.ExpressFee ?? "").replace(",", "."));
+  if (!Number.isFinite(fee) || fee <= 0) return 0;
+  return fee;
+}
+
 // Stored Otomobil value -> tariff key ("Auto" / "Motor" / "Bus" / "Trailer").
 // Accepts the values the add form stores as well as their Bulgarian labels.
 function pricingVehicleKey(otomobil) {
@@ -4297,7 +4307,7 @@ function wireEditPriceRecalc(form, insurance) {
       toast(t("edit.priceUnavailable"), "error");
       return;
     }
-    priceInput.value = price.toFixed(2);
+    priceInput.value = (price + editExpressFee(insurance)).toFixed(2);
     // The recalculated price already contains exactly these fees.
     appliedFees = fees;
   }
@@ -4680,6 +4690,21 @@ function openInsuranceEditor(insurance, onDone) {
   // applies to walk-ins: email policies are broker-paid and the non-Turk tax
   // is a walk-in charge.
   //
+  // Admins can flag a policy as express or clear the flag. The server folds the
+  // configured express fee into Price (or takes the recorded fee back out), so
+  // the checkbox is hidden once the policy is annulled (its Price is the tax)
+  // or hollow (it has no price at all).
+  if (userRole === "1") {
+    spec.push({
+      key: "Express",
+      label: t("add.expressFee"),
+      type: "checkbox",
+      value:
+        String(insurance.OrderType || "").trim().toLowerCase() === "express",
+      disabled:
+        Boolean(Number(insurance.Annulled)) || isHollowPolicy(insurance),
+    });
+  }
   // Both fees are border-tariff extras: a medical or civil liability policy is
   // priced by hand, so it gets neither field (an admin may still switch such a
   // policy back to border, after which the price is typed again from the grid
@@ -12525,6 +12550,11 @@ async function adminDiagnostics() {
 // policy a broker paid for, so the two channels are reported the same way but
 // kept apart in the statistics.
 //
+// An express policy's flat fee is folded into its Price at creation. Because
+// the Bulins cost stays the tariff-grid value, that fee is pure clean profit.
+// A lira sale converted to euros from the branch tariff has no fee in the
+// converted tariff, so the recorded EUR ExpressFee is added there explicitly.
+//
 // Only border-tariff policies with a Bulins price are counted. Medical and civil
 // liability policies (priced by hand), policies with no Bulins price, policies in
 // another currency and cash expenses are never part of any figure.
@@ -12749,6 +12779,18 @@ function profitAnnulmentIsBrokerFault(policy) {
   );
 }
 
+// The express fee recorded on a policy. ExpressFee is only written for express
+// orders; OrderType is the flag and the amount is kept as the recorded fee
+// component (folded into Price at creation).
+function profitExpressFee(policy) {
+  if (!policy) return 0;
+  const fee = profitNumber(policy.ExpressFee);
+  if (!Number.isFinite(fee) || fee <= 0) return 0;
+  const flagged =
+    String((policy.OrderType || "")).trim().toLowerCase() === "express";
+  return flagged || fee > 0 ? fee : 0;
+}
+
 // The euro price of a lira policy: the walk-in tariff of its branch for the
 // same vehicle type and duration, i.e. what the very same policy costs in
 // euros. A branch or a type/duration with no tariff row has no euro price, so
@@ -12768,17 +12810,23 @@ function profitEuroPrice(policy, tariffs) {
 // the annulled policy the broker paid for.
 function profitPolicyAmounts(policy, settings, options = {}) {
   const price = profitNumber(policy ? policy.Price : "");
+  const expressFee = profitExpressFee(policy);
   const type = profitPolicyType(policy ? policy.Otomobil : "");
   const durationKey = profitDurationKey(policy ? policy.Duration : "");
   const annulled =
     options.annulled === true || Number(policy && policy.Annulled) === 1;
   // Income is the recorded price of the policy, unless the caller hands over
-  // the euro price of a lira sale.
-  const income = Number.isFinite(options.income)
+  // the euro price of a lira sale. A normal EUR express policy's Price already
+  // includes the fee; the converted lira tariff does not, so the recorded EUR
+  // fee is added there explicitly. The Bulins cost stays the tariff grid, so
+  // the whole express fee lands in clean profit.
+  const converted = Number.isFinite(options.income);
+  const baseIncome = converted
     ? options.income
     : Number.isFinite(price)
       ? price
       : 0;
+  const income = baseIncome + (converted ? expressFee : 0);
   const broker = profitPolicyIsBroker(policy);
   // An annulled policy never flew: what is left on the row is the fee the
   // company kept, that fee is the income, and nothing is paid to Bulins for it.

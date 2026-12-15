@@ -319,6 +319,20 @@ function requestDocumentIsImage(document) {
 }
 
 /**
+ * Whether a document is a PDF. The server renders a PDF's first page to a
+ * picture for the preview (see getAttachment on the mail side), so a PDF can
+ * show a thumbnail like a photo even though the file itself is a PDF.
+ *
+ * @param {{filename?: string, mimeType?: string}} document
+ * @returns {boolean}
+ */
+function requestDocumentIsPdf(document) {
+  const mime = String((document && document.mimeType) || "").toLowerCase();
+  if (mime === "application/pdf") return true;
+  return requestDocumentExtension(document) === "pdf";
+}
+
+/**
  * The mime type to build a picture's data URL with: the upload's own when it is
  * an image, otherwise the one its extension stands for.
  */

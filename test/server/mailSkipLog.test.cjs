@@ -79,6 +79,20 @@ function loadProcessEmail(brokerModule) {
     "./mailStore.js": store,
     "./quota.js": quota,
     "./brokerSenders.js": brokerModule,
+    // The delivery policy (preview / size limits) is not under test here:
+    // every attachment goes out unchanged.
+    "./attachmentDelivery.js": {
+      prepareAttachmentForClient: async (buffer, opts = {}) => ({
+        ok: true,
+        tooLarge: false,
+        compressed: false,
+        size: buffer.length,
+        originalSize: buffer.length,
+        mimeType: (opts && opts.mimeType) || "",
+        buffer,
+        preview: null,
+      }),
+    },
     // Mail/bounces.js is dependency-free, so the real one is used; a delivery
     // report would be handled before the broker gate, and the outbox is faked.
     "./bounces.js": require(serverFile("Mail", "bounces.js")),

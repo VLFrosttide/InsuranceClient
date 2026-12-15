@@ -717,7 +717,10 @@ check("the main process answers the flow", () => {
 });
 
 check("a scan is shown beside the app and always opens a form", () => {
-  ok(MAIN.includes("OpenScanWindow(scan.file, scan.name)"), "the scan is shown");
+  ok(
+    MAIN.includes("OpenScanWindow(scan.file, scan.name, scan.picture)"),
+    "the scan is shown, with the straightened picture"
+  );
   ok(MAIN.includes("ShowAttachmentWindow({"), "the broker attachment viewer is reused");
   ok(MAIN.includes("startupGraceMs: 2 * 60 * 1000"), "a just-made scan is not treated as old");
   ok(MAIN.includes("LogScan("), "the scan reason is logged");
@@ -728,6 +731,57 @@ check("a scan is shown beside the app and always opens a form", () => {
   ok(
     watcher.includes("unreadable: !scan.text"),
     "a page with no text still reaches the walk-in"
+  );
+});
+
+check("a scanned photograph is straightened in memory before the OCR reads it", () => {
+  ok(MAIN.includes("prepare: PrepareScanPicture"), "the watcher straightens each scan");
+  ok(MAIN.includes("async function PrepareScanPicture(file)"), "from the file on disk");
+  ok(
+    MAIN.includes("analyzeScan(image)") && MAIN.includes("orientScan(image, plan)"),
+    "with the scan orientation module"
+  );
+  ok(MAIN.includes("flipPlan(plan)"), "the two ways up are tried when the QR is not readable");
+  ok(MAIN.includes("scanWordHits(text)"), "the OCR read picks the way up");
+  ok(
+    MAIN.includes("recognizeFile(file, { image })"),
+    "the OCR engine reads the crop from memory"
+  );
+  const prepare = fnBody(MAIN, "PrepareScanPicture");
+  ok(!prepare.includes("writeFile"), "the straightened picture is never written to disk");
+  ok(!prepare.includes("fs."), "nothing touches the filesystem");
+  ok(
+    prepare.includes("toJPEG(92)") && prepare.includes("createFromBitmap("),
+    "the crop is encoded with nativeImage"
+  );
+  const watcher = read("src/scans.js");
+  ok(watcher.includes("this.prepare(file)"), "the watcher runs the straightening first");
+  ok(
+    watcher.includes("this.recognize(file, prepared || undefined)"),
+    "the OCR then reads the prepared picture"
+  );
+  ok(
+    watcher.includes("picture: prepared && prepared.base64 ? prepared.base64 : \"\""),
+    "the straightened picture travels with the scan"
+  );
+  ok(watcher.includes("SCAN_OCR_INLINE: \"1\""), "the picture goes to the engine in memory");
+  ok(watcher.includes("[Console]::In.ReadToEnd()"), "over the child's stdin");
+  ok(MAIN.includes('import { splitScan } from "./scanSplit.js"'), "the two-panel split module is wired");
+  ok(prepare.includes("splitScan(fixed)"), "the upright crop is split at the blue spine");
+  ok(
+    watcher.includes("images = null") && watcher.includes("sections = null"),
+    "the OCR reads the panels as separate pages"
+  );
+  ok(watcher.includes("section: String(names[index])"), "each page carries its section");
+  ok(
+    watcher.includes("read as a single page"),
+    "a picture with no spine stays a single page"
+  );
+  const scanWindow = fnBody(MAIN, "OpenScanWindow");
+  ok(scanWindow.includes("picture = \"\""), "the window takes the straightened picture");
+  ok(
+    scanWindow.includes("if (straightened) {") && scanWindow.includes('mimeType = "image/jpeg"'),
+    "and shows it instead of the sideways file"
   );
 });
 

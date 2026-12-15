@@ -35,6 +35,8 @@ pids/
 renderer/EssencePics/
 renderer/CurrencyPics/
 renderer/SaveIconPics/
+taloni/
+TaloniOutput/
 
 # No real scans or customer documents in the test suite. The OCR test builds a
 # synthetic image at runtime instead.

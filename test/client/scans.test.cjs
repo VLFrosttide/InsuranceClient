@@ -101,6 +101,7 @@ setTimeout(() => {
     layoutRows,
     fieldRows,
     pageText,
+    scanWordHits,
   } = await import(pathToFileURL(path.join(ROOT, "src", "scans.js")).href);
 
   // A watcher whose OCR is a fake that records which files it was given.
@@ -427,6 +428,132 @@ setTimeout(() => {
     watcher.stop();
   });
 
+  await check("the prepared picture is what the OCR reads and what the scan carries", async () => {
+    const dir = tmpDir();
+    const prepared = {
+      image: Buffer.from("fake-jpeg"),
+      base64: "ZmFrZS1qcGVn",
+      width: 816,
+      height: 564,
+      plan: {
+        angle: 270,
+        turn: 270,
+        tilt: 0.2,
+        width: 816,
+        height: 564,
+        orientation: "jsqr",
+        qrText: "TEST-QR",
+        aspect: 1.447,
+      },
+    };
+    const calls = [];
+    const seen = [];
+    const log = recorder();
+    const watcher = new ScanWatcher({
+      dir,
+      log,
+      settleMs: 60,
+      prepare: async () => prepared,
+      recognize: async (file, opts) => {
+        calls.push(opts);
+        return [{ texts: [{ language: "tr-TR", text: "HELLO 123" }] }];
+      },
+      onScan: (scan) => seen.push(scan),
+    });
+    watcher.start();
+    fs.writeFileSync(path.join(dir, "scan.jpg"), "new scan");
+    await until(() => seen.length === 1, 4000, "the scan");
+    ok(calls[0] === prepared, "the OCR was not handed the prepared picture");
+    eq(seen[0].picture, "ZmFrZS1qcGVn", "the straightened picture must travel with the scan");
+    eq(seen[0].oriented.orientation, "jsqr", "the plan must travel with the scan");
+    ok(log.lines.some((l) => l.includes("straightened")), "the straightening was not logged");
+    watcher.stop();
+  });
+
+  await check("a split plan is logged and the panels are what the OCR reads", async () => {
+    const dir = tmpDir();
+    const prepared = {
+      image: Buffer.from("whole-jpeg"),
+      base64: "d2hvbGUtally",
+      width: 816,
+      height: 564,
+      images: [Buffer.from("left-jpeg"), Buffer.from("right-jpeg")],
+      sections: ["left", "right"],
+      plan: {
+        angle: 0,
+        turn: 0,
+        tilt: 0,
+        width: 816,
+        height: 564,
+        orientation: "jsqr",
+        split: { ok: true, cut: 407, spineWidth: 28 },
+      },
+    };
+    const calls = [];
+    const seen = [];
+    const log = recorder();
+    const watcher = new ScanWatcher({
+      dir,
+      log,
+      settleMs: 60,
+      prepare: async () => prepared,
+      recognize: async (file, opts) => {
+        calls.push(opts);
+        return [
+          { section: "left", texts: [{ language: "tr-TR", text: "(A) PLAKA 34TEST123" }] },
+          { section: "right", texts: [{ language: "tr-TR", text: "(C.1.1) ADI SOYADI AHMET" }] },
+        ];
+      },
+      onScan: (scan) => seen.push(scan),
+    });
+    watcher.start();
+    fs.writeFileSync(path.join(dir, "split.jpg"), "new scan");
+    await until(() => seen.length === 1, 4000, "the scan");
+    ok(calls[0] === prepared, "the OCR was handed the prepared panels");
+    eq(calls[0].sections, ["left", "right"], "the panel names travel");
+    eq(seen[0].picture, "d2hvbGUtally", "the whole page still travels for the scan window");
+    eq(seen[0].oriented.split.cut, 407, "the split travels in the scan's plan");
+    ok(log.lines.some((l) => l.includes("split at 407px")), "the split was logged");
+    watcher.stop();
+  });
+
+  await check("a scan the straightener cannot prepare is read as it is", async () => {
+    const dir = tmpDir();
+    const calls = [];
+    const seen = [];
+    const log = recorder();
+    const watcher = new ScanWatcher({
+      dir,
+      log,
+      settleMs: 60,
+      prepare: async () => {
+        throw new Error("no decoder");
+      },
+      recognize: async (file, opts) => {
+        calls.push(opts);
+        return [{ texts: [{ language: "tr-TR", text: "HELLO 123" }] }];
+      },
+      onScan: (scan) => seen.push(scan),
+    });
+    watcher.start();
+    fs.writeFileSync(path.join(dir, "scan.jpg"), "new scan");
+    await until(() => seen.length === 1, 4000, "the scan");
+    eq(calls[0], undefined, "the OCR was handed a picture that was never made");
+    eq(seen[0].picture, "", "no picture must travel");
+    eq(seen[0].oriented, null, "no plan must travel");
+    ok(log.lines.some((l) => l.includes("no decoder")), "the failure was not logged");
+    watcher.stop();
+  });
+
+  await check("the certificate's printed words pick a right-way-up read from gibberish", async () => {
+    ok(
+      scanWordHits("PLAKA 34TEST123 TESCİL TARİHİ ŞASE NMOGXXTTPGAB21401") >= 3,
+      "an upright read must find the printed words"
+    );
+    eq(scanWordHits("TOVTZ8V9dUXX90WN tovızgv oş N0101f 41 9tELT wvpwı"), 0, "gibberish");
+    eq(scanWordHits(""), 0, "empty");
+  });
+
   await check("missing languages are worked out from the installed packs", async () => {
     eq(missingOcrLanguages(["bg", "en-US"]), ["tr"]);
     eq(missingOcrLanguages(["tr-TR"]), []);
@@ -489,6 +616,28 @@ setTimeout(() => {
         "the plate row was not rebuilt"
       );
       ok(!saved.includes("%"), "a confidence was left in the text");
+    });
+
+    await check("a picture kept in memory is read instead of the file", async () => {
+      const bytes = fs.readFileSync(sample);
+      const pages = await recognizeFile("not-a-real-file.jpg", { image: bytes });
+      eq(pages.length, 1, "page count");
+      const text = pages[0].texts.map((t) => t.text).join("\n");
+      ok(/TOYOTA/i.test(text), "the picture in memory was not read");
+    });
+
+    await check("several pictures kept in memory are read as pages, one each", async () => {
+      const bytes = fs.readFileSync(sample);
+      const pages = await recognizeFile("not-a-real-file.jpg", {
+        images: [bytes, bytes],
+        sections: ["left", "right"],
+      });
+      eq(pages.length, 2, "one page per picture");
+      eq(pages.map((page) => page.section), ["left", "right"], "pages tagged by section");
+      for (const page of pages) {
+        const text = page.texts.map((t) => t.text).join("\n");
+        ok(/TOYOTA/i.test(text), "a picture in memory was not read");
+      }
     });
   } else {
     console.log("  SKIP  the real Windows OCR check (needs Windows)");

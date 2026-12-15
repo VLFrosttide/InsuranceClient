@@ -162,6 +162,36 @@ const fakeRecognize = async () => [
     eq(scan.text, "", "no text");
     eq(scan.fields, {}, "no fields");
   });
+
+  await check("a split certificate's pages carry their section on the rows", async () => {
+    const left = certificatePage([
+      ["(A) PLAKA", "34TEST123"],
+      ["(E) ŞASİ NO", "NMTKR123456789012"],
+    ]);
+    const right = certificatePage([
+      ["(C.1.1) ADI SOYADI", "AHMET YILMAZ"],
+      ["(C.2) ADRESİ", "ISTANBUL KADIKOY"],
+    ]);
+    const scan = scanRecord([
+      { ...left, section: "left" },
+      { ...right, section: "right" },
+    ]);
+    eq(scan.fields.CarNumber, "34TEST123", "left panel plate");
+    eq(scan.fields.OwnerName, "AHMET YILMAZ", "right panel owner");
+    ok(
+      scan.hint.some((row) => row.key === "CarNumber" && row.section === "left"),
+      "the plate row came from the left panel"
+    );
+    ok(
+      scan.hint.some((row) => row.key === "OwnerName" && row.section === "right"),
+      "the owner row came from the right panel"
+    );
+    eq(
+      scanRecord([left]).hint.some((row) => "section" in row),
+      false,
+      "an unsplit page's rows carry no section"
+    );
+  });
   await check("the folder is created again after it was deleted", async () => {
     const dir = path.join(tmpDir(), "Scans");
     const scans = [];

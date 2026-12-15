@@ -67,6 +67,20 @@ const STUBS = {
   "./mailStore.js": store,
   "./quota.js": quota,
   "./brokerSenders.js": { shouldShowBrokerEmail: async () => state.show },
+  // The delivery policy (preview / size limits) is tested in attachmentPreview
+  // and attachmentDelivery: here every attachment goes out unchanged.
+  "./attachmentDelivery.js": {
+    prepareAttachmentForClient: async (buffer, opts = {}) => ({
+      ok: true,
+      tooLarge: false,
+      compressed: false,
+      size: buffer.length,
+      originalSize: buffer.length,
+      mimeType: (opts && opts.mimeType) || "",
+      buffer,
+      preview: null,
+    }),
+  },
   // A delivery failure report is handled before the broker gate (a reply that
   // bounced is not a card); the parser is the real one, the outbox is a fake.
   "./bounces.js": bounces,

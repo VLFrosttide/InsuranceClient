@@ -174,6 +174,27 @@ const M = mod.exports;
     );
   });
 
+  await check("a folded express fee is charged as one policy sale row", async () => {
+    const conn = makeConn();
+    const result = await M.decreaseBrokerForInsurance(conn, 35, 55, {
+      reason: "169979",
+      author: "PLAMEN",
+      blancNumber: "169979",
+      createdAt: "2026-10-21 13:21:14",
+    });
+
+    eq(result, { amount: 55, movementId: 77 }, "one total charge");
+    const inserts = conn.queries.filter((q) =>
+      q.sql.startsWith("INSERT INTO broker_balance_movements")
+    );
+    eq(inserts.length, 1, "no separate express_fee row");
+    eq(
+      inserts[0].params,
+      [35, -55, "policy", "169979", "PLAMEN", "169979", "2026-10-21 13:21:14"],
+      "the whole folded price is the policy row"
+    );
+  });
+
   await check("recordBrokerMovement reports the id it wrote", async () => {
     const conn = makeConn();
     const mov = await M.recordBrokerMovement(conn, 35, 20, "increase", {

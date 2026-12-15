@@ -76,7 +76,11 @@ menu:
 - A **picture** uses the shared zoom/pan page: toolbar (−, 100 %, +, fit, print),
   wheel zoom around the pointer, drag to pan, `+` `-` `0` keys. The window's
   print button reprints the same file without reopening it.
-- A **PDF** uses Chromium's own viewer (its zoom and scrolling).
+- A **PDF** in the attachment list is delivered to the card as its rendered
+  first page, so it behaves exactly like a picture: click = the picture viewer,
+  right-click = this menu on that picture, Print = that picture. (A PDF the
+  card receives from the broker-facing endpoints is still a PDF and keeps
+  Chromium's own viewer.) See `docs/attachment-downloads.md`.
 - A file the in-app window cannot render (Word, Excel, ...) only offers
   **Open with the default app**.
 - Text inputs keep the normal Copy/Paste menu; only attachment elements

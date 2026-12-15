@@ -8,6 +8,7 @@ import {
   screen,
   ipcMain,
   Menu,
+  nativeImage,
   nativeTheme,
   dialog,
   shell,
@@ -25,7 +26,15 @@ import crypto from "node:crypto";
 import electronUpdater from "electron-updater";
 import { Outbox } from "./outbox.js";
 import { BulinsController } from "./bulins.js";
-import { ScanWatcher, ensureOcrLanguages, SCAN_EXTENSIONS } from "./scans.js";
+import {
+  ScanWatcher,
+  ensureOcrLanguages,
+  SCAN_EXTENSIONS,
+  recognizeFile,
+  scanWordHits,
+} from "./scans.js";
+import { analyzeScan, orientScan, flipPlan } from "./scanOrient.js";
+import { splitScan } from "./scanSplit.js";
 import {
   pdfFields,
   policyPdfName,
@@ -2620,8 +2629,12 @@ function ScanWindowLabels() {
 /**
  * Show a newly scanned file beside the app, with the same zoom/pan viewer as a
  * broker attachment. Only a file inside Desktop\Scans is ever read.
+ *
+ * `picture` is the straightened crop kept in memory by PrepareScanPicture
+ * (base64 JPEG): the worker sees the page the way the OCR engine saw it. When
+ * it is empty the file itself is shown.
  */
-async function OpenScanWindow(file, name) {
+async function OpenScanWindow(file, name, picture = "") {
   try {
     const root = path.resolve(path.join(app.getPath("desktop"), "Scans"));
     const target = path.resolve(String(file || ""));
@@ -2632,16 +2645,25 @@ async function OpenScanWindow(file, name) {
     if (!SCAN_EXTENSIONS.has(path.extname(target).toLowerCase())) {
       return { ok: false, error: "Not a scan file." };
     }
-    const stat = await fs.promises.stat(target);
-    if (stat.size > 50 * 1024 * 1024) {
-      LogScan(`"${name || path.basename(target)}" is too big for the side window.`);
-      return { ok: false, error: "The scan is too big to preview." };
-    }
-    const base64 = (await fs.promises.readFile(target)).toString("base64");
     const filename = path.basename(target) || String(name || "scan");
+    const straightened = typeof picture === "string" && picture.length > 0;
+    let base64 = picture;
+    let mimeType = ScanFileMimeType(filename);
+    let shownName = filename;
+    if (straightened) {
+      shownName = `${filename.replace(/\.[^.]+$/, "")}-fixed.jpg`;
+      mimeType = "image/jpeg";
+    } else {
+      const stat = await fs.promises.stat(target);
+      if (stat.size > 50 * 1024 * 1024) {
+        LogScan(`"${name || filename}" is too big for the side window.`);
+        return { ok: false, error: "The scan is too big to preview." };
+      }
+      base64 = (await fs.promises.readFile(target)).toString("base64");
+    }
     const result = await ShowAttachmentWindow({
-      filename,
-      mimeType: ScanFileMimeType(filename),
+      filename: shownName,
+      mimeType,
       base64,
       labels: ScanWindowLabels(),
       // The scanned document stays beside the app across page switches; the
@@ -2649,7 +2671,7 @@ async function OpenScanWindow(file, name) {
       persistent: true,
     });
     LogScan(
-      `"${filename}" side window: ${result && result.ok ? "opened" : "failed"}.`
+      `"${shownName}" side window: ${result && result.ok ? "opened" : "failed"}.`
     );
     return result;
   } catch (err) {
@@ -2662,6 +2684,142 @@ async function OpenScanWindow(file, name) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Scan straightening (see docs/scan-orientation.md)
+// ---------------------------------------------------------------------------
+// Walk-in scans are photographs of the certificate: sideways or upside down,
+// turned by up to ~20 degrees, and only partly filling the picture. The OCR
+// engine only undoes the quarter turn a phone stores in EXIF, and these photos
+// carry none, so the page is straightened and cropped here first - in memory,
+// with nativeImage: the picture the OCR engine then reads is the bytes handed
+// back, never a file on disk.
+//
+// The way up comes from the QR code the page prints in its bottom right corner
+// (jsQR, or the code's dark block). When neither can be read, the OCR engine
+// itself decides: it reads the certificate's printed words in the page that is
+// the right way up and only gibberish in the one turned over.
+const SCAN_PICTURE_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".bmp"]);
+
+// How many of the certificate's printed words an OCR read of one picture finds.
+async function ScanPictureWords(file, image) {
+  try {
+    const pages = await recognizeFile(file, { image });
+    const text = pages
+      .map((page) => page.texts.map((entry) => entry.text).join(" "))
+      .join(" ");
+    return { hits: scanWordHits(text), length: text.replace(/\s+/g, " ").trim().length };
+  } catch (err) {
+    LogScan(
+      `"${path.basename(String(file || ""))}" could not be read while choosing the way up: ${String(
+        (err && err.message) || err
+      )}`
+    );
+    return { hits: -1, length: 0 };
+  }
+}
+
+/**
+ * Straightens and crops a scan photograph in memory, as src/scanOrient.js
+ * plans it. Resolves with { image, base64, width, height, plan }, where
+ * `image` are the encoded bytes (JPEG) the OCR engine reads instead of the file
+ * on disk and `plan` is a short note of what was done. Null when there is
+ * nothing to do - another file type (a PDF or a TIFF, already upright), a
+ * picture with no blue outline, or one that cannot be decoded - and the scan is
+ * then read as it always was.
+ */
+async function PrepareScanPicture(file) {
+  try {
+    if (!SCAN_PICTURE_EXTENSIONS.has(path.extname(String(file || "")).toLowerCase())) {
+      return null;
+    }
+    const picture = nativeImage.createFromPath(file);
+    if (picture.isEmpty()) return null;
+    const size = picture.getSize();
+    const image = { width: size.width, height: size.height, data: picture.toBitmap() };
+    const plan = analyzeScan(image);
+    if (!plan.ok) return null;
+
+    const encode = (result) =>
+      nativeImage
+        .createFromBitmap(Buffer.from(result.data), {
+          width: result.width,
+          height: result.height,
+        })
+        .toJPEG(92);
+
+    let chosenPlan = plan;
+    let fixed = orientScan(image, plan);
+    let bytes = encode(fixed);
+    let orientation = plan.qr.method;
+
+    if (plan.qr.method === "none" || !plan.checks.qrBottomRight) {
+      const turnedPlan = flipPlan(plan);
+      const turned = orientScan(image, turnedPlan);
+      const turnedBytes = encode(turned);
+      const [upright, flipped] = await Promise.all([
+        ScanPictureWords(file, bytes),
+        ScanPictureWords(file, turnedBytes),
+      ]);
+      const flippedBetter =
+        flipped.hits > upright.hits ||
+        (flipped.hits === upright.hits && flipped.length > upright.length + 60);
+      LogScan(
+        `"${path.basename(String(file))}" way up by OCR: ${upright.hits} -> ${flipped.hits} words${
+          flippedBetter ? " (turned over)" : ""
+        }`
+      );
+      if (flippedBetter) {
+        chosenPlan = turnedPlan;
+        fixed = turned;
+        bytes = turnedBytes;
+      }
+      orientation = `${orientation}+ocr`;
+    }
+
+    // The certificate page prints two panels (vehicle data on the left, owner /
+    // notary on the right) separated by a thick blue spine. Split along that
+    // spine so each panel is read as its own OCR page and carries its section
+    // (see src/scanSplit.js). A picture with no middle spine is a single-page
+    // document: it is NOT cut and is read as one page, as before.
+    const split = splitScan(fixed);
+    let images = [];
+    let sections = [];
+    if (split.ok) {
+      images = [encode(split.left), encode(split.right)];
+      sections = ["left", "right"];
+    }
+
+    return {
+      image: bytes,
+      base64: bytes.toString("base64"),
+      width: fixed.width,
+      height: fixed.height,
+      images,
+      sections,
+      plan: {
+        angle: chosenPlan.angle,
+        turn: chosenPlan.turn,
+        tilt: chosenPlan.tilt,
+        width: fixed.width,
+        height: fixed.height,
+        orientation,
+        qrText: chosenPlan.qr.text || "",
+        aspect: chosenPlan.checks.aspect,
+        split: split.ok
+          ? { ok: true, cut: split.cut, spineWidth: split.spine.width }
+          : { ok: false, reason: split.reason },
+      },
+    };
+  } catch (err) {
+    LogScan(
+      `"${path.basename(String(file || ""))}" could not be straightened: ${String(
+        (err && err.message) || err
+      )}`
+    );
+    return null;
+  }
+}
+
 const SetupScans = () => {
   try {
     const desktop = app.getPath("desktop");
@@ -2671,6 +2829,9 @@ const SetupScans = () => {
       // A scan made moments before the app finished starting is still opened;
       // anything older is treated as an old file.
       startupGraceMs: 2 * 60 * 1000,
+      // Straighten and crop a picture before the OCR engine reads it; the
+      // upright crop is kept in memory only (see PrepareScanPicture).
+      prepare: PrepareScanPicture,
       onScan: (scan) => {
         pendingScanSeq += 1;
         const entry = {
@@ -2684,10 +2845,16 @@ const SetupScans = () => {
         LogScan(
           `"${scan.name}" read (${filled} field(s), ${scan.unreadable ? "no text" : "text"}).`
         );
+        if (scan.oriented) {
+          LogScan(
+            `"${scan.name}" straightened: ${scan.oriented.angle} degrees, ${scan.oriented.width}x${scan.oriented.height} (${scan.oriented.orientation}).`
+          );
+        }
         // The form may open first; the scan window is created after it, so the
-        // paper stays visible beside the portal.
+        // paper stays visible beside the portal. The window shows the
+        // straightened crop the OCR engine read, not the sideways photograph.
         BroadcastToWindows("ScanCaptured", entry);
-        void OpenScanWindow(scan.file, scan.name);
+        void OpenScanWindow(scan.file, scan.name, scan.picture);
       },
       onError: (info) => {
         // The document could not be read, but it is still a new scan: show it
@@ -2703,6 +2870,8 @@ const SetupScans = () => {
           text: "",
           unreadable: true,
           error: info.error || "",
+          oriented: info.oriented || null,
+          picture: info.picture || "",
           id: `${Date.now()}-${pendingScanSeq}`,
           at: Date.now(),
         };
@@ -2710,7 +2879,7 @@ const SetupScans = () => {
         TrimPendingScans();
         LogScan(`"${entry.name}" could not be read: ${entry.error}`);
         BroadcastToWindows("ScanCaptured", entry);
-        void OpenScanWindow(entry.file, entry.name);
+        void OpenScanWindow(entry.file, entry.name, entry.picture);
       },
     });
     scanWatcher.start();

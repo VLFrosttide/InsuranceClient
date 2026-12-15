@@ -170,6 +170,10 @@ const STUBS = {
       return decimal;
     },
   },
+  "./OrderTypes.js": {
+    CURRENCY_ERROR: "Currency is always EUR for broker orders",
+    expressFeeConfig: () => ({ enabled: false, amount: 0, currency: "EUR" }),
+  },
   "./Brokers.js": {
     resolveBrokerByEmail: async () => null,
     decreaseBrokerForInsurance: async (conn, brokerId, price) => {

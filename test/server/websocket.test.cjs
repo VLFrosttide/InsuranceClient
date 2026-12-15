@@ -513,6 +513,60 @@ function createServerWsHarness({ dbQuery } = {}) {
     sock.close();
   });
 
+  await check("a missed pong does not drop a socket waiting for one large reply", () => {
+    const h = createClientHarness();
+    const sock = new h.UnreadEmailSocket();
+    sock.connect();
+    const ws1 = h.sockets[0];
+    ws1.serverOpen();
+    ws1.serverMessage({ type: "auth_ok", username: "worker1" });
+
+    // An attachment request whose reply is ONE huge WebSocket message: while
+    // that frame is on the wire the server's pong is queued behind it.
+    sock.beginLongReply();
+    h.advance(20000);
+    const pings = ws1.sent.filter((m) => m.type === "ping");
+    eq(pings.length, 1, "ping sent at 20s");
+
+    h.advance(10000);
+    eq(ws1.closed, false, "socket kept alive while the big reply is in flight");
+
+    h.advance(20000); // another ping cycle without a pong
+    eq(ws1.closed, false, "still alive on the next missed pong");
+    eq(h.sockets.length, 1, "no reconnect happened");
+
+    // The reply has arrived (or timed out): the heartbeat judges again.
+    sock.endLongReply();
+    h.advance(20000);
+    eq(ws1.closed, true, "a dead socket is detected again once the reply ended");
+    eq(h.sockets.length, 2, "fresh socket opened");
+    sock.close();
+  });
+
+  await check("a new connection forgets the long replies of the old one", () => {
+    const h = createClientHarness();
+    const sock = new h.UnreadEmailSocket();
+    sock.connect();
+    const ws1 = h.sockets[0];
+    ws1.serverOpen();
+    ws1.serverMessage({ type: "auth_ok", username: "worker1" });
+    sock.beginLongReply();
+
+    // The connection drops for real: the reply died with it.
+    ws1.close();
+    h.advance(3000);
+    ok(h.sockets.length >= 2, "reconnected after the drop");
+    const ws2 = h.sockets[h.sockets.length - 1];
+    ws2.serverOpen();
+    ws2.serverMessage({ type: "auth_ok", username: "worker1" });
+    eq(sock.longReplies, 0, "the counter was reset by the new connection");
+
+    h.advance(20000);
+    h.advance(10000);
+    eq(ws2.closed, true, "the new dead socket is detected again");
+    sock.close();
+  });
+
   await check("browser online event immediately reconnects or probes existing socket", () => {
     const h = createClientHarness();
     const sock = new h.UnreadEmailSocket();
