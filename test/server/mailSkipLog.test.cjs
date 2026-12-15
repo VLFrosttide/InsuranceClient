@@ -63,7 +63,10 @@ function loadProcessEmail(brokerModule) {
 
   const stubs = {
     "node:path": require("path"),
-    "./walkParts.js": { selectAttachments: () => [] },
+    "./walkParts.js": {
+      selectAttachments: () => [],
+      messageAttachments: () => [],
+    },
     "./messageText.js": {
       headerValue: (headers, name) => {
         const found = (headers || []).find(

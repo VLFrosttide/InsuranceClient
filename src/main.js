@@ -2534,6 +2534,7 @@ function TrimPendingScans() {
   if (pendingScans.length > PENDING_SCAN_MAX) {
     pendingScans = pendingScans.slice(-PENDING_SCAN_MAX);
   }
+  ForgetScanWindows();
 }
 
 // Delete the scan a saved insurance came from. Only a file that really sits in
@@ -2563,6 +2564,7 @@ async function DeleteScanFile(file) {
       pendingScans = pendingScans.filter(
         (scan) => String(scan.file || "") !== target
       );
+      ForgetScanWindows();
       console.log(`[Scans] Removed the scan of a saved insurance: ${target}`);
       return { ok: true };
     } catch (err) {
@@ -2570,6 +2572,7 @@ async function DeleteScanFile(file) {
         pendingScans = pendingScans.filter(
           (scan) => String(scan.file || "") !== target
         );
+        ForgetScanWindows();
         return { ok: true };
       }
       if (attempt === 8) {
@@ -2682,6 +2685,60 @@ async function OpenScanWindow(file, name, picture = "") {
     );
     return { ok: false, error: String((err && err.message) || err) };
   }
+}
+
+// Scans whose own window was already opened. The window belongs to the scan's
+// visit: it is created the moment the Bulins site opens for that scan (or the
+// in-app form that takes over when the portal is off or could not open), never
+// while the paper merely waits in the queue. One window per scan - reopening
+// the portal from the form, or a window the worker closed, never creates a
+// second one - and the mark goes with the queue entry, so a later scan can
+// have a window of its own.
+const scanWindowsShown = new Set();
+
+function ForgetScanWindows() {
+  if (!scanWindowsShown.size) return;
+  const queued = new Set(pendingScans.map((scan) => String(scan.file || "")));
+  for (const file of Array.from(scanWindowsShown)) {
+    if (!queued.has(file)) scanWindowsShown.delete(file);
+  }
+}
+
+/**
+ * Show the scan's own window when its visit starts. The dashboard calls
+ * BulinsOpen with the scan's id/file the moment the portal opens (and the same
+ * handler runs when the portal could not open and the in-app form takes over);
+ * the form fallback asks for it directly through ScansShowWindow. Returns the
+ * window result, or `{ ok: true }` when the scan's window was already opened.
+ */
+function OpenScanWindowForVisit(source) {
+  const scan = source && typeof source === "object" ? source : {};
+  const scanId = String(scan.scanId || scan.id || "");
+  const scanFile = String(scan.scanFile || scan.file || "");
+  if (!scanId && !scanFile) return Promise.resolve({ ok: false });
+  TrimPendingScans();
+  const entry =
+    (scanId ? pendingScans.find((item) => item.id === scanId) : null) ||
+    (scanFile
+      ? pendingScans.find((item) => String(item.file || "") === scanFile)
+      : null) ||
+    null;
+  const file = String((entry && entry.file) || scanFile || "");
+  if (!file) return Promise.resolve({ ok: false });
+  if (scanWindowsShown.has(file)) return Promise.resolve({ ok: true });
+  scanWindowsShown.add(file);
+  return Promise.resolve(
+    OpenScanWindow(
+      file,
+      (entry && entry.name) || path.basename(file),
+      (entry && entry.picture) || ""
+    )
+  ).then((result) => {
+    // A window that failed to open leaves no mark behind: the next call can
+    // try again.
+    if (!result || result.ok !== true) scanWindowsShown.delete(file);
+    return result;
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -2851,10 +2908,12 @@ const SetupScans = () => {
           );
         }
         // The form may open first; the scan window is created after it, so the
-        // paper stays visible beside the portal. The window shows the
+        // paper stays visible beside the portal. The window waits for its
+        // visit: OpenScanWindowForVisit creates it when the dashboard opens
+        // the Bulins site for this scan (or the in-app form it falls back
+        // to), never while the paper merely waits in this queue. It shows the
         // straightened crop the OCR engine read, not the sideways photograph.
         BroadcastToWindows("ScanCaptured", entry);
-        void OpenScanWindow(scan.file, scan.name, scan.picture);
       },
       onError: (info) => {
         // The document could not be read, but it is still a new scan: show it
@@ -2879,7 +2938,6 @@ const SetupScans = () => {
         TrimPendingScans();
         LogScan(`"${entry.name}" could not be read: ${entry.error}`);
         BroadcastToWindows("ScanCaptured", entry);
-        void OpenScanWindow(entry.file, entry.name, entry.picture);
       },
     });
     scanWatcher.start();
@@ -2900,7 +2958,9 @@ ipcMain.handle("ScansTakePending", (event, id) => {
   TrimPendingScans();
   const index = pendingScans.findIndex((scan) => scan.id === id);
   if (index === -1) return null;
-  return pendingScans.splice(index, 1)[0];
+  const entry = pendingScans.splice(index, 1)[0];
+  ForgetScanWindows();
+  return entry;
 });
 
 // The dashboard started this scan's walk-in: keep the entry alive while the
@@ -2914,7 +2974,19 @@ ipcMain.handle("ScansTouchPending", (event, id) => {
 
 ipcMain.handle("ScansDismissPending", (event, id) => {
   pendingScans = pendingScans.filter((scan) => scan.id !== id);
+  ForgetScanWindows();
   return { ok: true };
+});
+
+// A scan whose flow runs in the in-app form (the Bulins switch is off, or the
+// portal could not open): the dashboard asks for the scan's own window the
+// moment that form opens, so the paper is never popped up before its visit.
+ipcMain.handle("ScansShowWindow", (event, scan) => {
+  const source = scan && typeof scan === "object" ? scan : {};
+  return OpenScanWindowForVisit({
+    scanId: source.id || source.scanId || "",
+    scanFile: source.file || source.scanFile || "",
+  });
 });
 
 ipcMain.handle("DeleteScanFile", (event, file) => DeleteScanFile(file));
@@ -3015,6 +3087,11 @@ const SetupBulins = () => {
   ipcMain.handle("BulinsOpen", (event, context) => {
     const result = bulins.open(context);
     OpenFlowInfoWindow(context, result);
+    // A scan's own window opens with its visit, not when the paper was read:
+    // the dashboard hands the scan's id/file with this context. When the
+    // portal could not open the in-app form takes over, and the paper is
+    // needed beside that form just the same.
+    void OpenScanWindowForVisit(context);
     return result;
   });
   // The email certificate step: the file is printed by the renderer first, so

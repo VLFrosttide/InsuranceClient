@@ -716,10 +716,28 @@ check("the main process answers the flow", () => {
   ok(MAIN.includes("PENDING_SCAN_TTL_MS"), "a stale scan expires");
 });
 
-check("a scan is shown beside the app and always opens a form", () => {
+check("a scan is shown beside the app, with its visit, and always opens a form", () => {
   ok(
-    MAIN.includes("OpenScanWindow(scan.file, scan.name, scan.picture)"),
-    "the scan is shown, with the straightened picture"
+    MAIN.includes("function OpenScanWindowForVisit("),
+    "the scan window opens with its visit, not when the paper is read"
+  );
+  ok(
+    MAIN.includes("void OpenScanWindowForVisit(context);"),
+    "the portal's open shows the scan"
+  );
+  ok(
+    MAIN.includes('ipcMain.handle("ScansShowWindow"'),
+    "the in-app fallback form asks for it too"
+  );
+  ok(PRELOAD.includes("ScansShowWindow:"), "the bridge exposes it");
+  ok(BOARD.includes("ScansShowWindow("), "the dashboard asks as it falls back to the form");
+  const onScan = MAIN.slice(
+    MAIN.indexOf("onScan: (scan) => {"),
+    MAIN.indexOf("onError: (info)")
+  );
+  ok(
+    onScan.length > 0 && !onScan.includes("OpenScanWindow("),
+    "a merely read scan opens no window"
   );
   ok(MAIN.includes("ShowAttachmentWindow({"), "the broker attachment viewer is reused");
   ok(MAIN.includes("startupGraceMs: 2 * 60 * 1000"), "a just-made scan is not treated as old");
@@ -1192,6 +1210,16 @@ check("the email info window is a remembered read-only window", () => {
   ok(FORM.includes("function showEmailInfoWindow"), "it opens the window");
   ok(FORM.includes("function setupEmailInfoButton"), "the header button is wired");
   ok(COMMON.includes('"add.emailInfo"'), "the button is translated");
+  const side = fnBody(FORM, "renderEmailSide");
+  ok(
+    !side.includes("showEmailInfoWindow()"),
+    "the form never pops the email window up before the portal opens"
+  );
+  const open = fnBody(MAIN, "OpenFlowInfoWindow");
+  ok(
+    open.includes("if (!result || result.ok !== true) return;"),
+    "main opens it only when the Bulins site really opened"
+  );
 });
 
 check("an email or a request shows its info in the flow-info window, not on the page", () => {

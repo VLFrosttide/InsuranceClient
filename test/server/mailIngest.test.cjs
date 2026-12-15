@@ -29,18 +29,26 @@ const state = {
   headerFrom: "",
   payload: null,
   bounces: [],
+  attachmentCards: [],
 };
 
 const added = [];
 const ignored = [];
 const pushed = [];
 const stored = new Set();
+// How many attachments each email carried when mailStore.add() was called: the
+// card is persisted from that moment (MySQL row, day's archive, JSON mirror), so
+// they must already be on it.
+const addedAttachmentCounts = [];
 
 const store = {
   has: (account, id) => stored.has(id),
   isIgnored: () => false,
   markIgnored: (account, id) => ignored.push(id),
   add: (email) => {
+    addedAttachmentCounts.push(
+      Array.isArray(email.attachments) ? email.attachments.length : 0
+    );
     added.push(email);
     stored.add(email.messageId);
   },
@@ -53,7 +61,10 @@ const store = {
 
 const STUBS = {
   "node:path": require("path"),
-  "./walkParts.js": { selectAttachments: () => [] },
+  "./walkParts.js": {
+    selectAttachments: () => [],
+    messageAttachments: () => state.attachmentCards.slice(),
+  },
   "./messageText.js": {
     headerValue: (headers, name) => {
       const found = (headers || []).find(
@@ -158,7 +169,9 @@ function reset() {
   state.headerFrom = "Broker <broker@example.com>";
   state.payload = null;
   state.bounces.length = 0;
+  state.attachmentCards = [];
   added.length = 0;
+  addedAttachmentCounts.length = 0;
   ignored.length = 0;
   pushed.length = 0;
   stored.clear();
@@ -220,6 +233,34 @@ function bouncePayload() {
     );
     eq(ignored, [], "not ignored");
     eq(email.messageId, "m1", "returned the stored card");
+  });
+
+  await check("a card's attachments are on it before it is stored", async () => {
+    reset();
+    state.attachmentCards = [
+      {
+        id: "att-m1-0",
+        filename: "policy.pdf",
+        mimeType: "application/pdf",
+        size: 1234,
+      },
+    ];
+    const email = await ProcessEmail(fakeGmail(), "m1", "Account3");
+
+    // mailStore.add() persists the card (MySQL row + archive) from the object
+    // as it is at that moment: an attachment list filled afterwards left the
+    // stored card empty, so a restart lost its files.
+    eq(addedAttachmentCounts, [1], "stored with the attachments");
+    eq(
+      email.attachments.map((a) => a.id),
+      ["att-m1-0"],
+      "returned with the attachments"
+    );
+    eq(
+      pushed[0].attachments.map((a) => a.id),
+      ["att-m1-0"],
+      "broadcast with the attachments"
+    );
   });
 
   await check("a message that is already a card costs no Gmail call", async () => {

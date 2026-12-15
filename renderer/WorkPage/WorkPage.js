@@ -2302,6 +2302,19 @@ async function bulinsViewIsOpen() {
 // Hand the scan's values to the form page, for the builds that keep the web
 // form switched off.
 function openScannedFormWithoutBulins(scan) {
+  // The scan's own window opens with this form: the portal never opens here,
+  // so this is the scan's visit. Main shows it once per scan (a portal that
+  // failed to open has already put it up beside the fallback form).
+  if (window.bridge && typeof window.bridge.ScansShowWindow === "function") {
+    window.bridge
+      .ScansShowWindow({
+        id: scan && scan.id ? scan.id : "",
+        file: scan && scan.file ? scan.file : "",
+      })
+      .catch((err) => {
+        console.warn("[Scans] Could not show the scan window:", err);
+      });
+  }
   try {
     localStorage.removeItem("pendingEmail");
     localStorage.removeItem("pendingRequest");

@@ -221,13 +221,16 @@ the policy is not issued through Bulins.
   request opens its title, the latest description (or the broker's message) and
   the rows the portal is being filled with in an ordinary window beside the app
   (no parent, not always-on-top, shown without taking the keyboard), so it stays
-  readable while the portal covers the form. The window also shows the office's
-  non-Turk tick and the panel's **Fill again** / **Clear filled** buttons; the
-  ✓/• marks are pushed to it live. It remembers its place and size in
-  `%APPDATA%/…/email-info-window.json`; its right-click menu offers **Copy of
+  readable while the portal covers the form. The window opens **with the Bulins
+  site** (see `OpenFlowInfoWindow` in `src/main.js`): the form never pops it up
+  before the portal opens, nor after the visit ends. The window also shows the
+  office's non-Turk tick and the panel's **Fill again** / **Clear filled**
+  buttons; the ✓/• marks are pushed to it live. It remembers its place and size
+  in `%APPDATA%/…/email-info-window.json`; its right-click menu offers **Copy of
   the selected text only** (disabled with no selection) and nothing that copies
-  the whole area. The form header's **Email** button reopens it. Nothing of it
-  is attached to the portal page. It closes when the visit ends.
+  the whole area. The form header's **Email** button opens it on demand from the
+  form. Nothing of it is attached to the portal page. It closes when the visit
+  ends.
 
 ## The rules
 
@@ -364,10 +367,13 @@ after the policy it produced was saved.
 
 A new scan also opens **in its own window beside the app**, using the same
 zoom/pan page as a broker attachment (PDFs use Chromium's viewer), and stays
-open across page switches until the worker closes it. The dashboard opens the
-walk-in form by itself - including a scan that was queued while another portal
-was open. The scan stays in the queue until its policy is saved, so closing the
-form without saving offers it again. Every step is written to `logs/scans.log`.
+open across page switches until the worker closes it. The window opens **when
+the Bulins site opens for that scan** (or with the in-app form when the portal
+is switched off or could not open) - a scan that merely waits in the queue
+pops no window beside the app. The dashboard opens the walk-in form by itself -
+including a scan that was queued while another portal was open. The scan stays
+in the queue until its policy is saved, so closing the form without saving
+offers it again. Every step is written to `logs/scans.log`.
 
 ## Where the code lives
 

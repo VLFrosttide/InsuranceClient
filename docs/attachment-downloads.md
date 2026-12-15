@@ -33,6 +33,35 @@ attachment's own transfer timeout (`attachmentTimeoutMs`) is the watchdog:
 A new connection (`connect()`, `close()`) resets the counter - everything that
 was in flight died with the old socket.
 
+## Attachments of a whole conversation (a secondary reply)
+
+An attachment does not have to come with the first email. A broker often sends
+the request first and the talon/policy as a **secondary reply in the same Gmail
+thread**. The form therefore lists the files of every message of the
+conversation, grouped by the email that carried them
+(`emailConversationAttachmentGroups` in `renderer/emailConversation.js`):
+
+- the dashboard card's own emails (`PendingEmail.threadEmails`, built in
+  `WorkPage.openEmailInNewForm`);
+- every message of the Gmail thread from `GET /worker/emails/:id/thread` -
+  each message now carries its `attachments` metadata. A reply that is no
+  longer a card of its own (another worker's claim, already finished, or a
+  card restored without its attachment list) is merged in by
+  `emailConversationMergeThreadEmails`, and the gallery is rebuilt with
+  `renderEmailAttachmentsSection` so the file can be picked (certificate) and
+  printed like any other;
+- a reply that arrives **while the form is open**: its `new_email` WebSocket
+  frame is folded in by `handleEmailCardReply` - the files are pinned to the
+  gallery, its message id joins the set the form completes when the policy is
+  saved (`threadMessageIds`), and its text joins the conversation history.
+
+Every attachment keeps the `messageId` of the message that carries it, and the
+`get_attachment` request is sent with that message id. Server side, the bytes
+are resolved from the live card when it is still in `mailStore`, otherwise
+from the message read for the conversation (or read once from Gmail, cached for
+`GMAIL_THREAD_MESSAGE_CACHE_MS`); the branch must be able to see a card of that
+conversation.
+
 ## Retries, give-ups and what the worker is told
 
 | Situation | The card shows | What happens |

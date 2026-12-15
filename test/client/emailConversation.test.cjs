@@ -304,6 +304,119 @@ check("attachment groups dedupe emails and files", () => {
   eq(groups[0].isLatest, true, "newest email");
 });
 
+check("Gmail thread messages are merged into the card's emails", () => {
+  const cardEmails = [
+    {
+      messageId: "m1",
+      from: "Broker <b@example.com>",
+      date: "Mon, 10 Nov 2026 09:00:00 +0200",
+      attachments: [{ id: "att-m1-0", filename: "request.pdf" }],
+    },
+  ];
+  const threadMessages = [
+    {
+      id: "m1",
+      from: "Broker <b@example.com>",
+      date: "Mon, 10 Nov 2026 09:00:00 +0200",
+      // the same file again (same id), plus a body that carries none
+      attachments: [{ id: "att-m1-0", filename: "request.pdf" }],
+    },
+    {
+      id: "m2",
+      from: "Broker <b@example.com>",
+      date: "Mon, 10 Nov 2026 10:00:00 +0200",
+      attachments: [{ id: "att-m2-0", filename: "talon.pdf" }],
+    },
+    {
+      id: "m3",
+      from: "Insurance <office@example.com>",
+      date: "Mon, 10 Nov 2026 11:00:00 +0200",
+      attachments: [],
+    },
+  ];
+  const merged = M.emailConversationMergeThreadEmails(
+    cardEmails,
+    threadMessages
+  );
+  eq(
+    merged.map((email) => email.messageId),
+    ["m1", "m2", "m3"],
+    "one entry per message"
+  );
+  eq(
+    merged[0].attachments.map((att) => att.id),
+    ["att-m1-0"],
+    "a file listed by both sources appears once"
+  );
+  eq(
+    merged[1].attachments.map((att) => att.id),
+    ["att-m2-0"],
+    "the reply's file is pinned to the conversation"
+  );
+
+  // The secondary reply's file is listed with its own messageId, so the form
+  // asks the server for it from the message that carries it.
+  const primary = { messageId: "m3", date: "Mon, 10 Nov 2026 11:00:00 +0200" };
+  const groups = M.emailConversationAttachmentGroups(
+    primary,
+    merged.concat([primary])
+  );
+  eq(
+    groups.map((group) => group.messageId),
+    ["m2", "m1"],
+    "newest attachment-carrying email first"
+  );
+  eq(
+    groups[0].attachments[0].messageId,
+    "m2",
+    "fetched from the reply that carries it"
+  );
+});
+
+check("a card restored without its attachment list is healed by the thread", () => {
+  // A card persisted before the fix: its own attachments were never stored.
+  const primary = {
+    messageId: "m3",
+    from: "Broker <b@example.com>",
+    date: "Mon, 10 Nov 2026 12:00:00 +0200",
+    attachments: [],
+  };
+  // What the Gmail thread says about the same message: the file is there.
+  const threadEmails = [
+    {
+      messageId: "m3",
+      from: "Broker <b@example.com>",
+      date: "Mon, 10 Nov 2026 12:00:00 +0200",
+      attachments: [{ id: "att-m3-0", filename: "policy.pdf" }],
+    },
+  ];
+  const groups = M.emailConversationAttachmentGroups(primary, threadEmails);
+  eq(groups.length, 1, "the file is listed");
+  eq(groups[0].messageId, "m3", "under the message that carries it");
+  eq(groups[0].isLatest, true, "still the newest email");
+  eq(
+    groups[0].attachments.map((att) => att.id),
+    ["att-m3-0"],
+    "fetched from the same message"
+  );
+  eq(primary.attachments.length, 0, "the primary object is not changed");
+});
+
+check("attachments on raw Gmail messages (id, not messageId) are understood", () => {
+  const primary = { messageId: "m3", date: "Mon, 10 Nov 2026 12:00:00 +0200" };
+  const groups = M.emailConversationAttachmentGroups(primary, [
+    {
+      id: "m2",
+      from: "Broker <b@example.com>",
+      date: "Mon, 10 Nov 2026 10:00:00 +0200",
+      attachments: [{ id: "att-m2-0", filename: "talon.pdf" }],
+    },
+  ]);
+  eq(groups.length, 1, "one group");
+  eq(groups[0].messageId, "m2", "the message is named by its id");
+  eq(groups[0].attachments[0].messageId, "m2", "file knows its message");
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
 

@@ -184,6 +184,10 @@ contextBridge.exposeInMainWorld("bridge", {
   ScansTakePending: (id) => ipcRenderer.invoke("ScansTakePending", id),
   ScansTouchPending: (id) => ipcRenderer.invoke("ScansTouchPending", id),
   ScansDismissPending: (id) => ipcRenderer.invoke("ScansDismissPending", id),
+  // The scan's own window beside the app: main opens it with the Bulins site
+  // (the scan's id/file travel with BulinsOpen); when the portal is off or
+  // could not open the dashboard asks for it here, as the in-app form opens.
+  ScansShowWindow: (scan) => ipcRenderer.invoke("ScansShowWindow", scan),
   DeleteScanFile: (file) => ipcRenderer.invoke("DeleteScanFile", file),
   OnScanCaptured: (callback) => {
     const listener = (event, scan) => callback(scan);

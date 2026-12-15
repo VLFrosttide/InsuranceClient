@@ -145,6 +145,40 @@ check("the hand-off is one-shot once the form is done with it", () => {
   );
 });
 
+check("the form pins the attachments of a secondary reply", () => {
+  // WorkPage hands over every email of the conversation on the card.
+  const open = functionBody(WORK_PAGE, "openEmailInNewForm");
+  ok(open.includes("threadEmails: entry.emails.map"), "every card email travels");
+  ok(
+    open.includes("attachments: Array.isArray(item.attachments)"),
+    "with its attachment metadata"
+  );
+
+  // The Gmail thread messages' attachments are merged into the gallery.
+  const load = functionBody(FORM, "loadConversationHistory");
+  ok(load.includes("mergePendingThreadEmails(messages)"), "thread files merged");
+  ok(load.includes("renderEmailAttachmentsSection()"), "the gallery is rebuilt");
+  const merge = functionBody(FORM, "mergePendingThreadEmails");
+  ok(
+    merge.includes("emailConversationMergeThreadEmails"),
+    "by the shared merge helper"
+  );
+  const side = functionBody(FORM, "renderEmailSide");
+  ok(side.includes("renderEmailAttachmentsSection();"), "the gallery is rendered");
+
+  // A reply arriving while the form is open is pinned too, and completed with
+  // the policy.
+  const socket = functionBody(FORM, "setupEmailSocket");
+  ok(
+    socket.includes("new_email: (msg) => handleEmailCardReply(msg)"),
+    "the form follows a reply in its conversation"
+  );
+  const reply = functionBody(FORM, "handleEmailCardReply");
+  ok(reply.includes("PendingEmail.threadMessageIds"), "it joins the completed set");
+  ok(reply.includes("mergePendingThreadEmails"), "its files are merged");
+  ok(reply.includes("renderEmailAttachmentsSection()"), "and shown");
+});
+
 if (failed > 0) {
   console.error(`\n${passed} passed, ${failed} failed`);
   process.exit(1);

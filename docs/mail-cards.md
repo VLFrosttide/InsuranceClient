@@ -90,6 +90,14 @@ attachmentId }`) - never the bytes. The `attachmentId` is what lets a restored
 card download its files from Gmail on demand; it is kept separately because
 `ProcessEmail` holds it on a non-enumerable `_src` that JSON (and SQL) cannot see.
 
+The attachment list is built **before** `mailStore.add()` is called: `add()`
+writes the card (MySQL row, day's archive copy, JSON mirror) from the object as
+it is at that moment, so a list filled afterwards left every stored waiting card
+with `attachments: []`. A restart then restored cards whose files were not shown
+and could no longer be fetched. `add()` and the ProcessEmail attachment builder
+share the same card shape (`Mail/walkParts.js` `messageAttachments`), so the ids
+also match the ones the thread endpoint lists for the same message.
+
 ## Start-up: `mailStore.openStore()`
 
 `Mail/Mail.js` calls it before the first Gmail sweep:

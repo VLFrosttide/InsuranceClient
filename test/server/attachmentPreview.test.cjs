@@ -60,7 +60,10 @@ const gmail = {
 
 const STUBS = {
   "node:path": require("path"),
-  "./walkParts.js": { selectAttachments: () => [] },
+  "./walkParts.js": {
+    selectAttachments: () => [],
+    messageAttachments: () => [],
+  },
   "./messageText.js": {
     headerValue: () => "",
     readMessageBody: () => ({ body: "", bag: {} }),

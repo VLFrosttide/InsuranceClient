@@ -1870,6 +1870,10 @@ async function loadConversationHistory() {
     );
     const messages =
       data && Array.isArray(data.messages) ? data.messages : [];
+    // The conversation knows the files of every message, including a
+    // secondary reply that is not a card of its own. Pin them to the
+    // attachment gallery before the history is drawn.
+    const addedAttachments = mergePendingThreadEmails(messages);
     const key = conversationKey();
     const stored = key ? emailConversationFor(localStorage, key) : [];
     // The stored history starts with the first reply (an employee answer or
@@ -1880,6 +1884,10 @@ async function loadConversationHistory() {
       !emailConversationHasReplies(stored)
     ) {
       renderConversationHistory();
+      if (addedAttachments.length) {
+        renderEmailAttachmentsSection();
+        requestEmailAttachments();
+      }
       return;
     }
     for (const message of messages) {
@@ -1896,6 +1904,10 @@ async function loadConversationHistory() {
       });
     }
     renderConversationHistory();
+    if (addedAttachments.length) {
+      renderEmailAttachmentsSection();
+      requestEmailAttachments();
+    }
   } catch (err) {
     console.warn("Failed to load the email conversation:", err);
     renderConversationHistory();
@@ -1931,6 +1943,43 @@ function emailAttachmentGroups() {
         },
       ]
     : [];
+}
+
+// Fold the messages of the Gmail conversation into PendingEmail.threadEmails:
+// their attachment metadata (the same ids the card lists), and any message the
+// dashboard card did not carry - a secondary reply whose card was already
+// finished, is held by another worker, or arrived while this form was open.
+// Returns the attachments that were not listed before.
+function mergePendingThreadEmails(messages) {
+  if (!PendingEmail) return [];
+  const before = Array.isArray(PendingEmail.threadEmails)
+    ? PendingEmail.threadEmails
+    : [];
+  const known = new Set();
+  for (const email of before) {
+    for (const att of (email && email.attachments) || []) {
+      if (att && att.id) known.add(String(att.id));
+    }
+  }
+  for (const att of Array.isArray(PendingEmail.attachments)
+    ? PendingEmail.attachments
+    : []) {
+    if (att && att.id) known.add(String(att.id));
+  }
+  const merged =
+    typeof emailConversationMergeThreadEmails === "function"
+      ? emailConversationMergeThreadEmails(before, messages)
+      : before;
+  PendingEmail.threadEmails = merged;
+  const added = [];
+  for (const email of merged) {
+    for (const att of (email && email.attachments) || []) {
+      if (!att || !att.id || known.has(String(att.id))) continue;
+      known.add(String(att.id));
+      added.push(att);
+    }
+  }
+  return added;
 }
 
 // One attachment of an email: the image preview or the file tile, its name and
@@ -2439,6 +2488,57 @@ function renderRequestSide() {
   applyCertificateMarks();
 }
 
+// The attachment gallery of the email side panel: every file of the whole
+// conversation, grouped by the email that carried it (newest first). Rebuilt
+// on its own when a later load (the Gmail thread, a reply arriving while the
+// form is open) pins files the first render did not know about.
+function renderEmailAttachmentsSection() {
+  if (!EmailSideBody) return;
+  // Re-rendering replaces every attachment element, so clear any pending
+  // timeout/retry timers on the old entries first. Otherwise an orphaned timer
+  // would keep re-sending get_attachment for a detached image forever.
+  for (const old of emailAttachmentEntries.values()) clearAttachmentTimers(old);
+  emailAttachmentEntries.clear();
+  const previous = EmailSideBody.querySelector(".email-attachments-section");
+  if (previous) previous.remove();
+  const section = el("div", null, { class: "email-attachments-section" });
+
+  const attachmentGroups = emailAttachmentGroups();
+  if (attachmentGroups.length) {
+    section.appendChild(el("h3", t("email.attachments")));
+    const multiple = attachmentGroups.length > 1;
+    // Label the pieces when they come from more than one email, and also when
+    // the only files arrived with an earlier reply (so it is clear they are
+    // not part of the newest message).
+    const showLabels = multiple || !attachmentGroups[0].isLatest;
+    for (const group of attachmentGroups) {
+      if (showLabels) {
+        const label = group.isLatest
+          ? t("email.latestMessage")
+          : t("email.earlierMessage").replace("{n}", group.index);
+        section.appendChild(
+          el("div", group.from ? `${label} · ${group.from}` : label, {
+            class: "email-message-label attachment-group-label",
+          })
+        );
+      }
+      const gallery = el("div", null, { class: "email-attachments" });
+      for (const att of group.attachments) {
+        gallery.appendChild(renderEmailAttachment(att, group.messageId));
+      }
+      section.appendChild(gallery);
+    }
+  } else {
+    section.appendChild(
+      el("p", t("email.noAttachments"), { class: "muted" })
+    );
+  }
+  EmailSideBody.appendChild(section);
+  // The gallery was just rebuilt (a language change, or new files pinned):
+  // restore the certificate marks from the stored choice.
+  applyCertificateMarks();
+}
+
 function renderEmailSide() {
   // A broker request has no email to show: the same panel carries the request's
   // details and its files - the conversation itself is under the form.
@@ -2487,49 +2587,18 @@ function renderEmailSide() {
   EmailSideBody.appendChild(threadNode);
 
   // Every attachment of the whole conversation, grouped by the email that
-  // carried it (newest first). A file sent with an earlier reply stays listed
-  // and printable instead of being lost when a newer email arrives.
-  const attachmentGroups = emailAttachmentGroups();
-  if (attachmentGroups.length) {
-    EmailSideBody.appendChild(el("h3", t("email.attachments")));
-    const multiple = attachmentGroups.length > 1;
-    // Label the pieces when they come from more than one email, and also when
-    // the only files arrived with an earlier reply (so it is clear they are
-    // not part of the newest message).
-    const showLabels = multiple || !attachmentGroups[0].isLatest;
-    for (const group of attachmentGroups) {
-      if (showLabels) {
-        const label = group.isLatest
-          ? t("email.latestMessage")
-          : t("email.earlierMessage").replace("{n}", group.index);
-        EmailSideBody.appendChild(
-          el("div", group.from ? `${label} · ${group.from}` : label, {
-            class: "email-message-label attachment-group-label",
-          })
-        );
-      }
-      const gallery = el("div", null, { class: "email-attachments" });
-      for (const att of group.attachments) {
-        gallery.appendChild(renderEmailAttachment(att, group.messageId));
-      }
-      EmailSideBody.appendChild(gallery);
-    }
-  } else {
-    EmailSideBody.appendChild(
-      el("p", t("email.noAttachments"), { class: "muted" })
-    );
-  }
+  // carried it (newest first). A file sent with an earlier reply - or with a
+  // reply that arrived while this form was open - stays listed and printable
+  // instead of being lost when a newer email arrives.
+  renderEmailAttachmentsSection();
 
   EmailSide.classList.remove("hidden");
 
-  // The gallery was just rebuilt (a language change): restore the certificate
-  // marks from the stored choice.
-  applyCertificateMarks();
-
-  // The email's own window is shown automatically (and updated when the side
-  // panel re-renders, e.g. a language change).
+  // The email's own window is not popped up from here: it belongs to the
+  // Bulins visit, which main opens the moment the site opens and closes when
+  // the visit ends (see OpenFlowInfoWindow / CloseEmailInfoWindow in
+  // src/main.js). The header's Email button still opens it on demand.
   setupEmailInfoButton();
-  if (OpenedFromEmail && PendingEmail) showEmailInfoWindow();
 }
 
 function requestEmailAttachments() {
@@ -2722,6 +2791,52 @@ function handleAttachmentReply(msg) {
   pumpAttachmentQueue();
 }
 
+// The broker wrote again while this form is open. The reply belongs to the
+// same conversation: its files are pinned to the attachment gallery (a file the
+// first email did not carry), it joins the conversation history, and its
+// message id joins the set this form completes when the policy is saved - so a
+// reply that arrived after the card was opened is not left behind as new work.
+function handleEmailCardReply(msg) {
+  if (leavingEmail) return;
+  const email = msg && msg.data;
+  if (!email || !email.messageId || !PendingEmail) return;
+  const threadId = String(PendingEmail.threadId || "").trim();
+  const sameThread =
+    (threadId && String(email.threadId || "").trim() === threadId) ||
+    conversationMessageIds().includes(email.messageId);
+  if (!sameThread) return;
+  if (!conversationMessageIds().includes(email.messageId)) {
+    PendingEmail.threadMessageIds = conversationMessageIds().concat(
+      email.messageId
+    );
+  }
+  const addedAttachments = mergePendingThreadEmails([
+    {
+      messageId: email.messageId,
+      from: email.from || "",
+      date: email.date || "",
+      attachments: Array.isArray(email.attachments) ? email.attachments : [],
+    },
+  ]);
+  const key = conversationKey();
+  if (key && email.body) {
+    const dateMs = Date.parse(email.date);
+    emailConversationRecord(localStorage, key, {
+      id: `gmail:${email.messageId}`,
+      direction: "client",
+      from: email.from || "",
+      text: email.body,
+      at: Number.isFinite(dateMs) ? dateMs : Date.now(),
+      source: "gmail",
+    });
+    renderConversationHistory();
+  }
+  if (addedAttachments.length) {
+    renderEmailAttachmentsSection();
+    requestEmailAttachments();
+  }
+}
+
 function setupEmailSocket() {
   if (!PendingEmail || !PendingEmail.messageId) {
     // Walk-in form: no email of its own. Connect a single shared socket for
@@ -2817,6 +2932,9 @@ function setupEmailSocket() {
       toast(message, "error");
     },
     get_attachment: (msg) => handleAttachmentReply(msg),
+    // A reply in this conversation arrived while the form is open: its files
+    // belong to this policy's attachments too.
+    new_email: (msg) => handleEmailCardReply(msg),
     email_send_failed: handleEmailSendFailed,
     // The server keeps retrying a reply email (the policy is saved, its files
     // have not reached the broker yet) or stopped: keep the banner current.

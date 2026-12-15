@@ -132,7 +132,9 @@ The **flow-info window** (an email or a broker request while the portal covers
 the form) is read-only and selectable. It shows the email/request text, the rows
 being typed into the portal (✓ typed / • not), the non-Turk tick, and the
 panel's **Fill again** / **Clear filled** buttons; main pushes the page's live
-marks to it. Its right-click menu has one item, **Copy**, enabled only when text
+marks to it. It belongs to the visit: main opens it the moment the Bulins site
+opens and closes it when the visit ends - the form never pops it up by itself.
+Its right-click menu has one item, **Copy**, enabled only when text
 is selected; it never copies the whole title/body for you. A walk-in has no such
 window: its info panel stays on the portal page, folded unless the insurance
 started from a scan.

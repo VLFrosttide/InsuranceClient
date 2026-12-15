@@ -217,6 +217,56 @@ check("plain-text email with attachments is unaffected", () => {
   assertEqual(shownFilenames(payload), ["a.jpg", "b.pdf"], "shown");
 });
 
+check("messageAttachments builds the card metadata and hides the Gmail fetch info", () => {
+  const payload = {
+    mimeType: "multipart/mixed",
+    parts: [
+      textPart("text/plain", "See attached."),
+      filePart("a/b.pdf", "application/pdf", 3200),
+      filePart("a/b.pdf", "application/pdf", 1200),
+    ],
+  };
+  const bag = { textParts: [], htmlParts: [], attachmentParts: [] };
+  walkParts(payload, "msg-1", bag);
+  const cards = walkParts.messageAttachments("1a244c216ab7df75", bag);
+  assertEqual(
+    cards.map((c) => ({
+      id: c.id,
+      filename: c.filename,
+      mimeType: c.mimeType,
+      size: c.size,
+    })),
+    [
+      {
+        id: "att-1a244c216ab7-0",
+        filename: "a_b.pdf",
+        mimeType: "application/pdf",
+        size: 3200,
+      },
+      {
+        id: "att-1a244c216ab7-1",
+        filename: "a_b (2).pdf",
+        mimeType: "application/pdf",
+        size: 1200,
+      },
+    ],
+    "metadata and ids"
+  );
+  assertEqual(
+    JSON.parse(JSON.stringify(cards)),
+    cards.map((c) => ({
+      id: c.id,
+      filename: c.filename,
+      mimeType: c.mimeType,
+      size: c.size,
+    })),
+    "the fetch info is never serialized"
+  );
+  if (!cards[0]._src || cards[0]._src.attachmentId !== "id-a/b.pdf") {
+    throw new Error("the Gmail attachment id is kept on _src");
+  }
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
 

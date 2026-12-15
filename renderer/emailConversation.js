@@ -236,6 +236,65 @@ function emailConversationHasReplies(messages) {
 }
 
 /**
+ * The message an email of the conversation belongs to: a card email carries
+ * `messageId`, a Gmail-thread message (server conversation) carries `id`.
+ *
+ * @param {{messageId?: string, id?: string}} email
+ * @returns {string}
+ */
+function emailConversationMessageId(email) {
+  return String((email && (email.messageId || email.id)) || "").trim();
+}
+
+/**
+ * Merge the messages of a Gmail thread into the card's own email list.
+ *
+ * The form knows the emails that are cards on the dashboard; the server's
+ * thread endpoint adds every message of the conversation, including an earlier
+ * reply that is not a card of its own any more. Matching messages are combined
+ * and their attachments are united by attachment id (never listed twice), so a
+ * file sent with a secondary reply is pinned to the conversation's attachments
+ * beside the files of the first email.
+ *
+ * @param {Array} [emails]         The card's emails (threadEmails).
+ * @param {Array} [threadMessages] Server conversation messages (`id`, `from`,
+ *   `date`, `attachments`).
+ * @returns {Array<{messageId: string, from: string, date: string,
+ *   attachments: Array}>} A new list; the inputs are not changed.
+ */
+function emailConversationMergeThreadEmails(emails, threadMessages) {
+  const out = [];
+  const byId = new Map();
+  const add = (raw) => {
+    if (!raw || typeof raw !== "object") return;
+    const messageId = emailConversationMessageId(raw);
+    if (!messageId) return;
+    let entry = byId.get(messageId);
+    if (!entry) {
+      entry = { messageId, from: "", date: "", attachments: [] };
+      byId.set(messageId, entry);
+      out.push(entry);
+    }
+    if (!entry.from && raw.from) entry.from = String(raw.from);
+    if (!entry.date && raw.date) entry.date = String(raw.date);
+    const seen = new Set(
+      entry.attachments.map((att) => String((att && att.id) || ""))
+    );
+    for (const att of Array.isArray(raw.attachments) ? raw.attachments : []) {
+      const id = String((att && att.id) || "").trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      entry.attachments.push(att);
+    }
+  };
+  for (const email of Array.isArray(emails) ? emails : []) add(email);
+  for (const message of Array.isArray(threadMessages) ? threadMessages : []) {
+    add(message);
+  }
+  return out;
+}
+
+/**
  * The attachments of a whole conversation, grouped per email (newest first),
  * each attachment carrying the messageId it belongs to.
  *
@@ -251,12 +310,40 @@ function emailConversationHasReplies(messages) {
  */
 function emailConversationAttachmentGroups(primary, threadEmails) {
   const emails = [];
-  const seenMessages = new Set();
+  const byId = new Map();
   const add = (email) => {
-    const id = String((email && email.messageId) || "").trim();
-    if (!id || seenMessages.has(id)) return;
-    seenMessages.add(id);
-    emails.push(email);
+    const id = emailConversationMessageId(email);
+    if (!id) return;
+    const existing = byId.get(id);
+    if (existing) {
+      // The same message from another source - the card's own copy and the
+      // Gmail thread: keep its place and fields, but let the other source
+      // supply files the first copy does not list. A card restored without
+      // its attachment list is healed by the thread the same way.
+      const known = new Set(
+        (existing.attachments || []).map((att) => String((att && att.id) || ""))
+      );
+      const extra = (
+        Array.isArray(email.attachments) ? email.attachments : []
+      ).filter((att) => {
+        const attId = String((att && att.id) || "").trim();
+        if (!attId || known.has(attId)) return false;
+        known.add(attId);
+        return true;
+      });
+      if (extra.length) {
+        existing.attachments = (existing.attachments || []).concat(extra);
+      }
+      return;
+    }
+    const copy = {
+      ...email,
+      attachments: Array.isArray(email.attachments)
+        ? email.attachments.slice()
+        : [],
+    };
+    byId.set(id, copy);
+    emails.push(copy);
   };
   add(primary);
   for (const email of Array.isArray(threadEmails) ? threadEmails : []) {
@@ -277,14 +364,15 @@ function emailConversationAttachmentGroups(primary, threadEmails) {
   return ordered
     .map((email, index) => {
       const attachments = [];
+      const messageId = emailConversationMessageId(email);
       for (const att of (email && email.attachments) || []) {
         const id = String((att && att.id) || "").trim();
         if (!id || seenAttachments.has(id)) continue;
         seenAttachments.add(id);
-        attachments.push({ ...att, messageId: email.messageId });
+        attachments.push({ ...att, messageId });
       }
       return {
-        messageId: String(email.messageId || ""),
+        messageId,
         from: String(email.from || ""),
         date: String(email.date || ""),
         index,
