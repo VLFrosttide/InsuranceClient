@@ -492,6 +492,21 @@ body {
   white-space: nowrap;
   font-size: 0.85em;
 }
+/* The country-wide policy line is a button that copies the policy number when
+   clicked, but it looks like the plain text it was: no button chrome, only a
+   pointer and the accent on hover. */
+button.daily-report-policy {
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font-family: inherit;
+  cursor: pointer;
+}
+button.daily-report-policy:hover .daily-report-policy-number {
+  color: var(--accent);
+  text-decoration: underline;
+}
 .daily-report-policy-number {
   font-weight: 600;
 }

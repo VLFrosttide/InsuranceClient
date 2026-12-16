@@ -1279,10 +1279,13 @@ const I18N = {
       "The branch's cash of the selected day: its walk-in cash policies plus manual increases, minus expenses and hand-overs. Today shows the live drawer, carried over from the last shift close. A day that is already over shows what that day's shift brought into the drawer, so its own \"End shift\" does not blank it. Walking the dates back shows how much cash each day had.",
     countryWideInsurances: "Country-wide insurances",
     countryWideInsurancesHint:
-      "The range of policy numbers issued in the country on this day: the highest number minus the lowest. The policies listed below set the ends of that range, so a mistyped or out-of-series number at either end changes the figure.",
+      "The range of policy numbers issued in the country on this day: the highest number minus the lowest. Only border insurances count - medical and civil liability policies are left out. The policies listed below set the ends of that range, so a mistyped or out-of-series number at either end changes the figure. Click a policy number to copy it.",
     countryWideFromPolicy: "From policy",
     countryWideToPolicy: "To policy",
     countryWideSinglePolicy: "Only policy",
+    countryWideCopyPolicyHint: "Click to copy the policy number",
+    countryWidePolicyCopied: "Policy number copied",
+    countryWidePolicyCopyFailed: "Could not copy the policy number",
     cardPaymentsHint:
       "Card payments collected at this branch on this day.",
     cardBalanceHint:
@@ -3120,10 +3123,13 @@ const I18N = {
       "Кешът на клона за избрания ден: застраховките на място, платени в брой, плюс ръчните увеличения, минус разходите и предадените пари. За днес се показва текущото съдържание на касата, пренесено от последното завършване на смяна. За отминал ден се показва какво е донесла смяната на този ден в касата, така че собственото ѝ \"Завърши смяна\" не го нулира. Връщането на датите назад показва колко кеш е имал всеки ден.",
     countryWideInsurances: "Застраховки в страната",
     countryWideInsurancesHint:
-      "Диапазонът на номерата на полиците, издадени в страната за този ден: най-високият номер минус най-ниският. Полиците по-долу определят краищата на диапазона, така че сгрешен или чужд номер в някой от краищата променя стойността.",
+      "Диапазонът на номерата на полиците, издадени в страната за този ден: най-високият номер минус най-ниският. Броят се само граничните застраховки - медицинските и гражданските отговорности не се включват. Полиците по-долу определят краищата на диапазона, така че сгрешен или чужд номер в някой от краищата променя стойността. Щракнете върху номер на полица, за да го копирате.",
     countryWideFromPolicy: "От полица",
     countryWideToPolicy: "До полица",
     countryWideSinglePolicy: "Единствена полица",
+    countryWideCopyPolicyHint: "Щракнете, за да копирате номера на полицата",
+    countryWidePolicyCopied: "Номерът на полицата е копиран",
+    countryWidePolicyCopyFailed: "Номерът на полицата не можа да се копира",
     cardPaymentsHint:
       "Плащания с карта, събрани в този клон на този ден.",
     cardBalanceHint:

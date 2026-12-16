@@ -1908,6 +1908,144 @@ const ledger = () =>
   );
 
   await check(
+    "the country-wide range counts border insurances only",
+    async () => {
+      // Medical insurance and civil liability are priced by hand and are not
+      // part of the border numbering series: even a numeric policy number on
+      // one of them must not stretch the country-wide figure or become one of
+      // the two policies that set its ends.
+      const routes = [];
+      const router = Object.assign({}, fakeRouter, {
+        get: (p, ...h) => routes.push({ path: p, handler: h[h.length - 1] }),
+      });
+      const RouterCC = loadModule("CurrentCash.js", {
+        express: { Router: () => router },
+      });
+      const rows = [
+        {
+          PolicyNumber: "100",
+          BlancNumber: "B1",
+          Branch: BRANCH,
+          Author: USER,
+          CreatedAt: "2026-10-20 09:00",
+          Kind: "border",
+        },
+        {
+          PolicyNumber: "120",
+          BlancNumber: "B2",
+          Branch: OTHER,
+          Author: USER,
+          CreatedAt: "2026-10-20 10:00",
+          Kind: "border",
+        },
+        {
+          PolicyNumber: "5",
+          BlancNumber: "M1",
+          Branch: BRANCH,
+          Author: USER,
+          CreatedAt: "2026-10-20 11:00",
+          Kind: "medical",
+        },
+        {
+          PolicyNumber: "9999999",
+          BlancNumber: "C1",
+          Branch: BRANCH,
+          Author: USER,
+          CreatedAt: "2026-10-20 12:00",
+          Kind: "civil",
+        },
+      ];
+      const queries = [];
+      const db = {
+        query: async (sql, params) => {
+          const s = String(sql).replace(/\s+/g, " ").trim();
+          queries.push({ s, params });
+          // The SQL's own rule: a query that asks for Kind = 'border' only
+          // sees the border rows; anything else sees every row.
+          const dayRows = rows
+            .filter((r) => !s.includes("Kind = 'border'") || r.Kind === "border")
+            .filter((r) => /^[0-9]+$/.test(r.PolicyNumber))
+            .sort((a, b) => Number(a.PolicyNumber) - Number(b.PolicyNumber));
+          if (/MIN\(CAST\(PolicyNumber AS UNSIGNED\)\)/.test(s)) {
+            return [
+              [
+                {
+                  firstPolicy: dayRows.length ? dayRows[0].PolicyNumber : null,
+                  lastPolicy: dayRows.length
+                    ? dayRows[dayRows.length - 1].PolicyNumber
+                    : null,
+                },
+              ],
+            ];
+          }
+          if (/ORDER BY CAST\(PolicyNumber AS UNSIGNED\) ASC/.test(s)) {
+            return [dayRows.slice(0, 1)];
+          }
+          if (/ORDER BY CAST\(PolicyNumber AS UNSIGNED\) DESC/.test(s)) {
+            return [dayRows.slice(-1)];
+          }
+          if (/COUNT\(\*\) AS total/.test(s)) {
+            return [[{ total: rows.length, broker: 0, walkIn: rows.length }]];
+          }
+          return [[]];
+        },
+      };
+      RouterCC.createCurrentCashRouter(db);
+      const route = routes.find((r) => r.path === "/currentcash/daily");
+      ok(route, "route registered");
+
+      const res = {
+        code: 200,
+        status(c) {
+          this.code = c;
+          return this;
+        },
+        json(b) {
+          this.body = b;
+          return this;
+        },
+      };
+      await route.handler(
+        { query: { date: "2026-10-20", tzOffset: "0" }, user: { username: USER } },
+        res
+      );
+      eq(res.code, 200, "status");
+      eq(
+        res.body.countryWideInsurances,
+        20,
+        "only the border span: 120 - 100"
+      );
+      eq(
+        res.body.countryWideRange,
+        {
+          first: {
+            PolicyNumber: "100",
+            BlancNumber: "B1",
+            Branch: BRANCH,
+            Author: USER,
+            CreatedAt: "2026-10-20 09:00",
+          },
+          last: {
+            PolicyNumber: "120",
+            BlancNumber: "B2",
+            Branch: OTHER,
+            Author: USER,
+            CreatedAt: "2026-10-20 10:00",
+          },
+        },
+        "the two named ends are border policies too"
+      );
+      const spanAndEdges = queries.filter((q) =>
+        /CAST\(PolicyNumber AS UNSIGNED\)/.test(q.s)
+      );
+      eq(spanAndEdges.length, 3, "span + both ends were asked");
+      for (const q of spanAndEdges) {
+        ok(q.s.includes("Kind = 'border'"), "border only: " + q.s);
+      }
+    }
+  );
+
+  await check(
     "GET /currentcash/daily scopes card/broker to the branch and sums the card prices",
     async () => {
       const routes = [];

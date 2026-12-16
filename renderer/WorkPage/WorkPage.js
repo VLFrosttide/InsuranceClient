@@ -6720,7 +6720,18 @@ async function currentCashView(overrideBranch, overrideDate) {
       // record (blank number, branch, author, date) made the line long enough
       // to run out of the card, so it stays in the API payload and is not
       // rendered here.
-      const line = el("div", null, { class: "daily-report-policy" });
+      // The whole line is a button: clicking the label or the number copies the
+      // policy number (both ends of the range, and the single policy when there
+      // is only one), so it can be pasted straight into the lookup or checked
+      // elsewhere.
+      const line = el("button", null, {
+        type: "button",
+        class: "daily-report-policy",
+        title: t("countryWideCopyPolicyHint"),
+      });
+      line.addEventListener("click", () =>
+        copyPolicyNumber(policy.PolicyNumber)
+      );
       line.appendChild(el("span", t(labelKey), { class: "muted" }));
       line.appendChild(
         el("span", policy.PolicyNumber, { class: "daily-report-policy-number" })
@@ -9993,6 +10004,36 @@ function copyBrokerApiKey(text) {
   try {
     const area = el("textarea");
     area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    const copied = document.execCommand("copy");
+    area.remove();
+    if (copied) done();
+    else failed();
+  } catch (err) {
+    failed();
+  }
+}
+
+// Copy a policy number from the Daily report (an end of the country-wide
+// range) to the clipboard. Same fallback as copyBrokerApiKey: file:// pages
+// are not always a secure context, so when navigator.clipboard is missing the
+// old copy command is used.
+function copyPolicyNumber(text) {
+  const value = String(text ?? "").trim();
+  if (!value) return;
+  const done = () => toast(t("countryWidePolicyCopied"), "success");
+  const failed = () => toast(t("countryWidePolicyCopyFailed"), "error");
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(value).then(done, failed);
+    return;
+  }
+  try {
+    const area = el("textarea");
+    area.value = value;
     area.setAttribute("readonly", "");
     area.style.position = "fixed";
     area.style.opacity = "0";
