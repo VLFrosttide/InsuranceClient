@@ -4815,6 +4815,11 @@ function openInsuranceEditor(insurance, onDone) {
             key: "Price",
             label: t("price"),
             type: "number",
+            // Cents must be allowed: a number input without a step defaults to
+            // whole numbers and the browser rejects "45.50" as invalid. Matches
+            // the manual price field of the admin form (min 0, step 0.01).
+            step: "0.01",
+            min: "0",
             value: insurance.Price,
             readonly: userRole !== "1" || Boolean(Number(insurance.Annulled)),
           },
@@ -11860,6 +11865,7 @@ function downloadInsurancesXlsx(rows, date, canSeePrice) {
 //   [ВАЛИДЕН ОТ] / [ДАТА]                           -> StartDate
 //   [ВАЛИДЕН ДО] / [СРОК]                           -> StartDate + Duration (days)
 //   [ДКН] / [Car number] / [Plate number]           -> CarNumber
+//   [GF_VEHICLE_TYPE] / [Vehicle type]              -> Otomobil (A = automobile, B = motor, C = bus / truck)
 //   [СРОК] / [SROK] / [Duration]                    -> Duration (15D = 15 days, 3M = 3 months)
 //   [ЦЕНА] / [Price] / [ТАРИФА] / [Tarifa]          -> Price (amount only - the currency type is not compared)
 // (English is accepted for the policy / sticker / car / duration / price
@@ -11875,9 +11881,9 @@ function downloadInsurancesXlsx(rows, date, canSeePrice) {
 //     plus a "СРОК" (term) column holding a shorthand like "15D"/"1M"/"3M",
 //     from which the valid-until date is derived.
 //
-// Duration and price are compared when the report has their column; a file
-// without them still reconciles the rest (the missing field is reported as not
-// compared instead of flagging every row). A missing term column is the one
+// Duration, price and vehicle type are compared when the report has their
+// column; a file without them still reconciles the rest (the missing field is
+// reported as not compared instead of flagging every row). A missing term column is the one
 // exception: while the duration field is ticked, its value is read from the days
 // between ВАЛИДЕН ОТ and ВАЛИДЕН ДО (reconRowTermDays), so the portal's full
 // layout - which prints no СРОК column at all - still has its terms checked. One
@@ -12241,6 +12247,9 @@ function reconRenderResults(result, onInsuranceEdited) {
     from: r.fromKey ? reconShowDate(r.fromKey) : r.fromRaw,
     to: r.toKey ? reconShowDate(r.toKey) : r.toRaw,
     car: r.car,
+    // The report's letter code (A / B / C) mapped onto the stored vehicle type,
+    // so the table shows "Automobile" instead of an unexplained "A".
+    vehicle: reconShowVehicle(r.vehicleRaw),
     // The term as the file writes it, or - when the report has no term column -
     // the days between its two dates (reconRowTermDays), so a row is never left
     // blank when its term can be read.
@@ -12286,6 +12295,7 @@ function reconRenderResults(result, onInsuranceEdited) {
       from: reconShowDate(db.fromKey),
       to: reconShowDate(db.toKey),
       car: db.car,
+      vehicle: db.vehicle,
       duration: reconShowDuration(db.durationDays),
       price: reconShowPrice(db.price),
     };

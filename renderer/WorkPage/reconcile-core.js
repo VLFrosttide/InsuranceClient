@@ -28,9 +28,15 @@
 // matching ignores case, spaces and punctuation (reconHeaderKey), which is why
 // "No, POLITSA", "No. POLITSA" and "No POLITSA" all mean the same header.
 //
-// Duration and price are optional: a report that does not print those columns
-// still reconciles everything else, and the missing field is reported as not
-// compared instead of flagging every row.
+// Duration, price and vehicle type are optional: a report that does not print
+// those columns still reconciles everything else, and the missing field is
+// reported as not compared instead of flagging every row.
+//
+// The vehicle type is printed by the daily report as a single letter in the
+// GF_VEHICLE_TYPE column - A = automobile (автомобил / otomobil), B = motor,
+// C = bus / truck - and is compared with the policy's stored Otomobil value
+// (Automobile / Motor / Bus / Trailer). Both sides are mapped onto that stored
+// name before comparing and before showing (RECON_VEHICLE_TYPES).
 //
 // A missing term column is only half an exception: while the duration compare is
 // ticked, the term is read from the report's own valid-from and valid-until
@@ -106,6 +112,78 @@ function reconNormPolicy(value) {
 
 function reconNormCar(value) {
   return reconNormText(value).replace(/[-_.]/g, "");
+}
+
+// Vehicle type. The daily report prints the type as a single letter in its
+// GF_VEHICLE_TYPE column: A = automobile, B = motor, C = bus / truck. The
+// database stores the four names the add form uses (Automobile, Motor, Bus,
+// Trailer), and some exports print the words instead of the letter (also in
+// Bulgarian or Turkish), so every spelling is mapped onto the stored value
+// before the two are compared. "Truck" has no form of its own and belongs with
+// the bus tariff (C), so both land on Bus.
+const RECON_VEHICLE_TYPES = {
+  Automobile: [
+    "A",
+    "Automobile",
+    "Automobil",
+    "Otomobil",
+    "Auto",
+    "Binek",
+    "Автомобил",
+    "Лек автомобил",
+  ],
+  Motor: ["B", "Motor", "Motosiklet", "Motorsiklet", "Мотор", "Мотоциклет"],
+  Bus: [
+    "C",
+    "Bus",
+    "Truck",
+    "Van",
+    "Otobüs",
+    "Otobus",
+    "Midibüs",
+    "Midibus",
+    "Minibüs",
+    "Minibus",
+    "Kamyon",
+    "Kamyonet",
+    "Бус",
+    "Камион",
+    "Ван",
+  ],
+  Trailer: ["Trailer", "Römork", "Romork", "Dorse", "Ремарке"],
+};
+
+// Case, spaces and punctuation do not matter and the Cyrillic look-alikes are
+// mapped the same way as every other text comparison (reconNormText), so "a",
+// "A" and "Automobile" all reach the same entry.
+function reconVehicleKey(value) {
+  return reconNormText(value).replace(/[^\p{L}\p{N}]/gu, "");
+}
+
+const RECON_VEHICLE_LOOKUP = (() => {
+  const map = new Map();
+  for (const [type, aliases] of Object.entries(RECON_VEHICLE_TYPES)) {
+    for (const alias of aliases) map.set(reconVehicleKey(alias), type);
+  }
+  return map;
+})();
+
+// The stored form of a vehicle type: one of the four names above, or the
+// normalised text as written when it is something unrecognised (so two equal
+// unknown values still agree and a different one still stands out).
+function reconNormVehicle(value) {
+  const key = reconVehicleKey(value);
+  if (!key) return "";
+  return RECON_VEHICLE_LOOKUP.get(key) || key;
+}
+
+// What the results screen shows for a vehicle type: the mapped name the
+// database stores, or the cell's own text when it cannot be mapped.
+function reconShowVehicle(value) {
+  const key = reconNormVehicle(value);
+  return Object.prototype.hasOwnProperty.call(RECON_VEHICLE_TYPES, key)
+    ? key
+    : reconCellText(value);
 }
 
 function reconHeaderKey(value) {
@@ -231,6 +309,28 @@ const RECON_COLUMNS = [
       "Рег. номер",
       "Plaka",
       "Номер на автомобил",
+    ],
+  },
+  {
+    key: "vehicle",
+    header: "GF_VEHICLE_TYPE",
+    label: "reconcile.col.vehicle",
+    source: "Otomobil",
+    // Optional like duration and price: not every report layout prints the
+    // vehicle type, and a file without the column still reconciles the rest
+    // (the field is then reported as not compared). The report's letter codes
+    // are mapped onto the stored names before comparing - see
+    // RECON_VEHICLE_TYPES: A = automobile, B = motor, C = bus / truck.
+    optional: true,
+    headers: [
+      "GF_VEHICLE_TYPE",
+      "GF VEHICLE TYPE",
+      "Vehicle type",
+      "VehicleType",
+      "Otomobil",
+      "Вид превозно средство",
+      "Вид МПС",
+      "Araç cinsi",
     ],
   },
   {
@@ -743,6 +843,9 @@ function reconParseFileRows(rows, headerRow, index) {
       spanDays: fromKey && toKey ? reconDaySpan(fromKey, toKey) : null,
       priceRaw: reconCellText(raw.price),
       price: reconPrice(raw.price),
+      // Kept as written (the report's code A / B / C, or the type's name); the
+      // compare maps it onto the stored vehicle type (reconNormVehicle).
+      vehicleRaw: reconCellText(raw.vehicle),
     });
   }
   return out;
@@ -761,6 +864,7 @@ function reconDbValues(ins) {
     toKey: end,
     durationDays: hasDuration && Number.isFinite(duration) ? duration : null,
     price: reconPrice(ins.Price),
+    vehicle: reconShowVehicle(ins.Otomobil),
   };
 }
 
@@ -846,6 +950,16 @@ function reconCompareRow(fileRow, ins, compareFields, fileFields) {
       fileRow.car,
       db.car,
       reconNormCar(fileRow.car) === reconNormCar(db.car)
+    ),
+    // Vehicle type: the report's GF_VEHICLE_TYPE letter (A = automobile,
+    // B = motor, C = bus / truck) and the stored Otomobil name are mapped onto
+    // the same type before comparing (reconNormVehicle), so "A" agrees with
+    // "Automobile" (and "автомобил" / "otomobil" do too).
+    vehicle: field(
+      "vehicle",
+      reconShowVehicle(fileRow.vehicleRaw),
+      reconShowVehicle(ins.Otomobil),
+      reconNormVehicle(fileRow.vehicleRaw) === reconNormVehicle(ins.Otomobil)
     ),
     // Duration compares in days: the file's term shorthand is parsed first, so
     // "3M" and a stored 90 agree. A report without a term column contributes the

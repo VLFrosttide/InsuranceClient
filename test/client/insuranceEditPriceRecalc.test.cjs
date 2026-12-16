@@ -223,6 +223,16 @@ function open(row) {
     eq(apiCalls, [], "no requests yet");
   });
 
+  await check("the price field accepts decimal numbers (cents)", async () => {
+    // A type="number" input without a step only accepts whole numbers; the
+    // browser then refuses "45.50" on save. The spec must allow 0.01 steps.
+    open(walkIn({ Price: "45.50" }));
+    const price = lastSpec.find((s) => s.key === "Price");
+    eq(price.type, "number", "a number field");
+    eq(price.step, "0.01", "cents allowed");
+    eq(price.min, "0", "never negative");
+  });
+
   await check("changing the duration recalculates from branch tariffs", async () => {
     const e = open(walkIn());
     await e.set("Duration", 90);

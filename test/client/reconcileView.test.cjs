@@ -267,6 +267,7 @@ check("the hint table has a row per required column", () => {
       "reconcile.col.from",
       "reconcile.col.to",
       "reconcile.col.car",
+      "reconcile.col.vehicle",
       "reconcile.col.duration",
       "reconcile.col.price",
     ],
@@ -280,6 +281,7 @@ check("the hint table has a row per required column", () => {
       "StartDate",
       "StartDate + Duration",
       "CarNumber",
+      "Otomobil",
       "Duration",
       "Price",
     ],
@@ -294,13 +296,17 @@ check("the hint table has a row per required column", () => {
     "valid-until lists its term alternative"
   );
   ok(
-    rows[5].children[1].textContent.includes("СРОК") &&
-      rows[5].children[1].textContent.includes("DURATION"),
+    rows[6].children[1].textContent.includes("СРОК") &&
+      rows[6].children[1].textContent.includes("DURATION"),
     "duration lists its accepted headers"
   );
   ok(
-    rows[6].children[1].textContent.includes("ЦЕНА") &&
-      rows[6].children[1].textContent.includes("ТАРИФА"),
+    rows[5].children[1].textContent.includes("GF_VEHICLE_TYPE"),
+    "vehicle type lists its accepted header"
+  );
+  ok(
+    rows[7].children[1].textContent.includes("ЦЕНА") &&
+      rows[7].children[1].textContent.includes("ТАРИФА"),
     "price lists its accepted headers"
   );
 });
@@ -351,7 +357,7 @@ check("there is one toggle button per field, all on by default", () => {
 check("clicking a button switches its field off and reports the rest", () => {
   const car = boxesOf(toggles).find((b) => b.field === "car");
   car.node.dispatch("click");
-  eq(reported, ["policy", "blank", "from", "to", "duration", "price"]);
+  eq(reported, ["policy", "blank", "from", "to", "vehicle", "duration", "price"]);
   eq(car.node.getAttribute("aria-pressed"), "false", "announced as unpressed");
   ok(!car.node.classList.contains("is-on"), "the pill drops its on class");
   ok(
@@ -360,15 +366,15 @@ check("clicking a button switches its field off and reports the rest", () => {
   );
   const policy = boxesOf(toggles).find((b) => b.field === "policy");
   policy.node.dispatch("click");
-  eq(reported, ["blank", "from", "to", "duration", "price"]);
+  eq(reported, ["blank", "from", "to", "vehicle", "duration", "price"]);
 });
 
 check("clicking the same button again switches the field back on", () => {
   const blank = boxesOf(toggles).find((b) => b.field === "blank");
   blank.node.dispatch("click");
-  eq(reported, ["from", "to", "duration", "price"]);
+  eq(reported, ["from", "to", "vehicle", "duration", "price"]);
   blank.node.dispatch("click");
-  eq(reported, ["blank", "from", "to", "duration", "price"]);
+  eq(reported, ["blank", "from", "to", "vehicle", "duration", "price"]);
   eq(blank.node.getAttribute("aria-pressed"), "true", "back to pressed");
   ok(blank.node.classList.contains("is-on"), "and back to the on styling");
 });
@@ -381,7 +387,7 @@ check("duration and price have their own toggle buttons", () => {
   eq(duration.node.children[1].textContent, "reconcile.col.duration");
   eq(price.node.children[1].textContent, "reconcile.col.price");
   price.node.dispatch("click");
-  eq(reported, ["blank", "from", "to", "duration"]);
+  eq(reported, ["blank", "from", "to", "vehicle", "duration"]);
 });
 
 check("the buttons can be put back in step with a stored choice", () => {

@@ -624,20 +624,21 @@ const I18N = {
     "reconcile.col.from": "Starting date",
     "reconcile.col.to": "Valid until",
     "reconcile.col.car": "Car number",
+    "reconcile.col.vehicle": "Vehicle type",
     "reconcile.col.duration": "Duration",
     "reconcile.col.price": "Price",
     "reconcile.hintTitle": "Columns the daily report must have",
     "reconcile.hintIntro":
-      "Only the first worksheet is read. The header row may sit anywhere in the first 50 rows, and header names are matched ignoring case, spaces and punctuation. Duration and Price are optional: a report without those columns is still reconciled. A missing term column is no problem either - while the Duration field is ticked, its value is read from the days between ВАЛИДЕН ОТ and ВАЛИДЕН ДО, and one day either way is the same term.",
+      "Only the first worksheet is read. The header row may sit anywhere in the first 50 rows, and header names are matched ignoring case, spaces and punctuation. Duration, Price and Vehicle type are optional: a report without those columns is still reconciled. A missing term column is no problem either - while the Duration field is ticked, its value is read from the days between ВАЛИДЕН ОТ and ВАЛИДЕН ДО, and one day either way is the same term.",
     "reconcile.hintRequired":
-      "Only the fields ticked under Compare are required: unticking one lets a report without that column reconcile the rest. Duration and Price stay optional even when ticked: a missing term column is read from the two dates, and a missing price column is simply not compared.",
+      "Only the fields ticked under Compare are required: unticking one lets a report without that column reconcile the rest. Duration, Price and Vehicle type stay optional even when ticked: a missing term column is read from the two dates, a missing price column is simply not compared, and a missing vehicle-type column is not compared either.",
     "reconcile.hintField": "Field",
     "reconcile.hintHeaders": "Accepted header names",
     "reconcile.hintComparedWith": "Compared with",
     "reconcile.hintLayouts":
       "Two layouts are accepted - full: НОМЕР НА ПОЛИЦА, НОМЕР НА СТИКЕР, ВАЛИДЕН ОТ, ВАЛИДЕН ДО, ДКН; shift log: № ПОЛИЦА, № БЛАНКА, ДАТА, СРОК, ДКН.",
     "reconcile.hintTerms":
-      "Valid until is either the date in ВАЛИДЕН ДО or is calculated from СРОК: 15D = 15 days, 1M = 30, 3M = 90, 1Y = 365. The same СРОК column is compared with the policy's duration - and when the report has no СРОК column, the days from ВАЛИДЕН ОТ to ВАЛИДЕН ДО are compared instead (one day either way is allowed, because the reports print the last valid day). The ЦЕНА column is compared with the policy's price. Price is compared as a number only - the currency type is never compared.",
+      "Valid until is either the date in ВАЛИДЕН ДО or is calculated from СРОК: 15D = 15 days, 1M = 30, 3M = 90, 1Y = 365. The same СРОК column is compared with the policy's duration - and when the report has no СРОК column, the days from ВАЛИДЕН ОТ to ВАЛИДЕН ДО are compared instead (one day either way is allowed, because the reports print the last valid day). The ЦЕНА column is compared with the policy's price. Price is compared as a number only - the currency type is never compared. The GF_VEHICLE_TYPE column is compared with the policy's vehicle type: A = automobile (автомобил / otomobil), B = motor, C = bus / truck - the words themselves are accepted too.",
     "reconcile.hintDates":
       "Dates may be real Excel dates or text as 05.10.2026, 05/10/2026 or 2026-10-05. A \"BG/02/FI\" prefix in front of the policy number is ignored.",
     "reconcile.compareFields": "Compare:",
@@ -2452,20 +2453,21 @@ const I18N = {
     "reconcile.col.from": "Начална дата",
     "reconcile.col.to": "Валиден до",
     "reconcile.col.car": "Номер на автомобил",
+    "reconcile.col.vehicle": "Вид превозно средство",
     "reconcile.col.duration": "Срок",
     "reconcile.col.price": "Цена",
     "reconcile.hintTitle": "Колони, които дневният отчет трябва да съдържа",
     "reconcile.hintIntro":
-      "Чете се само първият лист. Редът със заглавията може да е навсякъде в първите 50 реда, а заглавията се сравняват без значение от главни и малки букви, интервали и пунктуация. Срок и Цена са незадължителни: отчет без тези колони пак се сверява. Липсващата колона Срок също не е проблем - докато полето Срок е отметнато, стойността му се взема от дните между ВАЛИДЕН ОТ и ВАЛИДЕН ДО, като разлика от един ден се брои за същия срок.",
+      "Чете се само първият лист. Редът със заглавията може да е навсякъде в първите 50 реда, а заглавията се сравняват без значение от главни и малки букви, интервали и пунктуация. Срок, Цена и Вид превозно средство са незадължителни: отчет без тези колони пак се сверява. Липсващата колона Срок също не е проблем - докато полето Срок е отметнато, стойността му се взема от дните между ВАЛИДЕН ОТ и ВАЛИДЕН ДО, като разлика от един ден се брои за същия срок.",
     "reconcile.hintRequired":
-      "Задължителни са само отметнатите полета в „Сравнявай“: изключено поле позволява отчет без неговата колона да се сверява с останалите. Срок и Цена остават незадължителни дори когато са отметнати: липсващата колона Срок се взема от двете дати, а липсващата Цена просто не се сравнява.",
+      "Задължителни са само отметнатите полета в „Сравнявай“: изключено поле позволява отчет без неговата колона да се сверява с останалите. Срок, Цена и Вид превозно средство остават незадължителни дори когато са отметнати: липсващата колона Срок се взема от двете дати, липсващата Цена просто не се сравнява, а липсващият вид превозно средство също не се сравнява.",
     "reconcile.hintField": "Поле",
     "reconcile.hintHeaders": "Приети заглавия",
     "reconcile.hintComparedWith": "Сравнява се с",
     "reconcile.hintLayouts":
       "Приемат се два вида - пълен: НОМЕР НА ПОЛИЦА, НОМЕР НА СТИКЕР, ВАЛИДЕН ОТ, ВАЛИДЕН ДО, ДКН; дневник на смяна: № ПОЛИЦА, № БЛАНКА, ДАТА, СРОК, ДКН.",
     "reconcile.hintTerms":
-      "Валиден до се взема от ВАЛИДЕН ДО или се изчислява от СРОК: 15D = 15 дни, 1M = 30, 3M = 90, 1Y = 365. Същата колона СРОК се сравнява със срока на застраховката, а когато отчетът няма колона СРОК, се сравняват дните от ВАЛИДЕН ОТ до ВАЛИДЕН ДО (разлика от един ден се допуска, защото отчетите печатат последния валиден ден). Колоната ЦЕНА се сравнява с цената на застраховката. Цената се сравнява само като число - валутата никога не се сравнява.",
+      "Валиден до се взема от ВАЛИДЕН ДО или се изчислява от СРОК: 15D = 15 дни, 1M = 30, 3M = 90, 1Y = 365. Същата колона СРОК се сравнява със срока на застраховката, а когато отчетът няма колона СРОК, се сравняват дните от ВАЛИДЕН ОТ до ВАЛИДЕН ДО (разлика от един ден се допуска, защото отчетите печатат последния валиден ден). Колоната ЦЕНА се сравнява с цената на застраховката. Цената се сравнява само като число - валутата никога не се сравнява. Колоната GF_VEHICLE_TYPE се сравнява с вида превозно средство на застраховката: A = автомобил (automobile / otomobil), B = мотор, C = бус / камион - приемат се и самите думи.",
     "reconcile.hintDates":
       "Датите може да са истински Excel дати или текст 05.10.2026, 05/10/2026 или 2026-10-05. Префиксът „BG/02/FI“ пред номера на полицата се пренебрегва.",
     "reconcile.compareFields": "Сравнявай:",

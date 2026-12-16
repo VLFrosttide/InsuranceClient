@@ -244,6 +244,7 @@ const report = {
       policy: "26167659",
       blank: "149988",
       car: "59ADJ391",
+      vehicleRaw: "A",
       fromRaw: "05.10.2026",
       toRaw: "3M",
       fromKey: "2026-10-05",
@@ -259,6 +260,7 @@ const report = {
       PolicyNumber: "26167777",
       BlancNumber: "153780",
       CarNumber: "34HYY133",
+      Otomobil: "Automobile",
       StartDate: "2026-10-05",
       Duration: 90,
       Price: "45.5",
@@ -275,6 +277,7 @@ const report = {
       from: { file: "05.10.2026", db: "05.10.2026", mismatch: false },
       to: { file: "03.01.2027", db: "04.01.2027", mismatch: true },
       car: { file: "34PDP763", db: "34PDP763", mismatch: false },
+      vehicle: { file: "Automobile", db: "Automobile", mismatch: false },
       duration: { file: "3M", db: "3M", mismatch: false },
       price: { file: "45.5", db: "45.5", mismatch: false },
     },
@@ -346,8 +349,12 @@ check("the missing-from-database table keeps the file row number", () => {
     (n) => n.textContent
   );
   eq(head[0], "reconcile.row", "the first column is the file row");
-  eq(head.length, 8, "row + 7 compared columns");
+  eq(head.length, 9, "row + 8 compared columns");
   ok(dbSection.textContent.includes("15"), "the source row number is shown");
+  ok(
+    dbSection.textContent.includes("Automobile"),
+    "the report's A code is shown as the stored vehicle type"
+  );
 });
 
 check("the missing-from-file table has no file row-number column", () => {
@@ -364,6 +371,7 @@ check("the missing-from-file table has no file row-number column", () => {
     "reconcile.col.from",
     "reconcile.col.to",
     "reconcile.col.car",
+    "reconcile.col.vehicle",
     "reconcile.col.duration",
     "reconcile.col.price",
     // The hover "Edit insurance" column: these rows are policies of the
@@ -453,12 +461,21 @@ check("a database row edits the insurance it is tied to", () => {
   );
 });
 
-check("the duration and price columns are shown on both sides", () => {
-  // The file row keeps its "3M" as written; the database insurance shows the
-  // stored duration in the same shorthand and its price.
+check("the duration, vehicle and price columns are shown on both sides", () => {
+  // The file row keeps its "3M" as written and its A vehicle code; the database
+  // insurance shows the stored duration in the same shorthand, the stored
+  // vehicle type and its price.
   ok(byId(view, "recon-missing-db").textContent.includes("3M"), "file 3M");
+  ok(
+    byId(view, "recon-missing-db").textContent.includes("Automobile"),
+    "file A shown as Automobile"
+  );
   const fileSection = byId(view, "recon-missing-file");
   ok(fileSection.textContent.includes("3M"), "database duration as 3M");
+  ok(
+    fileSection.textContent.includes("Automobile"),
+    "database vehicle type"
+  );
   ok(fileSection.textContent.includes("45.5"), "database price");
 });
 
@@ -500,6 +517,7 @@ const withoutCar = {
       from: { file: "05.10.2026", db: "05.10.2026", mismatch: false, ignored: false },
       to: { file: "03.01.2027", db: "04.01.2027", mismatch: true, ignored: false },
       car: { file: "34PDP763", db: "99XXX000", mismatch: false, ignored: true },
+      vehicle: { file: "Automobile", db: "Motor", mismatch: false, ignored: true },
       duration: { file: "3M", db: "3M", mismatch: false, ignored: true },
       price: { file: "45.5", db: "45.5", mismatch: false, ignored: true },
     },
@@ -510,9 +528,9 @@ const partialView = reconRenderResults(withoutCar);
 check("the switched-off field is named under the summary", () => {
   ok(
     partialView.textContent.includes(
-      "reconcile.notCompared: reconcile.col.car"
+      "reconcile.notCompared: reconcile.col.car, reconcile.col.vehicle, reconcile.col.duration, reconcile.col.price"
     ),
-    "the note names the field"
+    "the note names the switched-off fields"
   );
   ok(
     !partialView.textContent.includes("reconcile.col.policy, "),
@@ -523,12 +541,15 @@ check("the switched-off field is named under the summary", () => {
 check("the switched-off field is dimmed, not flagged", () => {
   const section = byId(partialView, "recon-mismatches");
   const rows = find(section, (n) => n.tagName === "TR");
-  // Row 0 is the header: rowNo, policy, blank, from, to, car, duration, price.
+  // Row 0 is the header: rowNo, policy, blank, from, to, car, vehicle,
+  // duration, price.
   const cells = rows[1].children.filter((n) => n.tagName === "TD");
-  eq(cells.length, 8, "row number + seven fields");
+  eq(cells.length, 9, "row number + eight fields");
   eq(cells[5].className, "cell-ignored", "car number is dimmed");
+  eq(cells[6].className, "cell-ignored", "vehicle type is dimmed");
   eq(cells[4].className, "cell-mismatch", "valid-until is still flagged");
   eq(cells[5].textContent, "34PDP763", "the value is still shown");
+  eq(cells[6].textContent, "Automobile", "the ignored vehicle value is shown");
 });
 
 check("a column the file does not have is named as not compared", () => {
@@ -536,7 +557,15 @@ check("a column the file does not have is named as not compared", () => {
   // it is named under the summary and its cells are dimmed, not flagged.
   const noPriceColumn = reconRenderResults({
     ...report,
-    fileFields: ["policy", "blank", "from", "to", "car", "duration"],
+    fileFields: [
+      "policy",
+      "blank",
+      "from",
+      "to",
+      "car",
+      "vehicle",
+      "duration",
+    ],
   });
   ok(
     noPriceColumn.textContent.includes(
@@ -547,15 +576,16 @@ check("a column the file does not have is named as not compared", () => {
   const section = byId(noPriceColumn, "recon-mismatches");
   const rows = find(section, (n) => n.tagName === "TR");
   const cells = rows[1].children.filter((n) => n.tagName === "TD");
-  eq(cells[7].className, "cell-ignored", "price cell is dimmed");
+  eq(cells[8].className, "cell-ignored", "price cell is dimmed");
   eq(cells[5].className, "", "the columns the file has stay compared");
+  eq(cells[6].className, "", "vehicle type is in the file as well");
 });
 
 check("an empty compare set compares nothing at all", () => {
   const allOff = reconRenderResults({ ...report, compareFields: [] });
   ok(
     allOff.textContent.includes(
-      "reconcile.notCompared: reconcile.col.policy, reconcile.col.blank, reconcile.col.from, reconcile.col.to, reconcile.col.car, reconcile.col.duration, reconcile.col.price"
+      "reconcile.notCompared: reconcile.col.policy, reconcile.col.blank, reconcile.col.from, reconcile.col.to, reconcile.col.car, reconcile.col.vehicle, reconcile.col.duration, reconcile.col.price"
     ),
     "every field is named"
   );
@@ -647,6 +677,7 @@ const sortReport = {
       policy: "26167003",
       blank: "100003",
       car: "C3",
+      vehicleRaw: "C",
       fromRaw: "07.10.2026",
       fromKey: "2026-10-07",
       durationRaw: "15D",
@@ -658,6 +689,7 @@ const sortReport = {
       policy: "26167001",
       blank: "100001",
       car: "C1",
+      vehicleRaw: "A",
       fromRaw: "05.10.2026",
       fromKey: "2026-10-05",
       durationRaw: "3M",
@@ -669,6 +701,7 @@ const sortReport = {
       policy: "26167002",
       blank: "100002",
       car: "C2",
+      vehicleRaw: "B",
       fromRaw: "06.10.2026",
       fromKey: "2026-10-06",
       durationRaw: "1M",
@@ -681,6 +714,7 @@ const sortReport = {
       PolicyNumber: "26168003",
       BlancNumber: "200003",
       CarNumber: "D3",
+      Otomobil: "Bus",
       StartDate: "2026-10-07",
       Duration: 15,
       Price: "10",
@@ -690,6 +724,7 @@ const sortReport = {
       PolicyNumber: "26168001",
       BlancNumber: "200001",
       CarNumber: "D1",
+      Otomobil: "Automobile",
       StartDate: "2026-10-05",
       Duration: 90,
       Price: "30",
@@ -699,6 +734,7 @@ const sortReport = {
       PolicyNumber: "26168002",
       BlancNumber: "200002",
       CarNumber: "D2",
+      Otomobil: "Motor",
       StartDate: "2026-10-06",
       Duration: 30,
       Price: "20",
@@ -716,6 +752,7 @@ const sortReport = {
     from: { file: from, db: from, mismatch: false },
     to: { file: "", db: "", mismatch: false },
     car: { file: "", db: "", mismatch: false },
+    vehicle: { file: "", db: "", mismatch: false },
     duration: { file: duration, db: duration, mismatch: false },
     price: { file: "", db: "", mismatch: false },
   })),
@@ -774,6 +811,7 @@ check("only duration, starting date, blanc and policy are sortable", () => {
       "reconcile.row",
       "reconcile.col.to",
       "reconcile.col.car",
+      "reconcile.col.vehicle",
       "reconcile.col.price",
     ]) {
       const th = thByLabel(section, plain);
@@ -791,13 +829,14 @@ check("the duration header sorts by the day count, not the 3M/15D text", () => {
   const section = byId(view, "recon-missing-db");
   clickHeader(section, "reconcile.col.duration");
   // 3M = 90 days, 1M = 30, 15D = 15: the first click puts the longest first.
-  eq(cellTexts(section, 6), ["3M", "1M", "15D"], "descending by days");
+  // Columns: rowNo, policy, blank, from, to, car, vehicle, duration, price.
+  eq(cellTexts(section, 7), ["3M", "1M", "15D"], "descending by days");
   ok(
     thByLabel(section, "reconcile.col.duration").textContent.endsWith("▼"),
     "the active column shows its direction"
   );
   clickHeader(section, "reconcile.col.duration");
-  eq(cellTexts(section, 6), ["15D", "1M", "3M"], "ascending by days");
+  eq(cellTexts(section, 7), ["15D", "1M", "3M"], "ascending by days");
   ok(
     thByLabel(section, "reconcile.col.duration").textContent.endsWith("▲"),
     "the arrow flips"
@@ -866,7 +905,7 @@ check("the mismatch table sorts by its file values", () => {
   const view = freshSortView();
   const section = byId(view, "recon-mismatches");
   clickHeader(section, "reconcile.col.duration");
-  eq(cellTexts(section, 6), ["3M", "1M", "15D"], "mismatch durations");
+  eq(cellTexts(section, 7), ["3M", "1M", "15D"], "mismatch durations");
   clickHeader(section, "reconcile.col.from");
   eq(
     cellTexts(section, 3),
@@ -879,11 +918,11 @@ check("a rebuilt screen keeps the chosen order", () => {
   freshSortView();
   const first = byId(reconRenderResults(sortReport), "recon-missing-db");
   clickHeader(first, "reconcile.col.duration");
-  eq(cellTexts(first, 6), ["3M", "1M", "15D"], "sorted on the first build");
+  eq(cellTexts(first, 7), ["3M", "1M", "15D"], "sorted on the first build");
   // Back from another tab: the tab rebuilds the results from the cache, and
   // the order has to survive that.
   const rebuilt = byId(reconRenderResults(sortReport), "recon-missing-db");
-  eq(cellTexts(rebuilt, 6), ["3M", "1M", "15D"], "order survives the rebuild");
+  eq(cellTexts(rebuilt, 7), ["3M", "1M", "15D"], "order survives the rebuild");
   eq(reconTableSort.missingDb.key, "duration", "the state is the table's own");
 });
 

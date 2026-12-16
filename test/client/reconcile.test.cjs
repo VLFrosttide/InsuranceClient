@@ -46,6 +46,8 @@ const {
   reconNormId,
   reconNormPolicy,
   reconNormCar,
+  reconNormVehicle,
+  reconShowVehicle,
   reconParseCompareFields,
   reconToggleCompareField,
   reconIsCompareFieldEnabled,
@@ -563,6 +565,126 @@ const SHIFT_LOG_ROWS = [
     eq(cmp.fields.car.mismatch, true);
   });
 
+  // --- vehicle type (GF_VEHICLE_TYPE) ---------------------------------------
+  // The report prints the type as a letter: A = automobile, B = motor,
+  // C = bus / truck. The database stores the add form's names (Automobile,
+  // Motor, Bus, Trailer), so the two are mapped before comparing.
+  const vehicleRows = [
+    [
+      "НОМЕР НА ПОЛИЦА",
+      "НОМЕР НА СТИКЕР",
+      "ВАЛИДЕН ОТ",
+      "ВАЛИДЕН ДО",
+      "ДКН",
+      "GF_VEHICLE_TYPE",
+    ],
+    ["26167659", "149988", "05.10.2026", "03.01.2027", "59ADJ391", "A"],
+    ["26167660", "149989", "05.10.2026", "20.10.2026", "CA1234AB", "B"],
+    ["26167661", "149990", "05.10.2026", "04.11.2026", "CB5678CD", "C"],
+  ];
+  const vehicleCols = reconFindColumns(vehicleRows);
+  const vehicleParsed = reconParseFileRows(
+    vehicleRows,
+    vehicleCols.headerRow,
+    vehicleCols.index
+  );
+  const vehicleFields = reconFileFields(vehicleCols.index);
+
+  check("the GF_VEHICLE_TYPE column is recognised and parsed", () => {
+    eq(vehicleCols.missing, [], "the letter column is picked up");
+    eq(vehicleCols.index.vehicle, 5, "GF_VEHICLE_TYPE is the vehicle column");
+    eq(
+      vehicleParsed.map((r) => r.vehicleRaw),
+      ["A", "B", "C"],
+      "the letter is kept as written"
+    );
+    ok(vehicleFields.includes("vehicle"), "the file provides the vehicle field");
+  });
+
+  check("vehicle codes and words map onto the stored vehicle types", () => {
+    eq(reconNormVehicle("A"), "Automobile");
+    eq(reconNormVehicle("a"), "Automobile");
+    eq(reconNormVehicle("automobile"), "Automobile");
+    eq(reconNormVehicle("автомобил"), "Automobile");
+    eq(reconNormVehicle("otomobil"), "Automobile");
+    eq(reconNormVehicle("B"), "Motor");
+    eq(reconNormVehicle("motor"), "Motor");
+    eq(reconNormVehicle("C"), "Bus");
+    eq(reconNormVehicle("bus"), "Bus");
+    eq(reconNormVehicle("truck"), "Bus");
+    eq(reconNormVehicle("Trailer"), "Trailer");
+    eq(reconShowVehicle("A"), "Automobile", "shown as the stored name");
+    eq(reconShowVehicle("C"), "Bus");
+    eq(reconShowVehicle(""), "");
+  });
+
+  check("row comparison: A agrees with Automobile, B with Motor, C with Bus", () => {
+    const car = [
+      { PolicyNumber: "26167659", BlancNumber: "149988", CarNumber: "59ADJ391" },
+      { PolicyNumber: "26167660", BlancNumber: "149989", CarNumber: "CA1234AB" },
+      { PolicyNumber: "26167661", BlancNumber: "149990", CarNumber: "CB5678CD" },
+    ];
+    const stored = ["Automobile", "Motor", "Bus"];
+    const durations = [90, 15, 30];
+    for (let i = 0; i < 3; i++) {
+      const cmp = reconCompareRow(
+        vehicleParsed[i],
+        {
+          ...car[i],
+          StartDate: "2026-10-05",
+          Duration: durations[i],
+          Otomobil: stored[i],
+        },
+        null,
+        vehicleFields
+      );
+      eq(cmp.count, 0, `${vehicleParsed[i].vehicleRaw} agrees with ${stored[i]}`);
+      eq(cmp.fields.vehicle.mismatch, false);
+      eq(cmp.fields.vehicle.file, stored[i], "the file shows the mapped name");
+      eq(cmp.fields.vehicle.db, stored[i]);
+    }
+    // The words are accepted in the file column too, not only the letter.
+    const wordRow = { ...vehicleParsed[0], vehicleRaw: "автомобил" };
+    const wordCmp = reconCompareRow(
+      wordRow,
+      { ...car[0], StartDate: "2026-10-05", Duration: 90, Otomobil: "Automobile" },
+      null,
+      vehicleFields
+    );
+    eq(wordCmp.fields.vehicle.mismatch, false, "автомобил = Automobile");
+  });
+
+  check("row comparison: a different vehicle type is detected", () => {
+    const ins = {
+      PolicyNumber: "26167659",
+      BlancNumber: "149988",
+      CarNumber: "59ADJ391",
+      StartDate: "2026-10-05",
+      Duration: 90,
+      Price: "0",
+      Otomobil: "Motor",
+    };
+    const cmp = reconCompareRow(vehicleParsed[0], ins, null, vehicleFields);
+    eq(cmp.fields.vehicle.mismatch, true, "A (automobile) is not a motor");
+    eq(cmp.fields.vehicle.file, "Automobile");
+    eq(cmp.fields.vehicle.db, "Motor");
+    // A report without the column leaves the vehicle type out of the compare.
+    const withoutColumn = reconCompareRow(
+      { ...fileRows[0], vehicleRaw: "" },
+      ins,
+      null,
+      reconFileFields(reconFindColumns(SHIFT_LOG_ROWS).index)
+    );
+    eq(withoutColumn.fields.vehicle.ignored, true);
+    eq(withoutColumn.count, 0);
+    // The compare toggle switches it off as well.
+    const off = reconToggleCompareField(RECON_COMPARE_FIELDS, "vehicle", false);
+    const toggled = reconCompareRow(vehicleParsed[0], ins, off, vehicleFields);
+    eq(toggled.fields.vehicle.mismatch, false);
+    eq(toggled.fields.vehicle.ignored, true);
+    eq(toggled.count, 0);
+  });
+
   check("row comparison: a different duration is detected", () => {
     const ins = {
       PolicyNumber: "26167659",
@@ -689,7 +811,7 @@ const SHIFT_LOG_ROWS = [
 
   check("a field can be switched off and back on", () => {
     const off = reconToggleCompareField(RECON_COMPARE_FIELDS, "car", false);
-    eq(off, ["policy", "blank", "from", "to", "duration", "price"]);
+    eq(off, ["policy", "blank", "from", "to", "vehicle", "duration", "price"]);
     eq(reconToggleCompareField(off, "car", true), RECON_COMPARE_FIELDS);
     eq(reconIsCompareFieldEnabled(off, "car"), false);
     eq(reconIsCompareFieldEnabled(off, "from"), true);
@@ -1017,6 +1139,7 @@ const SHIFT_LOG_ROWS = [
       "from",
       "to",
       "car",
+      "vehicle",
       "duration",
       "price",
     ]);
@@ -1054,8 +1177,13 @@ const SHIFT_LOG_ROWS = [
       ok(price.headers.includes(header), `price misses ${header}`);
     }
     eq(price.source, "Price");
-    // Both are optional: a report without those columns still reconciles.
-    for (const key of ["duration", "price"]) {
+    const vehicle = rows.find((r) => r.key === "vehicle");
+    for (const header of ["GF_VEHICLE_TYPE", "Vehicle type", "Otomobil"]) {
+      ok(vehicle.headers.includes(header), `vehicle misses ${header}`);
+    }
+    eq(vehicle.source, "Otomobil");
+    // The vehicle type is optional as well: not every report prints it.
+    for (const key of ["vehicle", "duration", "price"]) {
       eq(
         RECON_COLUMNS.find((c) => c.key === key).optional,
         true,
