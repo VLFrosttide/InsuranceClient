@@ -9372,27 +9372,32 @@ function brokerHistoryEditForm(broker, movement, page, date, includeDeleted = fa
     { key: "author", label: t("author"), value: movement.Author || "" }
   );
   if (isHandover) {
-    // Who received the money, and the day AND time (24-hour clock) it belongs
-    // to. Both are corrected here; the server keeps the stored moment when the
-    // picker is cleared.
+    // Who received the money. The server requires it, just like it does for a
+    // cash hand-over.
     spec.push({
       key: "Recipient",
       label: t("handedTo"),
       value: movement.Recipient || "",
       placeholder: t("handedToPlaceholder"),
     });
-    spec.push({
-      key: "date",
-      label: t("handoverDate"),
-      type: "datetime-local",
-      value: datetimeInputValue(movement.CreatedAt),
-      max: localDateString(),
-    });
   }
+  // Every payment the broker made - a top-up ("increase") or a hand-over - can
+  // be re-dated: the day AND the time (24-hour clock) it belongs to are
+  // corrected here, so that day's reports and the branch's Cash from Brokers
+  // count it on the moment it really happened. The server keeps the stored
+  // moment when the picker is cleared (and refuses anything that is not a
+  // payment - a policy's charge takes its date from the insurance).
+  spec.push({
+    key: "date",
+    label: isHandover ? t("handoverDate") : t("increaseDate"),
+    type: "datetime-local",
+    value: datetimeInputValue(movement.CreatedAt),
+    max: localDateString(),
+  });
   const form = buildForm(
     spec,
     async (payload) => {
-      if (isHandover && payload.date) {
+      if (payload.date) {
         const parts = dateFieldParseDateTime(payload.date);
         payload.date = parts.iso;
         payload.time = parts.time;

@@ -213,6 +213,14 @@ const BROKER_STUBS = {
     },
   },
   "./BrokerCutOff.js": { isCutOffByBill: async () => false },
+  "../db/brokerBillingEmails.js": {
+    ensureBrokerBillingEmailTable: async () => {},
+    replaceBillingEmails: async () => {},
+  },
+  "../db/legacy-upgrades.js": {
+    BROKER_TARIFF_RAISE: { 15: 0.5, 90: 1.5 },
+    BROKER_TARIFF_RAISE_SETTING: "broker_tariffs_raise_2026_12_14",
+  },
   "./PaymentSchedule.js": {
     getSchedule: () => ({ periodStart: "2026-11-01", days: 14 }),
   },
@@ -740,7 +748,7 @@ const PATCH_MOVEMENT = "/brokers/:id/history/:movementId";
     eq(db.movements[0].Recipient, "Owner", "the recipient is unchanged");
   });
 
-  await check("only a hand-over can be moved to another date", async () => {
+  await check("a top-up can be moved to another day and clock too", async () => {
     resetDb();
     db.movements.push({
       id: 1,
@@ -760,9 +768,44 @@ const PATCH_MOVEMENT = "/brokers/:id/history/:movementId";
     const res = await callBroker("patch", PATCH_MOVEMENT, {
       params: { id: "1", movementId: "1" },
       user: { username: "admin1", role: 1 },
+      body: { date: "2026-10-02", time: "07:45", TzOffset: 0 },
+    });
+    eq(res.status, 200, "accepted");
+    eq(
+      db.movements[0].CreatedAt,
+      "2026-10-02 07:45:00",
+      "the day and the 24-hour clock are corrected"
+    );
+    eq(db.brokers[0].CashBalance, 70, "a date correction never moves money");
+  });
+
+  await check("a row that is not a payment cannot be re-dated", async () => {
+    resetDb();
+    db.movements.push({
+      id: 1,
+      BrokerId: 1,
+      Amount: -20,
+      Type: "reduce",
+      Reason: "Legacy reduction",
+      Recipient: null,
+      Author: "worker1",
+      BlancNumber: null,
+      CreatedAt: "2026-11-16 12:30:00",
+      Branch: BRANCH,
+      Currency: "EUR",
+      Deleted: 0,
+    });
+    db.nextMovement = 2;
+    const res = await callBroker("patch", PATCH_MOVEMENT, {
+      params: { id: "1", movementId: "1" },
+      user: { username: "admin1", role: 1 },
       body: { date: "2026-10-02", TzOffset: 0 },
     });
-    eq([res.status, res.body.error], [400, "only a hand-over can change its date"], "refused");
+    eq(
+      [res.status, res.body.error],
+      [400, "only a payment (a top-up or a hand-over) can change its date"],
+      "refused"
+    );
     eq(db.movements[0].CreatedAt, "2026-11-16 12:30:00", "the date is unchanged");
   });
 

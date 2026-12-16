@@ -132,6 +132,65 @@ console.log("Broker payments — tied to the billing period");
     );
   });
 
+  await check("a re-dated manual payment's period follows its new day", async () => {
+    const updates = [];
+    const conn = {
+      query: async (sql, params) => {
+        updates.push({ sql: String(sql), params });
+        if (/SELECT id, BillId FROM broker_payments WHERE MovementId = \?/.test(sql)) {
+          return [[{ id: 9, BillId: null }]];
+        }
+        return [{}];
+      },
+    };
+    await payments.syncBrokerPaymentFromMovement(conn, {
+      brokerId: 3,
+      movementId: 4,
+      type: "handover",
+      amount: 50,
+      recipient: "Owner",
+      createdAt: "2026-12-20 11:00:00",
+      deleted: false,
+    });
+    const period = updates.find((u) =>
+      /UPDATE broker_payments SET BillingPeriodStart = \?, BillingPeriodEnd = \?/.test(
+        u.sql
+      )
+    );
+    ok(period, "the period is refreshed");
+    eq(
+      period.params,
+      ["2026-12-15", "2026-12-31", 9],
+      "the period of the corrected day"
+    );
+  });
+
+  await check("a bill payment keeps the bill's own period when re-dated", async () => {
+    const updates = [];
+    const conn = {
+      query: async (sql, params) => {
+        updates.push({ sql: String(sql), params });
+        if (/SELECT id, BillId FROM broker_payments WHERE MovementId = \?/.test(sql)) {
+          return [[{ id: 9, BillId: 3 }]];
+        }
+        return [{}];
+      },
+    };
+    await payments.syncBrokerPaymentFromMovement(conn, {
+      brokerId: 3,
+      movementId: 4,
+      type: "increase",
+      amount: 80,
+      reason: "Bill payment",
+      createdAt: "2026-12-20 11:00:00",
+      deleted: false,
+    });
+    ok(
+      !updates.some((u) => /BillingPeriodStart/.test(u.sql)),
+      "the bill's period is untouched"
+    );
+  });
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 })();

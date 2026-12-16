@@ -253,6 +253,28 @@ check("a hand-over also keeps its recipient, day and clock correctable", () => {
   ok(editorBlock.includes("payload.TzOffset"), "the offset is sent");
 });
 
+check("every payment can be re-dated, not only a hand-over", () => {
+  // The editor only opens on a payment row, so the day and clock picker is
+  // built for the whole form: a top-up is corrected exactly like a hand-over.
+  ok(
+    editorBlock.includes(
+      'label: isHandover ? t("handoverDate") : t("increaseDate")'
+    ),
+    "the picker is labelled for the kind of payment"
+  );
+  ok(
+    editorBlock.indexOf("if (isHandover)") <
+      editorBlock.indexOf('key: "date"') &&
+      editorBlock.indexOf('key: "date"') > editorBlock.indexOf('key: "Recipient"'),
+    "the date picker is not inside the hand-over-only block"
+  );
+  ok(
+    editorBlock.includes("if (payload.date)") &&
+      !editorBlock.includes("if (isHandover && payload.date)"),
+    "the picked day and clock are sent for every payment"
+  );
+});
+
 check("an increase keeps its type list and cannot become a hand-over", () => {
   // Turning a branch top-up into a hand-over (or back) would move the money
   // between the balance and Cash from Brokers; the server refuses it, so the

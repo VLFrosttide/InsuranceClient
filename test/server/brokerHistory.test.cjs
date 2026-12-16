@@ -550,6 +550,14 @@ const STUBS = {
     },
   },
   "./PaymentSchedule.js": { getSchedule: () => ({}) },
+  "../db/brokerBillingEmails.js": {
+    ensureBrokerBillingEmailTable: async () => {},
+    replaceBillingEmails: async () => {},
+  },
+  "../db/legacy-upgrades.js": {
+    BROKER_TARIFF_RAISE: { 15: 0.5, 90: 1.5 },
+    BROKER_TARIFF_RAISE_SETTING: "broker_tariffs_raise_2026_12_14",
+  },
   // The real db/brokerPayments.js, against this fake database: the balance
   // formula reads ONLY these rows for money the broker paid.
   "../db/brokerPayments.js": {
@@ -2044,6 +2052,28 @@ resetDb();
       "the payments table takes the clock too"
     );
     eq(db.brokers[0].CashBalance, 70, "money is unchanged");
+  });
+
+  await check("a top-up's corrected date and clock reach both tables", async () => {
+    resetDb();
+    addMovement(1, 100, "2026-10-10 12:00:00", { Type: "increase" });
+
+    const r = await call("patch", "/brokers/:id/history/:movementId", {
+      params: { id: "1", movementId: "1" },
+      body: { date: "2026-10-02", time: "07:45", TzOffset: 0 },
+    });
+    eq(r.status, 200, "status");
+    eq(
+      db.movements[0].CreatedAt,
+      "2026-10-02 07:45:00",
+      "the ledger takes the day and the 24-hour clock"
+    );
+    eq(
+      db.payments[0].CreatedAt,
+      "2026-10-02 07:45:00",
+      "the payments table follows the corrected moment"
+    );
+    eq(db.brokers[0].CashBalance, 70, "a date correction never moves money");
   });
 
   await check("a malformed clock on a movement correction is refused", async () => {
