@@ -106,6 +106,8 @@ vm.runInContext(
       "function brokerApiKeyPayload(options) {",
       "function brokerApiIpPayload(options) {",
       "function brokerApiKeyLabel(key) {",
+      "function brokerApiExpiryDate(value) {",
+      "function brokerApiKeyEditPayload(options) {",
       "function brokerApiStatusNode(entry) {",
     ]
       .map(cutFunction)
@@ -120,6 +122,8 @@ const {
   brokerApiKeyPayload,
   brokerApiIpPayload,
   brokerApiKeyLabel,
+  brokerApiExpiryDate,
+  brokerApiKeyEditPayload,
   brokerApiStatusNode,
 } = CTX;
 // `const` declarations stay lexical in a vm script, so read the two lists back
@@ -320,6 +324,50 @@ check("the key name falls back to the prefix, then the id", () => {
   eq(brokerApiKeyLabel({ id: 9 }), "#9", "id");
 });
 
+check("the edit payload always carries the expiry and keeps the ticked scopes", () => {
+  eq(
+    brokerApiKeyEditPayload({
+      label: "  Broker server ",
+      scopes: ["insurance-requests:read", "bogus:scope", "blancs:read"],
+      expiresAt: "2027-01-31",
+      hidePrices: true,
+    }),
+    {
+      label: "Broker server",
+      hidePrices: true,
+      expiresAt: "2027-01-31",
+      scopes: ["insurance-requests:read", "blancs:read"],
+    },
+    "label trimmed, unknown scope dropped, expiry kept"
+  );
+  eq(
+    brokerApiKeyEditPayload({ label: "", scopes: [], expiresAt: "", hidePrices: false }),
+    { label: "", hidePrices: false, expiresAt: "" },
+    "an empty expiry is sent so it can be cleared; no scopes leaves them alone"
+  );
+  eq(
+    brokerApiKeyEditPayload({ scopes: ["bogus:scope"], expiresAt: null }),
+    { label: "", hidePrices: false, expiresAt: "" },
+    "only unknown scopes -> scopes left out"
+  );
+});
+
+check("a stored expiry becomes the day the date field expects", () => {
+  eq(
+    brokerApiExpiryDate("2026-12-31T21:59:59.000Z"),
+    "2026-12-31",
+    "ISO string keeps its day"
+  );
+  eq(brokerApiExpiryDate("2026-12-31 23:59:59"), "2026-12-31", "MySQL datetime");
+  eq(brokerApiExpiryDate(null), "", "no expiry");
+  eq(brokerApiExpiryDate("not a date"), "", "junk is empty, never a bad date");
+  eq(
+    vm.runInContext("brokerApiExpiryDate(new Date(2026, 11, 31))", CTX),
+    "2026-12-31",
+    "a Date is read in local time, so the day never shifts"
+  );
+});
+
 check("the status pill explains a revoked key and an expiry", () => {
   const active = brokerApiStatusNode({});
   eq(active.children[0].text, "T:brokerApiActive", "active text");
@@ -379,6 +427,11 @@ check("the modal calls the admin routes and keeps the plaintext once-only", () =
       fn.includes('method: "DELETE"'),
     "revoking a key"
   );
+  ok(
+    fn.includes("`/brokers/${brokerId}/api-keys/${key.id}?purge=1`") &&
+      fn.includes("brokerApiDeleteKeyConfirm"),
+    "deleting a key for good asks first and purges the row"
+  );
   ok(fn.includes("`/brokers/${brokerId}/api-ips/${ip.id}`"), "revoking an IP");
   ok(
     fn.includes("appConfirm(") && fn.includes("brokerApiRevokeKeyConfirm"),
@@ -416,6 +469,69 @@ check("the modal calls the admin routes and keeps the plaintext once-only", () =
   ok(ipForm.includes("brokerApiIpKeyAll"), "the key select offers 'all keys'");
 });
 
+check("a key can be edited: scopes trimmed, expiry and prices updated", () => {
+  const edit = cutFunction(
+    "function brokerApiKeyEditForm(brokerId, key, onSaved, onCancel) {"
+  );
+  ok(
+    edit.includes("`/brokers/${brokerId}/api-keys/${key.id}`") &&
+      edit.includes('method: "PATCH"'),
+    "the edit form PATCHes the key"
+  );
+  ok(
+    edit.includes("brokerApiKeyEditPayload({"),
+    "and builds its body with brokerApiKeyEditPayload"
+  );
+  ok(
+    edit.includes("brokerApiScopes(key)") &&
+      edit.includes("current.includes(scope)"),
+    "the scope pills start ticked with what the key has now"
+  );
+  ok(
+    edit.includes('toast(t("brokerApiNoScopes"), "error")') &&
+      edit.includes("scopes.length === 0"),
+    "a key with no permission left is refused before the request"
+  );
+  ok(
+    edit.includes("expiresInput.rejected") &&
+      edit.includes('toast(t("err.brokerApiExpires"), "error")'),
+    "an unreadable expiry is refused instead of clearing it"
+  );
+  ok(
+    edit.includes("brokerApiExpiryDate(key.ExpiresAt)"),
+    "the expiry field opens on the key's own day"
+  );
+  ok(
+    edit.includes("onCancel") && edit.includes('t("confirmCancel")'),
+    "with a cancel button that closes the form"
+  );
+  ok(
+    !/revealedKey|\.key\b|data\.key\b/.test(edit.replace(/key\.id/g, "")),
+    "the plaintext is never touched by an edit"
+  );
+
+  const fn = cutFunction("async function brokerApiView(broker) {");
+  ok(
+    fn.includes("editingKey = null;") && fn.includes("let editingKey"),
+    "the modal keeps the key being edited"
+  );
+  ok(
+    fn.includes("brokerApiKeysTable(keys, {") &&
+      fn.includes("onEdit: editKey") &&
+      fn.includes("onRevoke: revokeKey") &&
+      fn.includes("onDelete: deleteKey"),
+    "the row actions are wired to edit, revoke and delete"
+  );
+  ok(
+    fn.includes("brokerApiKeyEditForm(") && fn.includes("api-key-edit-box"),
+    "the edit form is rendered in its own box"
+  );
+  ok(
+    fn.includes("if (editingKey)") && fn.includes("brokerApiEditSavedToast"),
+    "saving closes the form, toasts and refreshes"
+  );
+});
+
 check("the reveal box is the only place the plaintext is shown, with a copy button", () => {
   const reveal = cutFunction(
     "function brokerApiRevealNode(revealed, onDismiss) {"
@@ -437,14 +553,29 @@ check("the reveal box is the only place the plaintext is shown, with a copy butt
 
 check("tables and forms are drawn from the existing helpers", () => {
   const keysTable = cutFunction(
-    "function brokerApiKeysTable(keys, onRevoke) {"
+    "function brokerApiKeysTable(keys, handlers) {"
   );
   ok(keysTable.includes("renderTable("), "keys table via renderTable");
   ok(keysTable.includes('t("brokerApiRevoke")'), "revoke action");
   ok(
+    keysTable.includes('t("brokerApiEdit")') && keysTable.includes("act.onEdit"),
+    "edit action"
+  );
+  ok(
+    keysTable.includes('t("brokerApiDelete")') &&
+      keysTable.includes("act.onDelete"),
+    "delete action"
+  );
+  ok(
     keysTable.includes('brokerApiStatus(k) === "revoked"') &&
-      keysTable.includes("? []"),
-    "a revoked key has no Revoke button"
+      keysTable.includes("return [erase]"),
+    "a revoked key offers only Delete (it cannot be revoked or edited again)"
+  );
+  ok(
+    /if \(brokerApiStatus\(k\) === "revoked"\) return \[erase\];\s*return \[\s*\{[\s\S]*brokerApiEdit[\s\S]*brokerApiRevoke[\s\S]*erase,/.test(
+      keysTable
+    ),
+    "a live key offers Edit, Revoke and Delete"
   );
   const ipsTable = cutFunction(
     "function brokerApiIpsTable(ips, keys, onRevoke) {"
@@ -463,6 +594,8 @@ check("tables and forms are drawn from the existing helpers", () => {
 
 check("the styles exist for the reveal box, status pills and the wider modal", () => {
   ok(/\.api-key-reveal\s*\{/.test(css), ".api-key-reveal");
+  ok(/\.api-key-edit-box\s*\{/.test(css), ".api-key-edit-box");
+  ok(/\.api-key-edit-actions\s*\{/.test(css), ".api-key-edit-actions");
   ok(/\.api-status\.is-revoked\s*\{/.test(css), ".api-status.is-revoked");
   ok(/\.api-status\.is-active\s*\{/.test(css), ".api-status.is-active");
   ok(/\.api-status\.is-expired\s*\{/.test(css), ".api-status.is-expired");
@@ -504,6 +637,16 @@ check("every new label exists in both dictionaries", () => {
     "brokerApiRevoke",
     "brokerApiRevokeKeyConfirm",
     "brokerApiRevokedToast",
+    "brokerApiEdit",
+    "brokerApiDelete",
+    "brokerApiEditTitle",
+    "brokerApiEditHint",
+    "brokerApiEditScopesHint",
+    "brokerApiNoScopes",
+    "brokerApiSave",
+    "brokerApiEditSavedToast",
+    "brokerApiDeleteKeyConfirm",
+    "brokerApiDeletedToast",
     "brokerApiIps",
     "brokerApiIpsHint",
     "brokerApiIpsEmpty",
@@ -534,6 +677,8 @@ check("every new label exists in both dictionaries", () => {
     "err.brokerApiCidr",
     "err.brokerApiExpires",
     "err.brokerApiKeyNotFound",
+    "err.brokerApiKeyRevoked",
+    "err.brokerApiScopesRequired",
     "err.brokerApiIpNotFound",
   ]) {
     const needle = new RegExp(`"${key}":`, "g");
@@ -557,6 +702,18 @@ check("server errors from the key/IP routes are translated", () => {
       '"API key not found for this broker": "err.brokerApiKeyNotFound"'
     ),
     "key not found"
+  );
+  ok(
+    common.includes(
+      '"Revoked API key cannot be edited": "err.brokerApiKeyRevoked"'
+    ),
+    "revoked key cannot be edited"
+  );
+  ok(
+    common.includes(
+      '"At least one scope is required": "err.brokerApiScopesRequired"'
+    ),
+    "a key needs at least one scope"
   );
   ok(
     common.includes('"Registered IP not found": "err.brokerApiIpNotFound"'),

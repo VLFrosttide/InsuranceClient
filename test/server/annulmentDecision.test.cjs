@@ -341,6 +341,10 @@ const fakeDb = {
 
 // --- the router, loaded for real ---------------------------------------------
 const STUBS = {
+  "../Mail/branchRouting.js": require(serverFile("Mail", "branchRouting.js")),
+  // The server file is loaded for real; the modules it loads at start-up that
+  // this test does not exercise get the shared harmless stub (test/serverStubs.cjs).
+  "../Mail/attachmentDelivery.js": require("../serverStubs.cjs").attachmentDeliveryStub(),
   "./InsuranceKinds.js": require(serverFile("Requests", "InsuranceKinds.js")),
   // The real payroll module: the salary-month rule and the default base salary
   // used when a worker's payroll row has not been created yet come from it.

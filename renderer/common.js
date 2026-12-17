@@ -173,11 +173,7 @@ const I18N = {
     "bills.statBrokers": "Brokers with unpaid bills",
     "bills.statTotal": "Total outstanding",
     "bills.empty": "No broker has an unpaid bill.",
-    "bills.colBills": "Bills",
     "bills.colTotal": "Total due",
-    "bills.colCredit": "Handover credit",
-    "bills.colDue": "Pay within 72 hours",
-    "bills.colBreakdown": "Quick breakdown",
     "bills.colPeriod": "Period",
     "bills.colCarried": "Prev. period",
     "bills.colPeriodOwed": "Owed for period",
@@ -189,6 +185,15 @@ const I18N = {
     "bills.pay": "Pay",
     "bills.payTitle": "Pay bill",
     "bills.payInfo": "{broker} · {period} · total due: {amount}",
+    // A broker payment (a top-up or a hand-over) can be connected to a bill.
+    "bills.colBill": "Bill",
+    "bills.connectPayment": "Connect to bill",
+    "bills.connectPaymentHint":
+      "Connect this payment to one of the broker's bills, or take it off. The money is then counted in that bill's period.",
+    "bills.connectPaymentInfo": "Payment {amount} · {date}",
+    "bills.connectPaymentNone": "No bill",
+    "bills.connectPaymentSaved": "Payment connected to the bill",
+    "bills.connectPaymentCleared": "Payment disconnected from the bill",
     "bills.method": "Payment method",
     "bills.methodCash": "Branch cash",
     "bills.methodHandover": "Hand over to the owner",
@@ -201,11 +206,14 @@ const I18N = {
     "bills.skipCutoff": "Skip cutoff",
     "bills.skipCutoffHint":
       "Do not cut the broker off for this bill; it stays open and can be paid later. Works for this one bill only.",
-    "bills.skipCutoffConfirm":
-      "Skip the automatic cut-off for this bill? The bill stays open and can be paid later; the next bill will cut off normally.",
+    "bills.turnOnCutoff": "Turn on cutoff",
+    "bills.turnOnCutoffHint":
+      "Restore the automatic cut-off for this bill. An overdue bill will block the broker again.",
     "bills.cutOffSkippedSaved": "Cut-off skipped for this bill",
-    "bills.cutOffAlreadySkipped": "The cut-off is already skipped for this bill",
+    "bills.cutOffRestoredSaved": "Cut-off turned back on for this bill",
     "bills.cutOffSkippedTag": "cut-off skipped",
+    "bills.cutOffSkippedHint":
+      "The cut-off is skipped for this bill — the broker is not blocked for it. Works for this one bill only.",
     "err.billSkipOnlyOpen": "Only an unpaid bill can skip the cut-off",
     "bills.dueWithCut": "by {due} 23:59 · blocked from {cut} 00:00",
     "bills.dueBy": "by {due} 23:59",
@@ -219,8 +227,9 @@ const I18N = {
     "bills.periodOwedHint":
       "This period's policies, before the balance from the previous period is added.",
     "bills.periodTotalHint":
-      "This period's charges plus the balance from the previous period.",
-    "bills.paidInPeriodHint": "Payments made during this period.",
+      "This period's charges plus the balance from the previous period. Positive = credit overflowing into the next bill; negative = still owed.",
+    "bills.paidInPeriodHint":
+      "Payments made during this period, including handover credit applied to the bill.",
     "bills.payableHint": "What still has to be paid on this bill.",
     "bills.exceedsPolicies":
       "This bill asks {amount} more than the policies in it — the office has to correct it.",
@@ -923,6 +932,22 @@ const I18N = {
     brokerApiRevokeKeyConfirm:
       "Revoke the API key “{key}”? Any client using it is refused immediately.",
     brokerApiRevokedToast: "API key revoked",
+    // Editing an existing key: only what it may do changes, never the key
+    // itself. Deleting removes the row for good (a revoked key would otherwise
+    // sit in the list forever).
+    brokerApiEdit: "Edit",
+    brokerApiDelete: "Delete",
+    brokerApiEditTitle: "Edit key",
+    brokerApiEditHint:
+      "The key itself stays the same — only what it is allowed to do changes, from its next request on.",
+    brokerApiEditScopesHint:
+      "Untick what the key no longer needs. A key with no permission is refused — revoke or delete it instead.",
+    brokerApiNoScopes: "Tick at least one permission for the key",
+    brokerApiSave: "Save",
+    brokerApiEditSavedToast: "API key updated",
+    brokerApiDeleteKeyConfirm:
+      "Delete the API key “{key}” for good? Any client using it is refused immediately and the key cannot be restored.",
+    brokerApiDeletedToast: "API key deleted",
     brokerApiIps: "Allowed IP addresses",
     brokerApiIpsHint:
       "Default deny: a key is refused from any address not listed here. The broker's server can call GET /api/broker/v1/ip to see the address our server sees.",
@@ -1823,6 +1848,9 @@ const I18N = {
       "The address must be an IP address or CIDR range (e.g. 203.0.113.10/32)",
     "err.brokerApiExpires": "The expiry date is not valid",
     "err.brokerApiKeyNotFound": "API key not found for this broker",
+    "err.brokerApiKeyRevoked":
+      "A revoked API key cannot be edited — delete it or issue a new one",
+    "err.brokerApiScopesRequired": "At least one permission (scope) is required",
     "err.brokerApiIpNotFound": "Registered IP not found",
     "err.brokerDeleted": "This broker is deleted and has to be restored first",
     "err.clientNotFound": "Client not found",
@@ -2037,11 +2065,7 @@ const I18N = {
     "bills.statBrokers": "Брокери с неплатени сметки",
     "bills.statTotal": "Общо за плащане",
     "bills.empty": "Няма брокер с неплатена сметка.",
-    "bills.colBills": "Сметки",
     "bills.colTotal": "За плащане",
-    "bills.colCredit": "Кредит от предаване",
-    "bills.colDue": "Плащане до 72 часа",
-    "bills.colBreakdown": "Кратка разбивка",
     "bills.colPeriod": "Период",
     "bills.colCarried": "Предходен период",
     "bills.colPeriodOwed": "Дължимо за периода",
@@ -2053,6 +2077,15 @@ const I18N = {
     "bills.pay": "Плати",
     "bills.payTitle": "Плащане на сметка",
     "bills.payInfo": "{broker} · {period} · за плащане: {amount}",
+    // A broker payment (a top-up or a hand-over) can be connected to a bill.
+    "bills.colBill": "Сметка",
+    "bills.connectPayment": "Свържи със сметка",
+    "bills.connectPaymentHint":
+      "Свържи това плащане с една от сметките на брокера или го откачи. Парите се броят към периода на тази сметка.",
+    "bills.connectPaymentInfo": "Плащане {amount} · {date}",
+    "bills.connectPaymentNone": "Без сметка",
+    "bills.connectPaymentSaved": "Плащането е свързано със сметката",
+    "bills.connectPaymentCleared": "Плащането е откачено от сметката",
     "bills.method": "Начин на плащане",
     "bills.methodCash": "В брой в клон",
     "bills.methodHandover": "Предаване на собственика",
@@ -2065,11 +2098,14 @@ const I18N = {
     "bills.skipCutoff": "Пропусни блокиране",
     "bills.skipCutoffHint":
       "Брокерът да не бъде блокиран за тази сметка; тя остава отворена и може да се плати по-късно. Важи само за тази сметка.",
-    "bills.skipCutoffConfirm":
-      "Да се пропусне ли автоматичното блокиране за тази сметка? Сметката остава отворена и може да се плати по-късно; следващата сметка ще блокира нормално.",
+    "bills.turnOnCutoff": "Включи блокиране",
+    "bills.turnOnCutoffHint":
+      "Върни автоматичното блокиране за тази сметка. Просрочена сметка отново ще блокира брокера.",
     "bills.cutOffSkippedSaved": "Блокирането е пропуснато за тази сметка",
-    "bills.cutOffAlreadySkipped": "Блокирането вече е пропуснато за тази сметка",
+    "bills.cutOffRestoredSaved": "Блокирането е включено отново за тази сметка",
     "bills.cutOffSkippedTag": "блокирането е пропуснато",
+    "bills.cutOffSkippedHint":
+      "Блокирането е пропуснато за тази сметка — брокерът не е блокиран заради нея. Важи само за тази сметка.",
     "err.billSkipOnlyOpen": "Само неплатена сметка може да пропусне блокирането",
     "bills.dueWithCut": "до {due} 23:59 ч. · блокиране от {cut} 00:00 ч.",
     "bills.dueBy": "до {due} 23:59 ч.",
@@ -2083,8 +2119,9 @@ const I18N = {
     "bills.periodOwedHint":
       "Полиците от този период, преди да се добави салдото от предходния период.",
     "bills.periodTotalHint":
-      "Начисленото за периода плюс салдото от предходния период.",
-    "bills.paidInPeriodHint": "Плащания, направени през периода.",
+      "Начисленото за периода плюс салдото от предходния период. Положително = кредит, който преминава към следващата сметка; отрицателно = още дължимо.",
+    "bills.paidInPeriodHint":
+      "Плащания, направени през периода, включително приложен кредит от предаване.",
     "bills.payableHint": "Остава за плащане по тази сметка.",
     "bills.exceedsPolicies":
       "Тази сметка иска с {amount} повече от полиците в нея — офисът трябва да я коригира.",
@@ -2785,6 +2822,19 @@ const I18N = {
     brokerApiRevokeKeyConfirm:
       "Да се отнеме ли API ключът „{key}“? Всеки клиент с него се отхвърля веднага.",
     brokerApiRevokedToast: "API ключът е отнет",
+    brokerApiEdit: "Редактирай",
+    brokerApiDelete: "Изтрий",
+    brokerApiEditTitle: "Редакция на ключ",
+    brokerApiEditHint:
+      "Самият ключ остава същият — променя се само какво може да прави, от следващата му заявка нататък.",
+    brokerApiEditScopesHint:
+      "Отметнете обратно правата, които ключът вече не му трябват. Ключ без права се отхвърля — отнемете го или го изтрийте.",
+    brokerApiNoScopes: "Отметнете поне едно право за ключа",
+    brokerApiSave: "Запази",
+    brokerApiEditSavedToast: "API ключът е обновен",
+    brokerApiDeleteKeyConfirm:
+      "Да се изтрие ли API ключът „{key}“ за постоянно? Всеки клиент с него се отхвърля веднага и ключът не може да се върне.",
+    brokerApiDeletedToast: "API ключът е изтрит",
     brokerApiIps: "Разрешени IP адреси",
     brokerApiIpsHint:
       "Забранено по подразбиране: ключ се отхвърля от всеки адрес, който не е изброен тук. Сървърът на брокера може да извика GET /api/broker/v1/ip, за да види адреса, който ние виждаме.",
@@ -3688,6 +3738,9 @@ const I18N = {
       "Адресът трябва да е IP адрес или CIDR диапазон (напр. 203.0.113.10/32)",
     "err.brokerApiExpires": "Датата на изтичане не е валидна",
     "err.brokerApiKeyNotFound": "API ключът не е намерен за този брокер",
+    "err.brokerApiKeyRevoked":
+      "Отнет API ключ не може да се редактира — изтрийте го или издайте нов",
+    "err.brokerApiScopesRequired": "Нужно е поне едно право (scope)",
     "err.brokerApiIpNotFound": "Регистрираният IP не е намерен",
     "err.brokerDeleted": "Този брокер е изтрит и трябва първо да бъде възстановен",
     "err.clientNotFound": "Клиентът не е намерен",
@@ -3904,6 +3957,8 @@ const SERVER_ERROR_TRANSLATIONS = {
   "expiresAt must be a valid date": "err.brokerApiExpires",
   "API key not found for this broker": "err.brokerApiKeyNotFound",
   "API key not found": "err.brokerApiKeyNotFound",
+  "Revoked API key cannot be edited": "err.brokerApiKeyRevoked",
+  "At least one scope is required": "err.brokerApiScopesRequired",
   "Registered IP not found": "err.brokerApiIpNotFound",
   "Broker is deleted; it has to be restored first": "err.brokerDeleted",
   "Account deleted": "err.accountDeleted",
@@ -4750,6 +4805,7 @@ let confirmDialogNode = null;
 let confirmDialogResolve = null;
 let confirmDialogKeydown = null;
 let confirmDialogPreviousFocus = null;
+let confirmDialogDismiss = null;
 
 function closeConfirmDialog(result) {
   if (!confirmDialogResolve) return;
@@ -4761,6 +4817,7 @@ function closeConfirmDialog(result) {
   confirmDialogResolve = null;
   confirmDialogKeydown = null;
   confirmDialogPreviousFocus = null;
+  confirmDialogDismiss = null;
   document.removeEventListener("keydown", keydown, true);
   if (node) node.remove();
   // Hand focus back to whatever the worker was using before the question.
@@ -4877,10 +4934,28 @@ function appConfirm(message, options) {
     confirmDialogNode = backdrop;
     confirmDialogResolve = resolve;
     confirmDialogKeydown = keydown;
+    confirmDialogDismiss = dismiss;
     confirmDialogPreviousFocus = document.activeElement || null;
     document.body.appendChild(backdrop);
     (cancelButton || confirmButton).focus();
   });
+}
+
+// Is a confirmation dialog on screen? The dashboard's mouse back button closes
+// the question first, so the click does not walk the page behind it.
+function confirmDialogIsOpen() {
+  return Boolean(confirmDialogResolve);
+}
+
+// Close the open confirmation dialog exactly like Escape does: a question is
+// answered "no" (the action it guarded never runs), a notice is accepted.
+// Returns false when nothing was open.
+function closeOpenConfirmDialog() {
+  if (!confirmDialogResolve || typeof confirmDialogDismiss !== "function") {
+    return false;
+  }
+  confirmDialogDismiss();
+  return true;
 }
 
 // A notice with a single OK button: the confirmation that a completed action

@@ -40,6 +40,14 @@ const fakeRouter = {
 };
 
 const STUBS = {
+  // The policy-create path loads the broker-request store for every policy;
+  // these tests attach no files, so the shared no-op stub stands in
+  // (test/serverStubs.cjs).
+  "../db/brokerRequests.js": require("../serverStubs.cjs").brokerRequestsStub(),
+  "../Mail/branchRouting.js": require(serverFile("Mail", "branchRouting.js")),
+  // The server file is loaded for real; the modules it loads at start-up that
+  // this test does not exercise get the shared harmless stub (test/serverStubs.cjs).
+  "../Mail/attachmentDelivery.js": require("../serverStubs.cjs").attachmentDeliveryStub(),
   // The real kinds module (border / medical / civil), so the create, edit and
   // annul rules are exercised for real instead of being stubbed.
   "./InsuranceKinds.js": require(serverFile("Requests", "InsuranceKinds.js")),
@@ -283,7 +291,7 @@ async function create(body) {
 
   await check("the other bound values keep their positions", async () => {
     const r = await create({ TzOffset: 180 });
-    eq(r.insert.params.length, 22, "param count");
+    eq(r.insert.params.length, 23, "param count");
     eq(r.insert.params[0], "worker1", "Author");
     eq(r.insert.params[3], "7654321", "BlancNumber");
     eq(r.insert.params[8], "Офис Харманли", "Broker (the branch, for walk-ins)");
@@ -295,6 +303,7 @@ async function create(body) {
     eq(r.insert.params[19], null, "ExpressData");
     eq(r.insert.params[20], 0, "ExpressFee");
     eq(r.insert.params[21], null, "DisplayPrice (a walk-in has no sub-broker price)");
+    eq(r.insert.params[22], null, "RequestedBy (only an e-mail policy names its sender)");
   });
 
   // --- creation time computed by the client ---------------------------------

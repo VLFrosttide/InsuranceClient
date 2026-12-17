@@ -2,14 +2,16 @@
 
 // Node test for what a broker bill asks for and how the debts stay apart.
 //
-// A bill holds ONE payment period only: its total is
+// A bill asks for the broker's WHOLE debt at the end of its period:
 //
-//   policies of the period - refunds
+//   Amount = max(0, -balance at the end of PeriodEnd)
 //
-// An earlier bill that is still unpaid is NEVER folded into a new one: it stays
-// open with its own total and is paid on its own (payments go to a single bill).
-// Only an open bill is owed; a carried bill (written by the older model) and a
-// paid one are not.
+// The balance already nets every payment the broker made (a top-up, a
+// hand-over, an earlier bill paid), so the period's charges are information,
+// not the total. Because the new bill carries the whole debt, an earlier bill
+// that is still open is folded into it (marked `carried` and pointing at the
+// new one): the same debt can never be paid twice - a broker has one payable
+// bill at a time. Only an open bill is owed; a carried and a paid one are not.
 //
 // Runs against the REAL InsuranceServer/db/brokerBills.js (see
 // test/serverPath.cjs).
@@ -46,27 +48,39 @@ function ok(value, msg) {
   if (!value) throw new Error(msg || "expected a truthy value");
 }
 
-console.log("Broker bills - one bill per period, never merged");
+console.log("Broker bills - the period-end-debt amount and the carried bills");
 
 (async () => {
-  await check("the total is charges - refunds (nothing carried over)", async () => {
-    eq(billTotal({ charges: 1240, refund: 0 }), 1240, "charges");
-    eq(billTotal({ charges: 1240, refund: 90 }), 1150, "refund");
-    eq(billTotal({ charges: 300, refund: 400 }), -100, "credit");
+  await check("the total is the debt at the end of the period (the signed balance)", async () => {
+    eq(billTotal({ balanceAtEnd: -1240 }), 1240, "a negative balance is owed");
+    eq(billTotal({ balanceAtEnd: -1240.5 }), 1240.5, "cents");
+    eq(billTotal({ balanceAtEnd: 300 }), 0, "a positive balance (credit) asks nothing");
+    eq(billTotal({ balanceAtEnd: 0 }), 0, "settled");
     eq(billTotal(), 0, "nothing");
-    eq(billTotal({ charges: "100.10", refund: "0.10" }), 100, "strings");
-    eq(billTotal({ charges: 0.1, refund: 0.2 }), -0.1, "rounded");
-    // An arrears figure is ignored: a bill never absorbs an earlier unpaid one.
-    eq(billTotal({ charges: 1240, refund: 0, arrears: 500 }), 1240, "no arrears");
+    eq(billTotal({ balanceAtEnd: "-100.10" }), 100.1, "strings");
+    eq(billTotal({ balanceAtEnd: 0.1 }), 0, "rounded");
+    // The charges are NOT the total: the balance already nets every payment the
+    // broker made (the 500 inside the 740 of debt is not added again).
+    eq(
+      billTotal({ charges: 1240, refund: 0, balanceAtEnd: -740 }),
+      740,
+      "payments are inside the balance"
+    );
   });
 
-  await check("creating a bill never folds the earlier open bills into it", async () => {
+  await check("a new bill carries the whole debt and folds the earlier open bills into it", async () => {
     const src = fs.readFileSync(serverFile("db", "brokerBills.js"), "utf8");
-    ok(!src.includes("SET Status = 'carried'"), "the earlier bills stay open");
-    ok(!src.includes("loadArrears"), "nothing is summed from the earlier bills");
     ok(
-      !/total = billTotal\(\{[^}]*arrears/.test(src),
-      "the total has no arrears term"
+      /SET Status = 'carried', CarriedIntoBillId = \?/.test(src),
+      "the earlier open bills point at the new one"
+    );
+    ok(
+      /Status = 'open' AND Amount > 0 AND id <> \?/.test(src),
+      "only the OTHER open bills are folded, never the new one"
+    );
+    ok(
+      /const amount = billTotal\(\{\s*balanceAtEnd/.test(src),
+      "the amount comes from the period-end balance, not charges - refund"
     );
   });
 
@@ -85,13 +99,13 @@ console.log("Broker bills - one bill per period, never merged");
     eq(owed.lastUnpaidId, 4, "the newest payable bill");
   });
 
-  await check("each open bill stays separate and counts on its own", async () => {
+  await check("every open bill counts on its own, less what is already covered", async () => {
     const bills = [
       { id: 2, status: "open", amount: 600 },
-      { id: 1, status: "open", amount: 400, creditApplied: 50 },
+      { id: 1, status: "open", amount: 400, creditApplied: 50, paymentsApplied: 30 },
     ];
     const owed = outstandingOf(bills);
-    eq(owed.total, 950, "400 - 50 plus 600 - two separate bills");
+    eq(owed.total, 920, "400 - 50 credit - 30 paid, plus 600");
     eq(owed.count, 2, "two payable bills");
     eq(owed.lastUnpaidId, 2, "the newest open bill");
   });

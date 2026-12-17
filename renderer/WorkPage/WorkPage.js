@@ -4001,6 +4001,9 @@ function renderTable(items, columns, actions, rowClass, onRowClick, options) {
           // title doubles as its tooltip (the cut-off action uses one).
           const btn = el("button", a.label, actionAttrs);
           if (a.title) btn.setAttribute("aria-label", a.label);
+          // A row may keep a reference to its button so it can re-label it
+          // without rebuilding the table (Bills tab: Skip cutoff / Turn on cutoff).
+          if (typeof a.register === "function") a.register(btn);
           btn.addEventListener("click", () => a.onClick(item));
           wrap.appendChild(btn);
         });
@@ -7338,6 +7341,21 @@ async function currentCashView(overrideBranch, overrideDate) {
         format: (v) => v || "",
         sortType: "text",
       },
+      // The bill a broker payment (a top-up or a hand-over) is connected to; an
+      // admin clicks it to connect the payment to a bill or take it off one.
+      // Every other row simply shows a dash.
+      {
+        key: "BillId",
+        label: t("bills.colBill"),
+        render: (_v, tx) =>
+          brokerPaymentBillCell(
+            { id: tx && tx.BrokerId, Name: tx && tx.BrokerName },
+            tx,
+            () => currentCashView(branch, date)
+          ),
+        sortValue: (tx) => brokerPaymentBillLabel(tx),
+        sortType: "text",
+      },
       {
         key: "CreatedAt",
         label: t("created"),
@@ -7417,6 +7435,15 @@ async function currentCashView(overrideBranch, overrideDate) {
           sortType: "text",
         },
         { key: "Recipient", label: t("handedTo"), sortType: "text" },
+        {
+          // Who recorded the hand-over (the signed-in user who pressed "Hand
+          // over"). Read from the hand-over's `Username`; an older row recorded
+          // before it was kept shows a dash.
+          key: "Username",
+          label: t("author"),
+          format: (v) => v || "—",
+          sortType: "text",
+        },
         {
           key: "Amount",
           label: t("amount"),
@@ -7543,6 +7570,21 @@ async function currentCashView(overrideBranch, overrideDate) {
       { key: "Currency", label: t("currency"), sortType: "text" },
       { key: "Username", label: t("user"), sortType: "text" },
       { key: "Reason", label: t("reason"), sortType: "text" },
+      // A top-up is a broker payment, so it can be connected to one of the
+      // broker's bills; an admin clicks the cell to pick the bill. A hand-over
+      // taken from the pool is not a broker payment and shows a dash.
+      {
+        key: "BillId",
+        label: t("bills.colBill"),
+        render: (_v, tx) =>
+          brokerPaymentBillCell(
+            { id: tx && tx.BrokerId, Name: tx && tx.BrokerName },
+            tx,
+            () => currentCashView(branch, date)
+          ),
+        sortValue: (tx) => brokerPaymentBillLabel(tx),
+        sortType: "text",
+      },
       {
         key: "CreatedAt",
         label: t("created"),
@@ -8935,6 +8977,148 @@ let brokerHistoryRequestId = 0;
 // page 2 is 41), because the rows are one numbered history, not separate lists.
 const BROKER_HISTORY_PAGE_SIZE = 40;
 
+// ---------------------------------------------------------------------------
+// Connecting a broker payment to a bill
+//
+// A payment the broker made (a top-up / "increase" or a hand-over / "handover")
+// can be connected to one of the broker's bills: PUT
+// /brokers/:id/payments/:paymentId/bill { billId } (admin only). The server
+// stores the bill on the payment and moves it into that bill's period, so the
+// Profits report counts the money with the bill it settles; billId: null takes
+// it off the bill again (the payment returns to the period of its own day).
+// These helpers are shared by every list that shows a broker payment.
+// ---------------------------------------------------------------------------
+
+// "#12 · 15–31.12.2026" - the bill a payment is connected to, or "—" when it
+// has none (or the row is not a payment at all).
+function brokerPaymentBillLabel(row) {
+  const id = Number(row && (row.BillId ?? row.billId)) || 0;
+  if (!id) return "—";
+  const period = billPeriodLabel({
+    periodStart: row.BillPeriodStart || row.billPeriodStart || "",
+    periodEnd: row.BillPeriodEnd || row.billPeriodEnd || "",
+  });
+  return period ? `#${id} · ${period}` : `#${id}`;
+}
+
+// The bill a picker option names: "#12 · 15–31.12.2026 · 159.00 EUR · Open".
+function brokerPaymentBillOptionLabel(bill) {
+  const due =
+    bill && bill.outstanding !== undefined && bill.outstanding !== null
+      ? bill.outstanding
+      : bill && bill.amount;
+  const status = String((bill && bill.status) || "open")
+    .trim()
+    .toLowerCase();
+  const statusKey =
+    status === "paid"
+      ? "bills.statusPaid"
+      : status === "carried"
+      ? "bills.statusCarried"
+      : "bills.statusOpen";
+  return `#${bill.id} · ${billPeriodLabel(bill)} · ${money(due)} ${
+    (bill && bill.currency) || "EUR"
+  } · ${t(statusKey)}`;
+}
+
+// The "Bill" cell of a broker payment row: the bill the payment is connected
+// to ("#12 · 15–31.12.2026"), or "—" when none. An admin gets a button: a
+// connected payment shows its bill, an unconnected one says "Connect to bill"
+// (a bare dash would not read as a control). The click opens the bill picker
+// (brokerPaymentBillForm), so the payment is connected or disconnected right
+// from the list; everyone else just reads the label.
+function brokerPaymentBillCell(broker, payment, onDone) {
+  const label = brokerPaymentBillLabel(payment);
+  const canPick =
+    userRole === "1" &&
+    payment &&
+    Number(payment.PaymentId) > 0 &&
+    broker &&
+    Number(broker.id) > 0;
+  if (!canPick) return el("span", label, { class: label === "—" ? "muted" : "" });
+  const linked = label !== "—";
+  const btn = el("button", linked ? label : t("bills.connectPayment"), {
+    class: "link-button",
+    type: "button",
+    title: t("bills.connectPaymentHint"),
+  });
+  btn.addEventListener("click", () =>
+    brokerPaymentBillForm(broker, payment, onDone)
+  );
+  return btn;
+}
+
+// Pick the bill a broker payment belongs to (or "No bill"), and save it. The
+// broker's bills are read live (GET /brokers/:id/bills) so paid bills can be
+// reconnected too, not only the open ones.
+async function brokerPaymentBillForm(broker, payment, onDone) {
+  const brokerId = Number(broker && broker.id);
+  const paymentId = Number(payment && payment.PaymentId);
+  if (!Number.isInteger(brokerId) || brokerId <= 0) return;
+  if (!Number.isInteger(paymentId) || paymentId <= 0) return;
+  let bills = [];
+  try {
+    const data = await api(`/brokers/${brokerId}/bills`);
+    bills = (data && data.bills) || [];
+  } catch (err) {
+    toast(err.message, "error");
+    return;
+  }
+  const options = [{ label: t("bills.connectPaymentNone"), value: "" }].concat(
+    bills.map((bill) => ({
+      label: brokerPaymentBillOptionLabel(bill),
+      value: String(bill.id),
+    }))
+  );
+  const current = Number(payment.BillId) || 0;
+  const form = buildForm(
+    [
+      {
+        key: "billId",
+        label: t("bills.colBill"),
+        type: "select",
+        options,
+        value: current && bills.some((b) => Number(b.id) === current)
+          ? String(current)
+          : "",
+      },
+    ],
+    async (payload) => {
+      const chosen = String(payload.billId || "").trim();
+      const res = await api(`/brokers/${brokerId}/payments/${paymentId}/bill`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ billId: chosen ? Number(chosen) : null }),
+      });
+      const linked =
+        res && res.payment ? res.payment.billId : chosen ? Number(chosen) : null;
+      toast(
+        t(linked ? "bills.connectPaymentSaved" : "bills.connectPaymentCleared"),
+        "success"
+      );
+      closeModal();
+      if (typeof onDone === "function") onDone(res);
+    },
+    t("save")
+  );
+  const body = el("div");
+  body.appendChild(
+    el(
+      "p",
+      fmt(t("bills.connectPaymentInfo"), {
+        amount: `${money(payment.Amount)} ${payment.Currency || "EUR"}`,
+        date: formatDateTime(payment.CreatedAt),
+      }),
+      { class: "muted" }
+    )
+  );
+  body.appendChild(form);
+  openModal(
+    `${t("bills.connectPayment")} — ${(broker && broker.Name) || ""}`,
+    body
+  );
+}
+
 // The broker balance history "page": every balance movement of the broker,
 // newest first, with a back button to the list. It goes all the way back to the
 // broker's first movement, and a calendar picker scopes it to a single day.
@@ -8956,6 +9140,9 @@ async function brokerHistoryView(broker, page = 1, date = "", includeDeleted = f
     );
     return;
   }
+  // Opening the history is a step of its own in the page walk; paging or
+  // picking a day inside it keeps that same step (see recordBrokerHistoryStep).
+  recordBrokerHistoryStep(broker, page, date, includeDeleted);
   const onScreen = brokerHistoryOnScreen(broker);
   const requestId = ++brokerHistoryRequestId;
   if (!onScreen) {
@@ -9001,7 +9188,12 @@ function renderBrokerHistory(broker, data, page, date = "", includeDeleted = fal
     brokerHistoryView(broker, page, date, includeDeleted);
 
   const backBtn = el("button", t("back"), { class: "secondary", type: "button" });
-  backBtn.addEventListener("click", () => brokersView());
+  // Back walks the page walk one step, just like the mouse side button: the
+  // list the history was opened from (Brokers or Bills) comes back.
+  backBtn.addEventListener("click", () => {
+    if (pageWalk.index > 0) walkPagesBack();
+    else brokersView();
+  });
 
   const heading = el("h2", `${t("brokerHistory")}: ${broker.Name}`);
   // Marks this view for the live-refresh handler (broker balance push).
@@ -9203,6 +9395,14 @@ function renderBrokerHistory(broker, data, page, date = "", includeDeleted = fal
       },
       { key: "BlancNumber", label: t("blankNo"), format: (v) => v || "—" },
       { key: "Reason", label: t("reason") },
+      // The bill a payment (a top-up or a hand-over) is connected to. An admin
+      // clicks it to connect the payment to a bill or take it off one.
+      {
+        key: "BillId",
+        label: t("bills.colBill"),
+        render: (_v, m) => brokerPaymentBillCell(broker, m, refreshHistory),
+        sortValue: (m) => brokerPaymentBillLabel(m),
+      },
       // Only a hand-over carries it, but the column is shown for every row so
       // the history reads as one table: it says who received the money.
       {
@@ -9979,6 +10179,42 @@ function brokerApiKeyLabel(key) {
   return String(k.Label || "").trim() || k.KeyPrefix || `#${k.id}`;
 }
 
+// The day ("YYYY-MM-DD") of a stored expiry, for a date field. A string keeps
+// its own leading day (the server stores local wall-clock and JSON turns a
+// Date into an ISO string); a Date is read in local time so the day never
+// shifts around midnight.
+function brokerApiExpiryDate(value) {
+  if (value === undefined || value === null || value === "") return "";
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return "";
+    const p = (n) => String(n).padStart(2, "0");
+    return `${value.getFullYear()}-${p(value.getMonth() + 1)}-${p(
+      value.getDate()
+    )}`;
+  }
+  const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(value).trim());
+  return m ? m[1] : "";
+}
+
+// The body PATCH /brokers/:id/api-keys/:keyId expects. Unlike the create
+// payload the expiry is always sent - an empty string clears it - and the
+// scopes are the full list the admin ticked. Unknown scopes are dropped here
+// (the server refuses them with 400); an empty list is left out so a bug can
+// never wipe a key's permissions.
+function brokerApiKeyEditPayload(options) {
+  const o = options || {};
+  const scopes = (Array.isArray(o.scopes) ? o.scopes : [])
+    .map((s) => String(s).trim())
+    .filter((s) => BROKER_API_SCOPES.includes(s));
+  const payload = {
+    label: String(o.label || "").trim(),
+    hidePrices: Boolean(o.hidePrices),
+    expiresAt: String(o.expiresAt || "").trim(),
+  };
+  if (scopes.length) payload.scopes = scopes;
+  return payload;
+}
+
 // The status pill plus the supporting line (who revoked it, or when it
 // expires). Shared by the keys table and the IP list.
 function brokerApiStatusNode(entry) {
@@ -10104,9 +10340,12 @@ function brokerApiRevealNode(revealed, onDismiss) {
 }
 
 // The broker's keys: label + display prefix, scopes, status, last use, creation.
-// A key that is not revoked can be revoked; an expired one included, so it stops
-// showing up as a live row.
-function brokerApiKeysTable(keys, onRevoke) {
+// A key that is not revoked can be edited (what it grants, its label, expiry
+// and price visibility) and revoked; the expired one included, so it stops
+// showing up as a live row. Any key - a revoked one too - can be deleted for
+// good, so rows that are no longer needed do not stay in the list forever.
+function brokerApiKeysTable(keys, handlers) {
+  const act = handlers || {};
   return renderTable(
     keys,
     [
@@ -10157,18 +10396,32 @@ function brokerApiKeysTable(keys, onRevoke) {
         },
       },
     ],
-    (k) =>
-      brokerApiStatus(k) === "revoked"
-        ? []
-        : [
-            {
-              label: t("brokerApiRevoke"),
-              class: "danger",
-              onClick: (key) => {
-                if (typeof onRevoke === "function") onRevoke(key);
-              },
-            },
-          ]
+    (k) => {
+      const erase = {
+        label: t("brokerApiDelete"),
+        class: "danger",
+        onClick: (key) => {
+          if (typeof act.onDelete === "function") act.onDelete(key);
+        },
+      };
+      if (brokerApiStatus(k) === "revoked") return [erase];
+      return [
+        {
+          label: t("brokerApiEdit"),
+          onClick: (key) => {
+            if (typeof act.onEdit === "function") act.onEdit(key);
+          },
+        },
+        {
+          label: t("brokerApiRevoke"),
+          class: "danger",
+          onClick: (key) => {
+            if (typeof act.onRevoke === "function") act.onRevoke(key);
+          },
+        },
+        erase,
+      ];
+    }
   );
 }
 
@@ -10300,6 +10553,105 @@ function brokerApiKeyForm(brokerId, onIssued) {
   return form;
 }
 
+// The "edit this key" form. The plaintext never changes - an existing key
+// keeps working - what can change is what it grants (its scopes), its label,
+// its expiry and whether it sees prices. The scopes start ticked exactly as the
+// key has them now; unticking one takes that permission away on the very next
+// request. A key with no permission left is refused here: it should be revoked
+// or deleted instead.
+function brokerApiKeyEditForm(brokerId, key, onSaved, onCancel) {
+  const current = brokerApiScopes(key);
+  const form = el("form", null, { class: "api-key-form api-key-edit" });
+  const labelInput = input(
+    "text",
+    key.Label || "",
+    t("brokerApiKeyLabelPlaceholder")
+  );
+  form.appendChild(field(t("brokerApiKeyLabel"), labelInput));
+
+  const scopeField = el("div", null, { class: "field" });
+  scopeField.appendChild(el("label", t("brokerApiKeyScopes")));
+  const scopeList = el("div", null, { class: "api-scope-list" });
+  const scopeToggles = BROKER_API_SCOPES.map((scope) => {
+    const toggle = checkboxToggle(scope, current.includes(scope));
+    toggle.classList.add("api-scope");
+    scopeList.appendChild(toggle);
+    return { scope, input: toggle.input };
+  });
+  scopeField.appendChild(scopeList);
+  scopeField.appendChild(
+    el("p", t("brokerApiEditScopesHint"), { class: "muted small" })
+  );
+  form.appendChild(scopeField);
+
+  const expiresInput = input("date", brokerApiExpiryDate(key.ExpiresAt));
+  form.appendChild(field(t("brokerApiExpiresAt"), expiresInput));
+  form.appendChild(
+    el("p", t("brokerApiExpiresHint"), { class: "muted small" })
+  );
+
+  const hideToggle = checkboxToggle(
+    t("brokerApiHidePrices"),
+    Boolean(key.hidePrices || key.HidePrices)
+  );
+  hideToggle.title = t("brokerApiHidePricesHint");
+  const hideField = el("div", null, { class: "field" });
+  hideField.appendChild(hideToggle);
+  form.appendChild(hideField);
+
+  const actions = el("div", null, { class: "api-key-edit-actions" });
+  const submit = el("button", t("brokerApiSave"), { type: "submit" });
+  const cancel = el("button", t("confirmCancel"), {
+    type: "button",
+    class: "secondary",
+  });
+  cancel.addEventListener("click", () => {
+    if (typeof onCancel === "function") onCancel();
+  });
+  actions.appendChild(submit);
+  actions.appendChild(cancel);
+  form.appendChild(actions);
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const scopes = scopeToggles
+      .filter((s) => s.input.checked)
+      .map((s) => s.scope);
+    if (scopes.length === 0) {
+      toast(t("brokerApiNoScopes"), "error");
+      return;
+    }
+    // An unreadable date is refused instead of clearing the expiry silently.
+    if (expiresInput.rejected) {
+      toast(t("err.brokerApiExpires"), "error");
+      return;
+    }
+    submit.disabled = true;
+    try {
+      const data = await api(`/brokers/${brokerId}/api-keys/${key.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          brokerApiKeyEditPayload({
+            label: labelInput.value,
+            scopes,
+            expiresAt: expiresInput.value,
+            hidePrices: hideToggle.input.checked,
+          })
+        ),
+      });
+      if (typeof onSaved === "function") {
+        await onSaved((data && data.apiKey) || null);
+      }
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  return form;
+}
+
 // The "register an IP" form: address/CIDR, comment and - optionally - the one
 // key the address is tied to ("all keys of this broker" leaves it out).
 function brokerApiIpForm(brokerId, keys, onAdded) {
@@ -10416,6 +10768,9 @@ async function brokerApiView(broker) {
   // { key, label } of the key just issued, until the admin dismisses the box or
   // closes the modal. Never filled from the list endpoint: it only has hashes.
   let revealedKey = null;
+  // The key whose edit form is open, or null. It is one of the list rows, so a
+  // refresh keeps it in step (load() drops it when the key is gone or revoked).
+  let editingKey = null;
 
   async function load() {
     loadError = "";
@@ -10432,6 +10787,14 @@ async function brokerApiView(broker) {
       keys = (data[0] && data[0].apiKeys) || [];
       ips = (data[1] && data[1].ips) || [];
       events = (data[2] && data[2].events) || [];
+      // A key that was revoked or removed (here or in another window) can no
+      // longer be edited, so its form closes with it; a live one is refreshed
+      // to the row just loaded.
+      if (editingKey) {
+        const still = keys.find((k) => Number(k.id) === Number(editingKey.id));
+        editingKey =
+          still && brokerApiStatus(still) !== "revoked" ? still : null;
+      }
     } catch (err) {
       loadError = err.message;
       keys = [];
@@ -10460,6 +10823,30 @@ async function brokerApiView(broker) {
     } catch (err) {
       toast(err.message, "error");
     }
+  }
+
+  // Delete a key for good (purge=1): the row is gone, so a revoked key does not
+  // sit in the list forever. The key is refused at once, exactly like a revoke.
+  async function deleteKey(key) {
+    const confirmed = await appConfirm(
+      fmt(t("brokerApiDeleteKeyConfirm"), { key: brokerApiKeyLabel(key) }),
+      { danger: true, confirmLabel: t("brokerApiDelete") }
+    );
+    if (!confirmed) return;
+    try {
+      await api(`/brokers/${brokerId}/api-keys/${key.id}?purge=1`, {
+        method: "DELETE",
+      });
+      toast(t("brokerApiDeletedToast"), "success");
+      await refresh();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
+  function editKey(key) {
+    editingKey = key;
+    render();
   }
 
   async function revokeIp(ip) {
@@ -10511,9 +10898,42 @@ async function brokerApiView(broker) {
     children.push(el("h3", `${t("brokerApiKeysList")} (${keys.length})`));
     children.push(
       keys.length
-        ? brokerApiKeysTable(keys, revokeKey)
+        ? brokerApiKeysTable(keys, {
+            onEdit: editKey,
+            onRevoke: revokeKey,
+            onDelete: deleteKey,
+          })
         : el("p", t("brokerApiNoKeys"), { class: "muted" })
     );
+
+    // The edit form sits right under the keys table, between it and the issue
+    // form, so it is obvious which key is being changed.
+    let editBox = null;
+    if (editingKey) {
+      editBox = el("div", null, { class: "api-key-edit-box" });
+      editBox.appendChild(
+        el("h4", `${t("brokerApiEditTitle")} — ${brokerApiKeyLabel(editingKey)}`)
+      );
+      editBox.appendChild(
+        el("p", t("brokerApiEditHint"), { class: "muted small api-hint" })
+      );
+      editBox.appendChild(
+        brokerApiKeyEditForm(
+          brokerId,
+          editingKey,
+          async () => {
+            editingKey = null;
+            toast(t("brokerApiEditSavedToast"), "success");
+            await refresh();
+          },
+          () => {
+            editingKey = null;
+            render();
+          }
+        )
+      );
+      children.push(editBox);
+    }
 
     children.push(el("h4", t("brokerApiNewKey")));
     children.push(
@@ -10549,6 +10969,9 @@ async function brokerApiView(broker) {
     children.push(brokerApiEventsNode(events, eventsError));
 
     holder.replaceChildren(...children);
+    if (editBox && typeof editBox.scrollIntoView === "function") {
+      editBox.scrollIntoView({ block: "nearest" });
+    }
   }
 
   await load();
@@ -17807,12 +18230,29 @@ async function showNotificationDetail(notification) {
 // them). Every bill is separate and paid on its own; a handover becomes credit
 // spent on the bill being paid, and existing credit pays that bill directly.
 
-// "01-12-2026 – 14-12-2026" (what the client shows for the period).
+// "15–31.12.2026" / "01–14.01.2027" (what the client shows for the period).
+// Both days sit in the same month, so the ending day carries the month and
+// year; a range crossing a month keeps the starting month, and one crossing a
+// year keeps both years.
 function billPeriodLabel(bill) {
-  const from = formatDateOnly(bill && bill.periodStart);
-  const to = formatDateOnly(bill && bill.periodEnd);
-  if (from && to) return `${from} – ${to}`;
-  return from || to || "";
+  const part = (value) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value || "").trim());
+    return m ? { y: m[1], m: m[2], d: m[3] } : null;
+  };
+  const from = part(bill && bill.periodStart);
+  const to = part(bill && bill.periodEnd);
+  if (from && to) {
+    if (from.y === to.y && from.m === to.m) {
+      return `${from.d}–${to.d}.${to.m}.${to.y}`;
+    }
+    if (from.y === to.y) {
+      return `${from.d}.${from.m}–${to.d}.${to.m}.${to.y}`;
+    }
+    return `${from.d}.${from.m}.${from.y}–${to.d}.${to.m}.${to.y}`;
+  }
+  if (from) return `${from.d}.${from.m}.${from.y}`;
+  if (to) return `${to.d}.${to.m}.${to.y}`;
+  return "";
 }
 
 // The 72-hour window: due date and the first day the broker is blocked.
@@ -17834,6 +18274,116 @@ function billsOldestBill(row) {
 function billByIdOf(row, id) {
   const list = (row && row.bills) || [];
   return list.find((b) => Number(b.id) === Number(id)) || billsOldestBill(row);
+}
+
+// The label of a bill in the Bills tab dropdown: its period, what is still due
+// and the cut-off-skipped marker.
+function billsBillOptionLabel(bill) {
+  const due =
+    bill.outstanding !== undefined && bill.outstanding !== null
+      ? bill.outstanding
+      : bill.amount;
+  return `${billPeriodLabel(bill)} — ${money(due)}${
+    bill.cutOffSkipped ? ` · ${t("bills.cutOffSkippedTag")}` : ""
+  }`;
+}
+
+// A broker counts as "cut-off skipped" while any of its open bills carries the
+// one-time skip flag (the flag lives on the bill, not on the broker).
+function billsHasSkippedCutOff(row) {
+  return ((row && row.bills) || []).some((b) => Boolean(b && b.cutOffSkipped));
+}
+
+// The colour state of a broker's name in the Bills table (the colour is on the
+// name, never on the whole row):
+//   skipped  a bill's cut-off was skipped (light blue);
+//   cutoff   the broker is cut off, or a bill's grace ends today / has ended
+//            (dueBy <= today, or cutOffFrom <= today when dueBy is missing) -
+//            it will be cut off, so the name is pink;
+//   safe     there is still grace time left (light green), or nothing is left
+//            to pay on the bill.
+// A skipped bill never threatens the cut-off by itself, exactly like the
+// server's automatic check, and neither does a bill the row's figures show with
+// nothing left to pay (`isSettled(bill)`): a broker whose bill is covered by
+// credit / payments is not cut off for it.
+function billsRowState(row, today, isSettled) {
+  const day = String(today || "").slice(0, 10);
+  const dayOk = /^\d{4}-\d{2}-\d{2}$/.test(day);
+  const settled = typeof isSettled === "function" ? isSettled : null;
+  const bills = (row && row.bills) || [];
+  const threat =
+    Boolean(row && row.cutOff) ||
+    bills.some((b) => {
+      if (!b || b.cutOffSkipped) return false;
+      if (settled && settled(b)) return false;
+      const graceEnd = String(b.dueBy || b.cutOffFrom || "").slice(0, 10);
+      return dayOk && /^\d{4}-\d{2}-\d{2}$/.test(graceEnd) && graceEnd <= day;
+    });
+  if (threat) return "cutoff";
+  if (billsHasSkippedCutOff(row)) return "skipped";
+  return "safe";
+}
+
+// The CSS class of a broker's name for its colour state.
+function billsNameClass(row, today, isSettled) {
+  const state = billsRowState(row, today, isSettled);
+  if (state === "cutoff") return "bills-name-cutoff";
+  if (state === "skipped") return "bills-name-skipped";
+  return "bills-name-safe";
+}
+
+// Sort state of the Bills table. Kept outside the DOM so a sort, a refresh or
+// switching back to the tab keeps the chosen order. Keys are the columns the
+// table sorts by: code (ID), billCarried, billPeriodOwed, billTotal,
+// billPaidInPeriod, billPayable and billStatus.
+let billsSort = { key: null, dir: "desc" };
+
+// Text typed into the Bills table's "Name" column header (filters the rows).
+let billsNameFilter = "";
+
+// The Bills table's "Name" header: an always-visible input that narrows the
+// rows by name (same matching as the brokers table).
+function billsNameFilterHeader(onChange) {
+  return tableHeaderFilter({
+    id: "BillsNameFilterInput",
+    placeholder: t("name"),
+    hint: t("brokerNameFilterHint"),
+    clearLabel: t("brokerNameFilterClear"),
+    value: billsNameFilter,
+    onChange: (value) => {
+      billsNameFilter = value;
+      if (typeof onChange === "function") onChange();
+    },
+  });
+}
+
+// Everything about a broker row except its cut-off state. The live refresh uses
+// it to tell "only the cut-off moved" (a Skip cutoff click) from a real change
+// (a paid bill, a new bill) that needs the whole tab recalculated.
+function billsRowSignature(row) {
+  const list = (row && row.bills) || [];
+  return JSON.stringify([
+    Number(row && row.brokerId) || 0,
+    String((row && row.name) || ""),
+    String((row && row.code) || ""),
+    Boolean(row && row.isSub),
+    Number(row && row.parentBrokerId) || 0,
+    Number(row && row.creditAvailable) || 0,
+    Number(row && row.outstanding) || 0,
+    Number(row && row.billCount) || 0,
+    Number(row && row.oldestBillId) || 0,
+    list.map((b) => [
+      Number(b.id) || 0,
+      String(b.periodStart || ""),
+      String(b.periodEnd || ""),
+      String(b.dueBy || ""),
+      String(b.cutOffFrom || ""),
+      String(b.status || ""),
+      Number(b.amount) || 0,
+      Number(b.creditApplied) || 0,
+      Number(b.outstanding) || 0,
+    ]),
+  ]);
 }
 
 // The selected bill's running account, calculated the way the website's bills
@@ -17880,21 +18430,24 @@ function billNetsPeriodPayments(bill) {
   return true;
 }
 
-// The payments the broker made inside a bill's own period: a branch top-up
-// ("increase") or a hand-over ("handover") dated from periodStart to periodEnd,
-// both days included. The ledger stamps a payment in the client's wall clock,
-// so its calendar day is the day the office recorded it.
-function billsPeriodPayments(payments, bill) {
+// The broker's payments dated inside a bill's period (both days included): the
+// money the period's own ledger balance saw, WHATEVER bill a payment is
+// connected to. The carried balance is derived from these, because the broker's
+// balance (the ledger) always moves with the payment's own day.
+// `types` narrows the movement types (default: both payment types).
+function billsDatePayments(payments, bill, types) {
   const rows = Array.isArray(payments) ? payments : [];
   if (!rows.length) return 0;
   const start = String((bill && bill.periodStart) || "").slice(0, 10);
   const end = String((bill && bill.periodEnd) || "").slice(0, 10);
   if (!start || !end) return 0;
+  const allowed =
+    Array.isArray(types) && types.length ? types : ["increase", "handover"];
   let total = 0;
   for (const m of rows) {
     if (!m) continue;
     const type = String(m.Type || "").trim();
-    if (type !== "increase" && type !== "handover") continue;
+    if (!allowed.includes(type)) continue;
     const day = String(m.CreatedAt || "").slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
     if (day >= start && day <= end) total += Number(m.Amount) || 0;
@@ -17902,8 +18455,115 @@ function billsPeriodPayments(payments, bill) {
   return billsRound(total);
 }
 
+// The payments that count for a bill: a branch top-up ("increase") or a
+// hand-over ("handover") that belongs to it, and any leftover of the broker's
+// other payments that spilled over onto it.
+//
+// Every payment belongs to ONE bill:
+//   - the bill it is connected to (`BillId`), whatever its day - so a payment
+//     outside the bill's period still pays the bill it was linked to
+//     (PUT /brokers/:id/payments/:paymentId/bill);
+//   - a payment with no bill belongs to the bill whose period contains its day.
+// A bill keeps what it still needs (its amount less the handover credit already
+// applied to it); whatever is left over of a payment whose bill is covered is
+// pooled. The pool covers the OLDEST bill still owing first, then the next one,
+// and so on until the money is used up - it may spill backwards to an older
+// bill or forwards to a newer one, as long as it is big enough (`bills` is the
+// broker's bills; without it nothing spills).
+//
+// `types` narrows the movement types (default: both payment types).
+function billsPeriodPayments(payments, bill, types, bills) {
+  const rows = Array.isArray(payments) ? payments : [];
+  const targetId = Number(bill && bill.id) || 0;
+  if (!rows.length || !targetId) return 0;
+  const allowed =
+    Array.isArray(types) && types.length ? types : ["increase", "handover"];
+
+  // Every bill the money can cover, oldest first. The bill asked about is
+  // always one of them; the others are the broker's bills the tab lists.
+  const order = [];
+  const byId = new Map();
+  const addBill = (b) => {
+    const id = Number(b && b.id) || 0;
+    if (!id || byId.has(id)) return;
+    const need = Math.max(
+      0,
+      billsRound(billsRound(b.amount) - billCreditApplied(b))
+    );
+    const entry = {
+      id,
+      periodStart: String((b && b.periodStart) || "").slice(0, 10),
+      periodEnd: String((b && b.periodEnd) || "").slice(0, 10),
+      need,
+      direct: 0,
+      covered: 0,
+    };
+    byId.set(id, entry);
+    order.push(entry);
+  };
+  addBill(bill);
+  for (const b of Array.isArray(bills) ? bills : []) addBill(b);
+  order.sort(
+    (a, b) =>
+      String(a.periodStart).localeCompare(String(b.periodStart)) || a.id - b.id
+  );
+
+  // 1) Every payment goes to its own bill.
+  for (const m of rows) {
+    if (!m) continue;
+    const type = String(m.Type || "").trim();
+    if (!allowed.includes(type)) continue;
+    const amount = Number(m.Amount) || 0;
+    if (amount <= 0) continue;
+    const linked = Number(m.BillId) || 0;
+    let target = linked ? byId.get(linked) || null : null;
+    if (!linked) {
+      const day = String(m.CreatedAt || "").slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
+      target =
+        order.find(
+          (b) =>
+            b.periodStart &&
+            b.periodEnd &&
+            day >= b.periodStart &&
+            day <= b.periodEnd
+        ) || null;
+    }
+    if (target) target.direct = billsRound(target.direct + amount);
+  }
+
+  // 2) Each bill keeps what it needs; the rest is leftover.
+  let pool = 0;
+  for (const b of order) {
+    const keep = Math.min(b.direct, b.need);
+    b.covered = billsRound(keep);
+    pool = billsRound(pool + (b.direct - keep));
+  }
+  // 3) The leftover covers the oldest bill still owing, then the next one,
+  // until the money is used up.
+  for (const b of order) {
+    if (pool <= 0.005) break;
+    const still = billsRound(b.need - b.covered);
+    if (still <= 0.005) continue;
+    const take = Math.min(pool, still);
+    b.covered = billsRound(b.covered + take);
+    pool = billsRound(pool - take);
+  }
+  const target = byId.get(targetId);
+  return target ? target.covered : 0;
+}
+
+// The hand-over part of the payments counting for a bill (the part that can
+// also appear as the handover credit applied to it).
+function billsPeriodHandoverPayments(payments, bill, bills) {
+  return billsPeriodPayments(payments, bill, ["handover"], bills);
+}
+
 // What a bill adds up to, period by period:
-//   paid     payments the broker made inside the bill's own period;
+//   paid     the payments counting for this bill (its own, plus what spilled
+//            over from other payments - see billsPeriodPayments), PLUS the
+//            handover credit applied to the bill; a hand-over already counted
+//            is never counted twice;
 //   carried  what of the previous period's balance this bill carries - owed
 //            when positive (added to the bill), a credit when negative;
 //   total    carried + the period's charges - the bill's total before what was
@@ -17912,9 +18572,11 @@ function billsPeriodPayments(payments, bill) {
 //   covered  handover credit already spent on it (`creditApplied`);
 //   excess   a bill asking more than its own charges plus the balance it
 //            carried from before (an admin raised it: the office corrects it).
-// `context.ledger` is the period's { opening, closing } balance (owed positive)
-// and `context.payments` the broker's payment movements. Without a ledger (an
-// employee account) the bill's own figures are all there is.
+// `context.ledger` is the period's { opening, closing } balance (owed positive),
+// `context.payments` the broker's payment movements and `context.bills` the
+// broker's bills (the left-over of one payment spills onto the others: the
+// oldest still owing first). Without a ledger (an employee account) the bill's
+// own figures are all there is.
 function billsFigures(bill, context) {
   const ctx = context || {};
   const amount = Number(bill && bill.amount) || 0;
@@ -17924,7 +18586,24 @@ function billsFigures(bill, context) {
   const applied = billCreditApplied(bill);
   const status = String((bill && bill.status) || "open");
   const open = status === "open";
-  const paid = billsPeriodPayments(ctx.payments, bill);
+  // Payments dated inside the period (whatever bill they belong to) are the
+  // money the period's ledger balance saw: the carried balance is derived from
+  // them.
+  const walkPaid = billsDatePayments(ctx.payments, bill);
+  // The payments counting for THIS bill: its own (dated in the period, or
+  // connected to it whatever the day) plus the leftover of other payments that
+  // spilled over onto it (the oldest bill still owing first, until the money is
+  // used up). The displayed "Payments during the period" also takes in the
+  // handover credit applied to the bill, except the part a hand-over already
+  // counts.
+  const periodPaid = billsPeriodPayments(
+    ctx.payments,
+    bill,
+    undefined,
+    ctx.bills
+  );
+  const handoverPaid = billsPeriodHandoverPayments(ctx.payments, bill, ctx.bills);
+  const paid = billsRound(periodPaid + Math.max(0, applied - handoverPaid));
   const ledger = ctx.ledger || null;
   const adjusted =
     Boolean(bill) &&
@@ -17940,15 +18619,20 @@ function billsFigures(bill, context) {
     const chargesNet = billsRound(charges - refund);
     // The period's charges and its payments explain all of the balance change
     // but the brought-forward balance, which is the remainder.
-    carried = billsRound(closing + paid - chargesNet);
+    carried = billsRound(closing + walkPaid - chargesNet);
     total = billsRound(carried + chargesNet);
-    // A hand-adjusted bill keeps the office's figure; every other bill follows
-    // the ledger's closing balance (the debt at the end of the period).
+    // A hand-adjusted bill keeps the office's figure; every other bill is what
+    // its total still owes after the payments counting for it and the credit
+    // applied to it. `paid` already takes the credit and the period's payments
+    // off ONCE (a hand-over paid inside the period is both), so it is what is
+    // taken off here - subtracting `applied` and `periodPaid` separately would
+    // count that hand-over twice and show a bill that still owes money as
+    // covered.
     payable = !open
       ? 0
       : adjusted
-      ? Math.max(0, billsRound(amount - applied - (nets ? 0 : paid)))
-      : Math.max(0, billsRound(closing - applied));
+      ? Math.max(0, billsRound(amount - (nets ? applied : paid)))
+      : Math.max(0, billsRound(total - paid));
   } else {
     // No ledger: a bill whose amount already nets everything carries its
     // balance inside `amount`; an older charges-based bill is raised by the
@@ -17957,7 +18641,10 @@ function billsFigures(bill, context) {
     total = billsRound(amount + carried);
     payable = !open
       ? 0
-      : Math.max(0, billsRound(amount + carried - applied - (nets ? 0 : paid)));
+      : Math.max(
+          0,
+          billsRound(amount + carried - (nets ? applied : paid))
+        );
   }
 
   const storedCarried = Number(bill && bill.carriedOver) || 0;
@@ -17967,14 +18654,14 @@ function billsFigures(bill, context) {
   const excess = open ? Math.max(0, billsRound(amount - legit)) : 0;
   const state = !open
     ? "none"
-    : paid + applied <= 0.005
+    : paid <= 0.005
     ? "none"
     : payable <= 0.005
     ? "full"
     : "partial";
 
   return {
-    paid: billsRound(paid),
+    paid,
     covered: applied,
     carried: billsRound(carried),
     periodOwed: billsRound(total - carried),
@@ -18015,6 +18702,25 @@ function billStatusChip(bill, coverage) {
   return { key: "bills.statusOpen", cls: "is-open" };
 }
 
+// Rank of a bill's status chip for the Bills table's status sort: statuses are
+// grouped in the chip order listed below while sorting (the arrow picks the
+// direction).
+function billStatusSortRank(bill, figs) {
+  const key = billStatusChip(bill, figs).key;
+  const order = [
+    "bills.statusOpen",
+    "bills.statusPaidInPeriod",
+    "bills.statusCredit",
+    "bills.statusPartial",
+    "bills.statusAdjusted",
+    "bills.statusAnomaly",
+    "bills.statusCarried",
+    "bills.statusPaid",
+  ];
+  const idx = order.indexOf(key);
+  return idx === -1 ? order.length : idx;
+}
+
 // The balance brought over from the previous period, signed the way a balance
 // is read: owed is a negative figure (warning colour), a credit on the account
 // a positive one (green). "—" when nothing was carried.
@@ -18035,6 +18741,27 @@ function billsCarriedCell(figs) {
     };
   }
   return { text: "—", cls: "", hintKey: "" };
+}
+
+// The Total cell: the period's charges plus the balance brought over, shown
+// credit-positive / debt-negative. A positive figure is credit overflowing
+// into the next bill (very light green), a negative figure is still owed (red)
+// and 0 is settled (very light green).
+function billsTotalCell(figs) {
+  const net = billsRound(figs && figs.total);
+  if (net < -0.005) {
+    return {
+      text: `+${money(Math.abs(net))}`,
+      cls: "bills-total-credit",
+    };
+  }
+  if (net > 0.005) {
+    return {
+      text: `-${money(net)}`,
+      cls: "bills-total-debt",
+    };
+  }
+  return { text: money(0), cls: "bills-total-zero" };
 }
 
 // The quick breakdown an admin sees, as plain lines ("10 × 90 days",
@@ -18247,14 +18974,19 @@ let billsViewToken = 0;
 async function billsView() {
   const data = await api("/brokers/bills/unpaid");
   const isAdmin = userRole === "1";
-  refreshActiveBrokersView = () => billsView();
+  // The broker name opens its balance history (the same page the Brokers tab
+  // opens). An employee may not see a broker's money, so their name stays inert.
+  const canOpenHistory = canSeeBrokerBalance();
+  refreshActiveBrokersView = () => refreshBillsRows();
   const viewToken = ++billsViewToken;
   const rows = (data && data.brokers) || [];
   const billingEnabled = data && data.billingEnabled !== false;
   const selectedBill = new Map();
-  const breakdownNodes = new Map();
   const figureNodes = new Map();
   const figureState = new Map();
+  const rowRefs = new Map();
+  let filterRows = [];
+  let resortTimer = null;
   const paymentCache = new Map();
   const ledgerCache = new Map();
 
@@ -18279,17 +19011,22 @@ async function billsView() {
     view.appendChild(el("p", t("bills.billingOff"), { class: "muted bills-note" }));
   }
 
-  const total = Number(data && data.outstanding && data.outstanding.total) || 0;
-  const strip = el("div", null, { class: "brokers-kpis" });
-  const kpi = (label, value) => {
-    const card = el("div", null, { class: "brokers-kpi" });
-    card.appendChild(el("span", label, { class: "brokers-kpi-label" }));
-    card.appendChild(el("span", value, { class: "brokers-kpi-value" }));
-    return card;
-  };
-  strip.appendChild(kpi(t("bills.statBrokers"), String(rows.length)));
-  strip.appendChild(kpi(t("bills.statTotal"), money(total)));
-  view.appendChild(strip);
+  // The KPI strip (brokers with unpaid bills / total outstanding) is the
+  // admin's overview: an employee opens the tab to find one broker's bill and
+  // pay it, so the strip is not shown to them.
+  if (isAdmin) {
+    const total = Number(data && data.outstanding && data.outstanding.total) || 0;
+    const strip = el("div", null, { class: "brokers-kpis" });
+    const kpi = (label, value) => {
+      const card = el("div", null, { class: "brokers-kpi" });
+      card.appendChild(el("span", label, { class: "brokers-kpi-label" }));
+      card.appendChild(el("span", value, { class: "brokers-kpi-value" }));
+      return card;
+    };
+    strip.appendChild(kpi(t("bills.statBrokers"), String(rows.length)));
+    strip.appendChild(kpi(t("bills.statTotal"), money(total)));
+    view.appendChild(strip);
+  }
 
   if (!rows.length) {
     view.appendChild(el("p", t("bills.empty"), { class: "muted bills-empty" }));
@@ -18297,15 +19034,79 @@ async function billsView() {
     return;
   }
 
-  const syncBreakdown = (broker) => {
-    if (!isAdmin) return;
-    const node = breakdownNodes.get(Number(broker.brokerId));
-    if (!node) return;
-    const bill = billByIdOf(broker, selectedBill.get(Number(broker.brokerId)));
-    const text =
-      bill && bill.breakdownInfo ? billsBreakdownText(bill.breakdownInfo) : "";
-    node.textContent = text || "—";
-    node.title = text || "";
+  const rowRefsOf = (row) => {
+    const id = Number(row.brokerId);
+    let refs = rowRefs.get(id);
+    if (!refs) {
+      refs = {};
+      rowRefs.set(id, refs);
+    }
+    return refs;
+  };
+
+  // Whether a bill has nothing left to pay, from the figures the row already
+  // shows: the selected bill's period history answers first (its payable is
+  // what "Left to pay" prints), before that - and for an employee, whose
+  // figures are the server's outstanding amount - the bill's own outstanding.
+  // A bill with 0 left to pay does not threaten the cut-off, so the name stays
+  // green when its grace runs out (an actually latched cut-off, `row.cutOff`,
+  // still shows pink).
+  const billSettled = (row, bill) => {
+    const billId = Number(bill && bill.id);
+    if (!billId) return false;
+    const state = figureState.get(Number(row.brokerId));
+    if (state && Number(state.billId) === billId) {
+      return Boolean(state.figs) && state.figs.payable <= 0.005;
+    }
+    const outstanding = Number(
+      bill.outstanding !== undefined && bill.outstanding !== null
+        ? bill.outstanding
+        : bill.amount
+    );
+    return Number.isFinite(outstanding) && outstanding <= 0.005;
+  };
+
+  // The broker's name colour (light blue: cut-off skipped, light green: grace
+  // still running or nothing left to pay, reddish pink: will be / already is
+  // cut off). Painted on the name cell itself, so toggling a skip (or a bill's
+  // figures arriving) patches the one name without rebuilding.
+  const paintNameColour = (row) => {
+    const refs = rowRefs.get(Number(row.brokerId));
+    if (!refs || !refs.nameCell) return;
+    const cell = refs.nameCell;
+    cell.classList.remove(
+      "bills-name-safe",
+      "bills-name-skipped",
+      "bills-name-cutoff"
+    );
+    cell.classList.add(
+      billsNameClass(row, localDateString(), (bill) => billSettled(row, bill))
+    );
+  };
+
+  // Update the bill dropdown labels in place (the "· cut-off skipped" marker).
+  const paintBillSelect = (row) => {
+    const refs = rowRefs.get(Number(row.brokerId));
+    if (!refs || !refs.select) return;
+    const byId = new Map((row.bills || []).map((b) => [Number(b.id), b]));
+    for (const opt of Array.from(refs.select.options)) {
+      const bill = byId.get(Number(opt.value));
+      if (bill) opt.textContent = billsBillOptionLabel(bill);
+    }
+  };
+
+  // The action button flips between "Skip cutoff" and "Turn on cutoff" with
+  // the selected bill.
+  const paintSkipAction = (row) => {
+    const refs = rowRefs.get(Number(row.brokerId));
+    const btn = refs && refs.skipButton;
+    if (!btn) return;
+    const bill = selectedFigureBill(row);
+    const skipped = Boolean(bill && bill.cutOffSkipped);
+    const label = t(skipped ? "bills.turnOnCutoff" : "bills.skipCutoff");
+    btn.textContent = label;
+    btn.title = t(skipped ? "bills.turnOnCutoffHint" : "bills.skipCutoffHint");
+    btn.setAttribute("aria-label", label);
   };
 
   const figureNodeOf = (row) => {
@@ -18334,15 +19135,27 @@ async function billsView() {
     return billsFigures(bill, {});
   };
 
+  // The figures a sort compares. While an admin's period history is still
+  // loading the bill's own fallback figures are used; once the read answers the
+  // table re-sorts with the real ones (see scheduleBillsResort).
+  const sortFiguresOf = (broker) => {
+    const figs = figuresOf(broker);
+    if (figs) return figs;
+    const bill = selectedFigureBill(broker);
+    return bill ? billsFigures(bill, {}) : null;
+  };
+
   const paintFigures = (broker) => {
     const brokerId = Number(broker.brokerId);
+    // The name colour follows the bill's left to pay: a bill the figures show
+    // with nothing left to pay no longer threatens the cut-off.
+    paintNameColour(broker);
     const nodes = figureNodes.get(brokerId);
     if (!nodes) return;
     const bill = selectedFigureBill(broker);
     if (nodes.period) {
       nodes.period.textContent = bill ? billPeriodLabel(bill) : "—";
     }
-    if (nodes.due) nodes.due.textContent = bill ? billsDueText(bill) : "—";
     const figs = figuresOf(broker);
     if (nodes.status) {
       if (!figs || !bill) {
@@ -18383,10 +19196,24 @@ async function billsView() {
     nodes.carried.title = carried.hintKey ? t(carried.hintKey) : "";
     nodes.owed.textContent = money(figs.periodOwed);
     nodes.owed.title = t("bills.periodOwedHint");
-    nodes.total.textContent = money(figs.total);
+    const totalCell = billsTotalCell(figs);
+    nodes.total.textContent = totalCell.text;
+    nodes.total.className = `bill-total ${totalCell.cls}`;
     nodes.total.title = t("bills.periodTotalHint");
     nodes.paid.textContent = figs.paid > 0.005 ? money(figs.paid) : "—";
     nodes.paid.title = t("bills.paidInPeriodHint");
+  };
+
+  // A sort by a figure column may have run before the admin's period history
+  // answered. Once a row gets its real figures the table re-sorts once (a short
+  // debounce batches the rows that answer together).
+  const scheduleBillsResort = () => {
+    if (!billsSort.key || resortTimer) return;
+    resortTimer = setTimeout(() => {
+      resortTimer = null;
+      if (viewToken !== billsViewToken) return;
+      renderTableArea();
+    }, 30);
   };
 
   // Load the period history of the selected bill (payments made inside the
@@ -18397,6 +19224,11 @@ async function billsView() {
     const bill = selectedFigureBill(broker);
     if (!bill) return;
     const billId = Number(bill.id);
+    const known = figureState.get(brokerId);
+    if (known && Number(known.billId) === billId) {
+      paintFigures(broker);
+      return;
+    }
     const [payments, ledger] = await Promise.all([
       billsPaymentsFor(paymentCache, brokerId),
       billsLedgerFor(ledgerCache, brokerId, bill),
@@ -18406,10 +19238,78 @@ async function billsView() {
     if (!current || Number(current.id) !== billId) return;
     figureState.set(brokerId, {
       billId,
-      figs: billsFigures(bill, { payments: payments || [], ledger }),
+      figs: billsFigures(bill, {
+        payments: payments || [],
+        ledger,
+        bills: broker.bills || [],
+      }),
     });
     paintFigures(broker);
+    scheduleBillsResort();
   };
+
+  // Apply the answer of a Skip cutoff / Turn on cutoff click to the one row
+  // that changed. Nothing else is rebuilt: the dropdown option text, the row
+  // colour and the action button are patched in place.
+  const applyCutOffChange = (row, bill, data, skipped) => {
+    if (data && data.bill) Object.assign(bill, data.bill);
+    bill.cutOffSkipped =
+      data && data.bill && data.bill.cutOffSkipped !== undefined
+        ? Boolean(data.bill.cutOffSkipped)
+        : Boolean(skipped);
+    const cut = data && data.cutOff;
+    if (cut) {
+      row.cutOff = Boolean(cut.cutOff);
+      row.billCutOff = Boolean(cut.cutOff) && !cut.manual;
+    }
+    paintBillSelect(row);
+    paintNameColour(row);
+    paintSkipAction(row);
+  };
+
+  // The live push (broker_balance_changed) asks the Bills tab to re-read the
+  // server. When the only thing that moved is the cut-off state (a Skip cutoff
+  // click from this or another client) the rows are patched in place instead of
+  // replacing the whole table. A real change (a paid bill, a new bill) still
+  // rebuilds the view so every figure is recalculated.
+  async function refreshBillsRows() {
+    let fresh = null;
+    try {
+      fresh = await api("/brokers/bills/unpaid");
+    } catch (err) {
+      return;
+    }
+    if (viewToken !== billsViewToken) return;
+    const nextRows = (fresh && fresh.brokers) || [];
+    const sameShape =
+      nextRows.length === rows.length &&
+      nextRows.every(
+        (row, idx) => Number(row.brokerId) === Number(rows[idx].brokerId)
+      );
+    if (!sameShape) return billsView();
+    if (
+      rows.some(
+        (row, idx) => billsRowSignature(row) !== billsRowSignature(nextRows[idx])
+      )
+    ) {
+      return billsView();
+    }
+    nextRows.forEach((freshRow, idx) => {
+      const row = rows[idx];
+      row.cutOff = Boolean(freshRow.cutOff);
+      row.billCutOff = Boolean(freshRow.billCutOff);
+      const freshBills = new Map(
+        (freshRow.bills || []).map((b) => [Number(b.id), b])
+      );
+      for (const bill of row.bills || []) {
+        const match = freshBills.get(Number(bill.id));
+        if (match) bill.cutOffSkipped = Boolean(match.cutOffSkipped);
+      }
+      paintBillSelect(row);
+      paintNameColour(row);
+      paintSkipAction(row);
+    });
+  }
 
   const selectBill = (broker, billId) => {
     const brokerId = Number(broker.brokerId);
@@ -18420,77 +19320,94 @@ async function billsView() {
       const state = figureState.get(brokerId);
       if (state && Number(state.billId) !== next) figureState.delete(brokerId);
     }
-    syncBreakdown(broker);
     paintFigures(broker);
+    paintSkipAction(broker);
     loadFigures(broker);
+  };
+
+  // "Name" header filter: typing narrows the rows in place (they are hidden,
+  // never rebuilt, so the caret never jumps). Sorting rebuilds the table, so
+  // onRender remaps the rows and re-applies the filter afterwards.
+  const filterStatus = el("p", null, { class: "muted table-filter-status" });
+  filterStatus.style.display = "none";
+  const applyBillsNameFilter = () => {
+    const query = billsNameFilter.trim();
+    const shown = applyHeaderFilterToRows(filterRows, query);
+    const noMatches = Boolean(query) && filterRows.length > 0 && shown === 0;
+    filterStatus.textContent = noMatches
+      ? t("brokerNameNoMatches").replace("{q}", query)
+      : "";
+    filterStatus.style.display = noMatches ? "" : "none";
   };
 
   const columns = [
     {
       key: "name",
       label: t("name"),
+      sortable: false,
+      // The header itself is the name filter: an input with "Name" as its
+      // placeholder, narrowing the table as it is typed.
+      headerRender: () => billsNameFilterHeader(applyBillsNameFilter),
       render: (_v, row) => {
-        const wrap = el("span", null, { class: "broker-name-cell" });
-        wrap.appendChild(
-          el("span", String(row.name || ""), { class: "broker-name-text" })
-        );
-        if (row.cutOff) {
-          wrap.appendChild(
-            el("span", t("brokerStatusCutOff"), {
-              class: "broker-tag is-cutoff",
-              title: t("brokerCutOffHint"),
+        const wrap = el("span", null, {
+          class: "broker-name-cell bills-name-cell",
+        });
+        const name = canOpenHistory
+          ? el("button", String(row.name || ""), {
+              class: "broker-name-link",
+              type: "button",
             })
-          );
+          : el("span", String(row.name || ""), { class: "broker-name-text" });
+        if (canOpenHistory) {
+          name.addEventListener("click", () => {
+            brokerHistoryView({ id: row.brokerId, Name: row.name || "" });
+          });
         }
+        wrap.appendChild(name);
+        rowRefsOf(row).nameCell = wrap;
+        paintNameColour(row);
         return wrap;
       },
     },
     {
       key: "code",
       label: t("brokerId"),
+      sortValue: (row) => brokerSortValue(row.code, "Code"),
       render: (_v, row) =>
         el("span", row.code || "—", {
           class: row.code ? "broker-code" : "broker-code is-empty",
         }),
     },
-    { key: "billCount", label: t("bills.colBills") },
     {
       key: "outstanding",
       label: t("bills.colTotal"),
+      sortable: false,
       format: (v) => money(v),
       cellClass: () => "broker-balance",
     },
     {
-      key: "creditAvailable",
-      label: t("bills.colCredit"),
-      format: (v) => (Number(v) ? money(v) : "—"),
-    },
-    {
       key: "bills",
       label: t("bills.billSelect"),
+      sortable: false,
       render: (_v, row) => {
         const sel = el("select", null, {
           class: "bills-bill-select",
           "aria-label": t("bills.billSelect"),
         });
-        const oldest = billsOldestBill(row);
+        const chosen = billByIdOf(
+          row,
+          selectedBill.get(Number(row.brokerId))
+        );
         for (const bill of row.bills || []) {
-          const due =
-            bill.outstanding !== undefined && bill.outstanding !== null
-              ? bill.outstanding
-              : bill.amount;
-          const opt = el(
-            "option",
-            `${billPeriodLabel(bill)} — ${money(due)}${
-              bill.cutOffSkipped ? ` · ${t("bills.cutOffSkippedTag")}` : ""
-            }`,
-            { value: String(bill.id) }
-          );
-          if (oldest && Number(bill.id) === Number(oldest.id)) opt.selected = true;
+          const opt = el("option", billsBillOptionLabel(bill), {
+            value: String(bill.id),
+          });
+          if (chosen && Number(bill.id) === Number(chosen.id)) opt.selected = true;
           sel.appendChild(opt);
         }
-        sel.value = String(oldest ? oldest.id : "");
+        sel.value = String(chosen ? chosen.id : "");
         selectedBill.set(Number(row.brokerId), Number(sel.value));
+        rowRefsOf(row).select = sel;
         sel.addEventListener("change", () => {
           selectBill(row, sel.value);
         });
@@ -18509,6 +19426,7 @@ async function billsView() {
   columns.push({
     key: "billPeriod",
     label: t("bills.colPeriod"),
+    sortable: false,
     render: (_v, row) => {
       const span = el("span", "—");
       figureNodeOf(row).period = span;
@@ -18520,6 +19438,10 @@ async function billsView() {
       {
         key: "billCarried",
         label: t("bills.colCarried"),
+        sortValue: (row) => {
+          const figs = sortFiguresOf(row);
+          return figs ? figs.carried : null;
+        },
         render: (_v, row) => {
           const span = el("span", "…", { class: "bills-carried-col" });
           figureNodeOf(row).carried = span;
@@ -18529,6 +19451,10 @@ async function billsView() {
       {
         key: "billPeriodOwed",
         label: t("bills.colPeriodOwed"),
+        sortValue: (row) => {
+          const figs = sortFiguresOf(row);
+          return figs ? figs.periodOwed : null;
+        },
         render: (_v, row) => {
           const span = el("span", "…");
           figureNodeOf(row).owed = span;
@@ -18538,6 +19464,10 @@ async function billsView() {
       {
         key: "billTotal",
         label: t("bills.colPeriodTotal"),
+        sortValue: (row) => {
+          const figs = sortFiguresOf(row);
+          return figs ? -figs.total : null;
+        },
         render: (_v, row) => {
           const span = el("span", "…", { class: "bill-total" });
           figureNodeOf(row).total = span;
@@ -18547,6 +19477,10 @@ async function billsView() {
       {
         key: "billPaidInPeriod",
         label: t("bills.colPaidInPeriod"),
+        sortValue: (row) => {
+          const figs = sortFiguresOf(row);
+          return figs ? figs.paid : null;
+        },
         render: (_v, row) => {
           const span = el("span", "…");
           figureNodeOf(row).paid = span;
@@ -18559,6 +19493,10 @@ async function billsView() {
     {
       key: "billPayable",
       label: t("bills.colPayable"),
+      sortValue: (row) => {
+        const figs = sortFiguresOf(row);
+        return figs ? figs.payable : null;
+      },
       render: (_v, row) => {
         const span = el("span", "…", { class: "bills-payable" });
         figureNodeOf(row).left = span;
@@ -18568,44 +19506,28 @@ async function billsView() {
     {
       key: "billStatus",
       label: t("bills.colStatus"),
-      render: (_v, row) => {
-        const span = el("span", "…", { class: "bills-status" });
-        figureNodeOf(row).status = span;
-        return span;
+      sortValue: (row) => {
+        const bill = selectedFigureBill(row);
+        if (!bill) return null;
+        return billStatusSortRank(bill, sortFiguresOf(row));
       },
-    },
-    {
-      key: "billDue",
-      label: t("bills.colDue"),
       render: (_v, row) => {
-        const span = el("span", "—");
-        figureNodeOf(row).due = span;
-        return span;
+        // The pill itself is centred in the cell (see .bills-status-cell): the
+        // chip text was centred, but a short pill still sat at the left edge.
+        const wrap = el("span", null, { class: "bills-status-cell" });
+        const span = el("span", "…", { class: "bills-status" });
+        wrap.appendChild(span);
+        figureNodeOf(row).status = span;
+        return wrap;
       },
     }
   );
 
-  // Quick breakdown column: ADMINS ONLY. For an employee the server sends no
-  // breakdownInfo at all and this column is never built.
-  if (isAdmin) {
-    columns.push({
-      key: "breakdown",
-      label: t("bills.colBreakdown"),
-      render: (_v, row) => {
-        const cell = el("span", null, { class: "bills-breakdown-cell" });
-        breakdownNodes.set(Number(row.brokerId), cell);
-        const bill = billByIdOf(row, selectedBill.get(Number(row.brokerId)));
-        const text =
-          bill && bill.breakdownInfo ? billsBreakdownText(bill.breakdownInfo) : "";
-        cell.textContent = text || "—";
-        cell.title = text || "";
-        return cell;
-      },
-    });
-  }
-
-  // Pay (when billing is on) and the one-time Skip cutoff for the selected
-  // bill. Skipping applies to that bill only; the next bill blocks normally.
+  // Pay (when billing is on) and, for an ADMIN, the one-time Skip cutoff for
+  // the selected bill. Skipping applies to that bill only; the next bill blocks
+  // normally. When that bill's cut-off is already skipped the button turns it
+  // back on. An employee pays the bill but does not waive its automatic
+  // cut-off, so the button is not offered to them.
   const rowActions = (row) => {
     const actions = [];
     if (billingEnabled) {
@@ -18621,50 +19543,89 @@ async function billsView() {
         },
       });
     }
-    actions.push({
-      label: t("bills.skipCutoff"),
-      class: "secondary",
-      title: t("bills.skipCutoffHint"),
-      onClick: (broker) => {
-        const bill = billByIdOf(broker, selectedBill.get(Number(broker.brokerId)));
-        if (bill) skipBillCutOff(broker, bill);
-      },
-    });
+    if (isAdmin) {
+      const selected = billByIdOf(row, selectedBill.get(Number(row.brokerId)));
+      const skipped = Boolean(selected && selected.cutOffSkipped);
+      actions.push({
+        label: t(skipped ? "bills.turnOnCutoff" : "bills.skipCutoff"),
+        class: "secondary",
+        title: t(skipped ? "bills.turnOnCutoffHint" : "bills.skipCutoffHint"),
+        register: (btn) => {
+          rowRefsOf(row).skipButton = btn;
+        },
+        onClick: (broker) => {
+          const bill = billByIdOf(
+            broker,
+            selectedBill.get(Number(broker.brokerId))
+          );
+          if (!bill) return;
+          skipBillCutOff(broker, bill, (data, nextSkipped) =>
+            applyCutOffChange(broker, bill, data, nextSkipped)
+          );
+        },
+      });
+    }
     return actions;
   };
 
+  const tableHolder = el("div");
   const tableCard = el("div", null, { class: "brokers-table-card" });
-  tableCard.appendChild(
-    renderTable(rows, columns, rowActions, null, null, { revealActions: true })
-  );
+  tableCard.appendChild(tableHolder);
   view.appendChild(tableCard);
 
+  // The table is rebuilt by sortableTable on a header click. onRender remaps
+  // the row elements (for the in-place row colour / filter), repaints the
+  // figures and reads the selected bills' period history again (cached).
+  const renderTableArea = () => {
+    const table = sortableTable(rows, columns, rowActions, null, null, {
+      revealActions: true,
+      sort: billsSort,
+      onRender: (sorted, holder) => {
+        filterRows = [];
+        const tbody =
+          holder && holder.querySelector
+            ? holder.querySelector("tbody")
+            : null;
+        const rowNodes = tbody ? Array.from(tbody.rows) : [];
+        sorted.forEach((row, index) => {
+          const tr = rowNodes[index];
+          if (!tr) return;
+          filterRows.push({ name: String(row.name || ""), row: tr });
+        });
+        applyBillsNameFilter();
+        sorted.forEach((row) => paintFigures(row));
+        sorted.forEach((row) => loadFigures(row));
+      },
+    });
+    tableHolder.replaceChildren(table, filterStatus);
+    applyBillsNameFilter();
+  };
+
+  renderTableArea();
   Content.replaceChildren(view);
-  rows.forEach(paintFigures);
-  rows.forEach((row) => loadFigures(row));
 }
 
 // One-time per-bill waiver of the automatic cut-off ("Skip cutoff"). It only
 // covers the selected bill: the bill stays open and can be paid later, and the
-// next bill has its own flag and blocks normally.
-async function skipBillCutOff(row, bill) {
+// next bill has its own flag and blocks normally. On a bill whose cut-off is
+// already skipped the same button turns the automatic cut-off back on
+// ({ skip: false }). The caller patches its own row from the answer (onSaved),
+// so clicking it does not re-render the whole tab. No confirmation dialog: the
+// click applies right away.
+async function skipBillCutOff(row, bill, onSaved) {
   if (!row || !bill) return;
-  if (bill.cutOffSkipped) {
-    toast(t("bills.cutOffAlreadySkipped"), "error");
-    return;
-  }
-  const confirmed = await appConfirm(t("bills.skipCutoffConfirm"), {
-    confirmLabel: t("bills.skipCutoff"),
-  });
-  if (!confirmed) return;
+  const turnOn = Boolean(bill.cutOffSkipped);
   try {
-    await api(`/brokers/${row.brokerId}/bills/${bill.id}/skip-cutoff`, {
+    const data = await api(`/brokers/${row.brokerId}/bills/${bill.id}/skip-cutoff`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ skip: true }),
+      body: JSON.stringify({ skip: !turnOn }),
     });
-    toast(t("bills.cutOffSkippedSaved"), "success");
-    billsView();
+    toast(
+      t(turnOn ? "bills.cutOffRestoredSaved" : "bills.cutOffSkippedSaved"),
+      "success"
+    );
+    if (typeof onSaved === "function") onSaved(data || {}, !turnOn);
   } catch (err) {
     toast(err.message, "error");
   }
@@ -18786,6 +19747,163 @@ function billsPayForm(row, bill) {
 }
 
 // ---------------------------------------------------------------------------
+// The page walk (mouse side buttons, Alt+← / Alt+→)
+//
+// The dashboard is the root: every tab, and the broker balance history opened
+// from a tab, is a step on top of it. A back click closes an open window first
+// (the modal, the confirmation dialog, an open calendar); with nothing left in
+// front of the page it walks back one step at a time - broker history → the tab
+// it was opened from → the dashboard - and never steps out of the page. The
+// browser's own history still holds the login page this window started on, so
+// letting it run backwards (the old behaviour) logged the worker out.
+// ---------------------------------------------------------------------------
+const pageWalk = { steps: [], index: -1 };
+// True while a back/forward click is restoring a step: the view it renders must
+// not push itself again as a new step.
+let pageWalkRestoring = false;
+
+function currentPageStep() {
+  return pageWalk.index >= 0 ? pageWalk.steps[pageWalk.index] : null;
+}
+
+function samePageStep(a, b) {
+  if (!a || !b || a.kind !== b.kind) return false;
+  if (a.kind === "tab") return a.load === b.load;
+  if (a.kind === "brokerHistory") {
+    return (
+      Number(a.broker && a.broker.id) === Number(b.broker && b.broker.id) &&
+      Number(a.page) === Number(b.page) &&
+      String(a.date || "") === String(b.date || "") &&
+      Boolean(a.includeDeleted) === Boolean(b.includeDeleted)
+    );
+  }
+  return false;
+}
+
+// Start the walk at the role's first tab - the dashboard (a broker client's
+// profile) - which is as far back as a click can ever go.
+function resetPageWalk(homeStep) {
+  pageWalk.steps = homeStep ? [homeStep] : [];
+  pageWalk.index = homeStep ? 0 : -1;
+}
+
+// A new step: the view on screen is a different page than the one the walk is
+// standing on. Going back and then somewhere new drops the steps ahead, exactly
+// like a browser history. Re-rendering the same page (a bill paid, a cut-off
+// skipped, the tab clicked again) is not a step at all.
+function pushPageStep(step) {
+  if (pageWalkRestoring) return;
+  if (samePageStep(currentPageStep(), step)) return;
+  pageWalk.steps = pageWalk.steps.slice(0, pageWalk.index + 1);
+  pageWalk.steps.push(step);
+  pageWalk.index = pageWalk.steps.length - 1;
+}
+
+// Show a step again without recording it: the nav highlight follows the tab,
+// and the broker history is reopened on the exact page / day / filter it was
+// left on.
+function showPageStep(step) {
+  if (!step) return;
+  pageWalkRestoring = true;
+  try {
+    if (step.kind === "brokerHistory") {
+      // The history page lives on the Brokers tab; keep its nav entry lit.
+      activateNav(brokersView);
+      brokerHistoryView(
+        step.broker,
+        step.page,
+        step.date,
+        step.includeDeleted
+      ).catch((err) => toast(err.message, "error"));
+      return;
+    }
+    if (activateNav(step.load)) runLoader(step.load);
+  } finally {
+    pageWalkRestoring = false;
+  }
+}
+
+// The broker balance history is a page, not a tab: opening it from the Brokers
+// or Bills list pushes a step over the tab that opened it. Paging, changing the
+// day or ticking "include deleted" inside the same history rewrites the step on
+// screen, so back still returns to the list the history was opened from.
+function recordBrokerHistoryStep(broker, page, date, includeDeleted) {
+  if (pageWalkRestoring) return;
+  const step = {
+    kind: "brokerHistory",
+    broker: { id: broker && broker.id, Name: (broker && broker.Name) || "" },
+    page: Number(page) || 1,
+    date: String(date || ""),
+    includeDeleted: Boolean(includeDeleted),
+  };
+  const current = currentPageStep();
+  if (
+    current &&
+    current.kind === "brokerHistory" &&
+    Number(current.broker && current.broker.id) === Number(step.broker.id)
+  ) {
+    current.page = step.page;
+    current.date = step.date;
+    current.includeDeleted = step.includeDeleted;
+    if (step.broker.Name) current.broker.Name = step.broker.Name;
+    return;
+  }
+  pushPageStep(step);
+}
+
+// Close the topmost thing drawn over the page: the confirmation dialog (it can
+// sit over the modal), else the modal window. Returns true when one was closed,
+// so the same click never walks the page behind it too.
+function closePageOverlay() {
+  if (typeof closeOpenConfirmDialog === "function" && closeOpenConfirmDialog()) {
+    return true;
+  }
+  if (ModalBackdrop && !ModalBackdrop.classList.contains("hidden")) {
+    closeModal();
+    return true;
+  }
+  return false;
+}
+
+function walkPagesBack() {
+  if (pageWalk.index <= 0) return;
+  pageWalk.index -= 1;
+  showPageStep(currentPageStep());
+}
+
+function walkPagesForward() {
+  if (pageWalk.index >= pageWalk.steps.length - 1) return;
+  pageWalk.index += 1;
+  showPageStep(currentPageStep());
+}
+
+// Which way a mouse side button walks: X1 (button 3) is back, X2 (button 4)
+// is forward.
+function historyButtonDirection(button) {
+  if (button === 3) return "back";
+  if (button === 4) return "forward";
+  return "";
+}
+
+// One physical press can reach the app twice on Windows: as the button's
+// mouseup in the page, and as the window's AppCommand (some mice only send
+// that). Both name the same direction within a few milliseconds, so a second
+// one right after a handled click is not a second click.
+let lastHistoryWalk = { direction: "", at: 0 };
+
+function handleHistoryWalk(direction) {
+  if (direction !== "back" && direction !== "forward") return;
+  const now = Date.now();
+  if (lastHistoryWalk.direction === direction && now - lastHistoryWalk.at < 60) {
+    return;
+  }
+  lastHistoryWalk = { direction, at: now };
+  if (closePageOverlay()) return;
+  if (direction === "back") walkPagesBack();
+  else walkPagesForward();
+}
+
+// ---------------------------------------------------------------------------
 // Navigation setup
 // ---------------------------------------------------------------------------
 // The Diagnostics tab is switched off for now: the panel (adminDiagnostics), its
@@ -18841,7 +19959,8 @@ const NAV_DEFS = {
     // No Card tab: workers see only their own branch's card balance, shown
     // on the Current cash screen.
     { key: "nav.currentCash", load: currentCashView },
-    { key: "nav.brokers", load: brokersView },
+    // No Brokers tab for employees: the broker list and the balance history
+    // are the admin's (the server sends a worker no broker money at all).
     // Bills: the broker's unpaid bills and the total due. Employees see the
     // total only (no breakdown - the server strips it from their response).
     { key: "nav.bills", load: billsView },
@@ -18893,6 +20012,7 @@ window.__openCurrentCash = function openCurrentCashFromReminder() {
   // The reminder is about the shift that is running now, so open today even if
   // the tab was last left on another day.
   currentCashDate = null;
+  pushPageStep({ kind: "tab", load: currentCashView });
   runLoader(() => currentCashView());
   return true;
 };
@@ -18952,6 +20072,7 @@ function renderHeader() {
       Array.from(Nav.children).forEach((c) => {
         if (c !== btn) c.classList.remove("active");
       });
+      pushPageStep({ kind: "tab", load: d.load });
       runLoader(d.load);
     });
     Nav.appendChild(btn);
@@ -19478,6 +20599,11 @@ async function init() {
   loadInsuranceKinds();
   loadEnabledBranches();
 
+  // The dashboard (the role's first tab) is the root of the page walk: no back
+  // click can go further back than it.
+  const defs = navDefs();
+  if (defs.length) resetPageWalk({ kind: "tab", load: defs[0].load });
+
   // The shift reminder's "Finish shift" button on the insurance form stores a
   // request to open Current cash and loads this page. Honor it instead of the
   // default first tab, then let the reminder add its dashboard-only shortcut.
@@ -19490,7 +20616,6 @@ async function init() {
     return;
   }
 
-  const defs = navDefs();
   if (defs.length) {
     activeNav = defs[0];
     const first = Nav.children[0];
@@ -19522,5 +20647,65 @@ if (LangButton) {
   });
 }
 syncLangButton();
+
+// Mouse side buttons (back / forward) drive the page walk above. In the page the
+// buttons arrive as mouse events (button 3 = back, 4 = forward); the main
+// process forwards the AppCommand flavour (and Alt+← / Alt+→) over the bridge.
+// While this page owns the buttons the window stops Chromium's own history
+// navigation - that one heads back to the login page.
+let historyPressClosedCalendar = false;
+
+function setupHistoryWalkButtons() {
+  if (
+    window.bridge &&
+    typeof window.bridge.ClaimHistoryNavigation === "function"
+  ) {
+    window.bridge.ClaimHistoryNavigation(true);
+  }
+  if (window.bridge && typeof window.bridge.OnNavigateHistory === "function") {
+    window.bridge.OnNavigateHistory((direction) => handleHistoryWalk(direction));
+  }
+  // A date picker calendar open over the page is a window to close first: the
+  // press itself already dismisses it (dateField closes on an outside press),
+  // so the release must not walk the page behind it back at the same time.
+  window.addEventListener(
+    "mousedown",
+    (event) => {
+      if (!historyButtonDirection(event.button)) return;
+      // Chromium decides the history navigation on the release, but keeping the
+      // press itself inert keeps the page under a side button click untouched.
+      event.preventDefault();
+      historyPressClosedCalendar =
+        typeof document !== "undefined" &&
+        Boolean(document.querySelector(".date-field-popup:not([hidden])"));
+    },
+    true
+  );
+  window.addEventListener(
+    "mouseup",
+    (event) => {
+      const direction = historyButtonDirection(event.button);
+      if (!direction) return;
+      // Keeps Chromium from navigating its own history on the release.
+      event.preventDefault();
+      const closedCalendar = historyPressClosedCalendar;
+      historyPressClosedCalendar = false;
+      if (closedCalendar) return;
+      handleHistoryWalk(direction);
+    },
+    true
+  );
+  // The click that follows the release must not be read as a page click (e.g.
+  // activating whatever button the pointer happens to be over).
+  window.addEventListener(
+    "auxclick",
+    (event) => {
+      if (!historyButtonDirection(event.button)) return;
+      event.preventDefault();
+    },
+    true
+  );
+}
+setupHistoryWalkButtons();
 
 init();

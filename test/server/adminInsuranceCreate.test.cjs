@@ -54,6 +54,14 @@ const fakeRouter = {
 };
 
 const STUBS = {
+  // The policy-create path loads the broker-request store for every policy;
+  // these tests attach no files, so the shared no-op stub stands in
+  // (test/serverStubs.cjs).
+  "../db/brokerRequests.js": require("../serverStubs.cjs").brokerRequestsStub(),
+  "../Mail/branchRouting.js": require(serverFile("Mail", "branchRouting.js")),
+  // The server file is loaded for real; the modules it loads at start-up that
+  // this test does not exercise get the shared harmless stub (test/serverStubs.cjs).
+  "../Mail/attachmentDelivery.js": require("../serverStubs.cjs").attachmentDeliveryStub(),
   // The real kinds module (border / medical / civil), so the create, edit and
   // annul rules are exercised for real instead of being stubbed.
   "./InsuranceKinds.js": require(serverFile("Requests", "InsuranceKinds.js")),

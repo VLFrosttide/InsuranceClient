@@ -52,6 +52,10 @@ import {
 import { API } from "./config.js";
 const { autoUpdater } = electronUpdater;
 let win;
+// True while the page on screen walks its own pages with the mouse side
+// buttons (the dashboard, WorkPage). It claims the buttons over IPC; a page
+// change drops the claim (see the LoadPage handler below).
+let HistoryNavClaimed = false;
 let PreloadPath = path.join(app.getAppPath(), "/renderer/preload.js");
 
 // The API host is defined once in config.js; the CSP, the outbox allow-list,
@@ -174,6 +178,24 @@ const CreateWindow = () => {
     ShowContextMenu(win, params);
   });
   EnableCopyShortcut(win);
+
+  // Mouse side buttons (back / forward). Some mice send them as AppCommands
+  // (Windows) while others arrive in the page as mouseup buttons 3 / 4. A page
+  // that walks its own pages - the dashboard (WorkPage) - claims the buttons:
+  // the default Chromium history navigation is stopped (it still held the
+  // login page, so walking back logged the worker out) and the direction is
+  // handed to the page instead.
+  win.on("app-command", (event, command) => {
+    const direction =
+      command === "browser-backward"
+        ? "back"
+        : command === "browser-forward"
+          ? "forward"
+          : "";
+    if (!direction || !HistoryNavClaimed) return;
+    event.preventDefault();
+    win.webContents.send("AppNavigateHistory", direction);
+  });
 };
 
 // Labels for the right-click menu, following the language chosen in the UI
@@ -3069,7 +3091,27 @@ ipcMain.on("LoadPage", (event, page) => {
   // Broker attachments belong to the page that opened them; a scan window is
   // the document itself and stays until the worker closes it.
   CloseAttachmentWindows(true);
-  win.loadFile(page);
+  // The page being replaced no longer owns the mouse side buttons; the new page
+  // claims them itself if it walks its own pages (the dashboard does).
+  HistoryNavClaimed = false;
+  // A page change starts with no browser history behind it: the app walks its
+  // own pages (the dashboard's tabs, broker history and open windows), so the
+  // login page the window started on can never be walked back into.
+  win
+    .loadFile(page)
+    .then(() => {
+      if (win.isDestroyed()) return;
+      win.webContents.navigationHistory.clear();
+    })
+    .catch(() => {});
+});
+
+// The dashboard (WorkPage) claims the mouse side buttons while it is on screen:
+// the window then stops Chromium's own back/forward and sends the direction to
+// the page (see AppNavigateHistory in renderer/preload.js).
+ipcMain.on("HistoryNavClaim", (event, claimed) => {
+  if (!win || win.isDestroyed() || event.sender !== win.webContents) return;
+  HistoryNavClaimed = claimed !== false;
 });
 
 // ---------------------------------------------------------------------------

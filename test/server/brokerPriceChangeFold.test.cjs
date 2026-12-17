@@ -216,6 +216,10 @@ const fakeRouter = {
 };
 
 const STUBS = {
+  "../db/legacy-upgrades.js": require("../serverStubs.cjs").legacyUpgradesStub(),
+  // The server file is loaded for real; the modules it loads at start-up that
+  // this test does not exercise get the shared harmless stub (test/serverStubs.cjs).
+  "../db/brokerBillingEmails.js": require("../serverStubs.cjs").brokerBillingEmailsStub(),
   express: { Router: () => fakeRouter },
   "./Auth.js": {
     requireAuth: () => noopHandler,

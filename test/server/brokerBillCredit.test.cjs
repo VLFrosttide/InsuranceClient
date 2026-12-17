@@ -49,21 +49,39 @@ function makeConn(state) {
         return [{}];
       }
       if (
-        s.startsWith("SELECT id, Amount, CreditApplied FROM broker_bills") &&
-        s.includes("CreditApplied > Amount")
+        s.startsWith("SELECT id, Amount, CreditApplied, PaymentsApplied FROM broker_bills") &&
+        s.includes("CreditApplied + PaymentsApplied > Amount")
       ) {
         return [
           state.bills
-            .filter((b) => b.BrokerId === Number(p[0]) && b.Status === "open" && b.CreditApplied > b.Amount)
-            .map((b) => ({ id: b.id, Amount: b.Amount, CreditApplied: b.CreditApplied })),
+            .filter(
+              (b) =>
+                b.BrokerId === Number(p[0]) &&
+                b.Status === "open" &&
+                (Number(b.CreditApplied) || 0) + (Number(b.PaymentsApplied) || 0) >
+                  Number(b.Amount)
+            )
+            .map((b) => ({
+              id: b.id,
+              Amount: b.Amount,
+              CreditApplied: b.CreditApplied,
+              PaymentsApplied: b.PaymentsApplied || 0,
+            })),
         ];
       }
-      if (s.startsWith("SELECT id, Amount, CreditApplied FROM broker_bills")) {
+      if (
+        s.startsWith("SELECT id, Amount, CreditApplied, PaymentsApplied FROM broker_bills")
+      ) {
         return [
           state.bills
             .filter((b) => b.BrokerId === Number(p[0]) && b.Status === "open" && b.Amount > 0)
             .sort((a, b) => String(a.PeriodStart).localeCompare(String(b.PeriodStart)) || a.id - b.id)
-            .map((b) => ({ id: b.id, Amount: b.Amount, CreditApplied: b.CreditApplied || 0 })),
+            .map((b) => ({
+              id: b.id,
+              Amount: b.Amount,
+              CreditApplied: b.CreditApplied || 0,
+              PaymentsApplied: b.PaymentsApplied || 0,
+            })),
         ];
       }
       if (s.startsWith("SELECT COALESCE(SUM(Remaining), 0) AS credit")) {

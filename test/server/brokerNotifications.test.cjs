@@ -46,8 +46,21 @@ const BROKERS = {
   5: { Name: "Epsilon", Code: "E5", IsSubBroker: 0, HidePrices: 0, ParentBrokerId: null, CutOff: 0 },
 };
 
-// Broker id -> registered addresses. 1 and 4 share one, to prove the dedupe.
+// Broker id -> WORK addresses (broker_emails). These receive insurance requests
+// and never a notification: they are here to prove they are NOT mailed.
 const EMAILS = [
+  { BrokerId: 1, Email: "accounts@alpha.example" },
+  { BrokerId: 1, Email: "Shared@broker.example" },
+  { BrokerId: 2, Email: "beta@broker.example" },
+  { BrokerId: 3, Email: "gamma@broker.example" },
+  { BrokerId: 4, Email: "shared@broker.example" },
+  { BrokerId: 5, Email: "epsilon@broker.example" },
+];
+
+// Broker id -> BILLING addresses (broker_billing_emails): the only addresses a
+// notification is mailed to (the bi-weekly bill goes there too). 1 and 4 share
+// one, in two spellings, to prove the dedupe.
+const BILLING_EMAILS = [
   { BrokerId: 1, Email: "accounts@alpha.example" },
   { BrokerId: 1, Email: "Shared@broker.example" },
   { BrokerId: 2, Email: "beta@broker.example" },
@@ -118,6 +131,14 @@ function makeDb(options = {}) {
       if (s.includes("FROM broker_emails")) {
         const wanted = Array.isArray(params) ? params : [];
         return [EMAILS.filter((e) => wanted.includes(e.BrokerId))];
+      }
+      if (s.includes("FROM broker_billing_emails")) {
+        const wanted = Array.isArray(params) ? params.map(Number) : [];
+        return [
+          BILLING_EMAILS.filter((e) => wanted.includes(Number(e.BrokerId))).map(
+            (e) => ({ BrokerId: e.BrokerId, Email: e.Email })
+          ),
+        ];
       }
       if (s.startsWith("INSERT INTO broker_notifications")) {
         return [{ insertId: 42, affectedRows: 1 }];
@@ -202,6 +223,9 @@ function makeDb(options = {}) {
 }
 
 const STUBS = {
+  // The real billing-address reader: who a notification is mailed to is exactly
+  // the rule under test here (the fake database answers its query).
+  "./brokerBillingEmails.js": require(serverFile("db", "brokerBillingEmails.js")),
   "../Requests/Brokers.js": {
     // The real helper's rule, reduced to the fixture: a broker sees prices
     // unless priceVisibility says otherwise.
@@ -508,8 +532,8 @@ function usernames(result) {
     ok(/b\.CutOff = 0/.test(sql), "the filter is in the query");
   });
 
-  await check("emails are one per address, across brokers", async () => {
-    // Broker 1 and its sub-broker 4 both registered the same address, in two
+  await check("emails are one per BILLING address, across brokers", async () => {
+    // Broker 1 and its sub-broker 4 both have the same billing address, in two
     // spellings: it must be mailed once, not twice.
     const result = await N.resolveRecipients(makeDb(), {
       brokerIds: [1, 4],
@@ -520,6 +544,25 @@ function usernames(result) {
     eq(result.counts.emails, 2, "the duplicate is dropped");
   });
 
+  await check("a work address is never mailed; the billing address is", async () => {
+    // Broker 2 has a work address (broker_emails) and no billing address: the
+    // work address receives insurance requests, never a notification.
+    const saved = BILLING_EMAILS.splice(0, BILLING_EMAILS.length);
+    BILLING_EMAILS.push({ BrokerId: 1, Email: "Shared@broker.example" });
+    try {
+      const withoutBilling = await N.resolveRecipients(makeDb(), { brokerIds: [2] });
+      eq(withoutBilling.emails, [], "the work address is not used");
+      const withBilling = await N.resolveRecipients(makeDb(), { brokerIds: [1] });
+      eq(
+        withBilling.emails,
+        [{ brokerId: 1, email: "Shared@broker.example" }],
+        "the billing address is"
+      );
+    } finally {
+      BILLING_EMAILS.splice(0, BILLING_EMAILS.length, ...saved);
+    }
+  });
+
   await check("no account means no email and no broker summary", async () => {
     const result = await N.resolveRecipients(makeDb(), { brokerIds: [99] });
     eq(result.counts, { accounts: 0, brokers: 0, emails: 0 }, "nothing");
@@ -528,14 +571,15 @@ function usernames(result) {
 
   await check("a broker with an address but no login is reachable", async () => {
     // Broker 5 was created by the Brokers tab and no login exists for it yet:
-    // it has no account to show a card to, but its address is what a mail needs.
+    // it has no account to show a card to, but its billing address is what a
+    // mail needs.
     const result = await N.resolveRecipients(makeDb(), { brokerIds: [5] });
     eq(result.counts, { accounts: 0, brokers: 1, emails: 1 }, "the row, not a login");
     eq(result.accounts, [], "nobody to show a card to");
     eq(
       result.emails,
       [{ brokerId: 5, email: "epsilon@broker.example" }],
-      "its registered address"
+      "its billing address"
     );
   });
 
@@ -668,7 +712,7 @@ function usernames(result) {
     eq(result.code, "no_recipients", "there is no card to show");
   });
 
-  await check("email with no registered address is refused, not silently skipped", async () => {
+  await check("email with no billing address is refused, not silently skipped", async () => {
     const result = await N.createNotification(makeDb(), {
       title: "T",
       body: "B",
@@ -677,10 +721,11 @@ function usernames(result) {
     });
     eq(result.code, "no_recipients", "nobody at all");
 
-    // A broker whose address list is empty cannot be mailed: the send is
-    // refused with its own code instead of claiming the mail went out.
-    const saved = EMAILS.splice(0, EMAILS.length);
-    EMAILS.push({ BrokerId: 1, Email: "accounts@alpha.example" });
+    // A broker whose billing list is empty cannot be mailed (its work address
+    // does not count): the send is refused with its own code instead of
+    // claiming the mail went out.
+    const saved = BILLING_EMAILS.splice(0, BILLING_EMAILS.length);
+    BILLING_EMAILS.push({ BrokerId: 1, Email: "accounts@alpha.example" });
     try {
       const noAddress = await N.createNotification(makeDb(), {
         title: "T",
@@ -695,9 +740,9 @@ function usernames(result) {
         channels: ["email"],
         brokerIds: [1],
       });
-      ok(!withAddress.error, "a broker with an address still goes out");
+      ok(!withAddress.error, "a broker with a billing address still goes out");
     } finally {
-      EMAILS.splice(0, EMAILS.length, ...saved);
+      BILLING_EMAILS.splice(0, BILLING_EMAILS.length, ...saved);
     }
   });
 

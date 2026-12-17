@@ -142,5 +142,23 @@ check("the figures above the table follow the day too", () => {
   }
 });
 
+check("the Brokers tab is for admins only", () => {
+  const from = src.indexOf("const NAV_DEFS = {");
+  if (from < 0) throw new Error("NAV_DEFS not found");
+  const nav = src.slice(from);
+  const admin = nav.slice(0, nav.indexOf("  2: ["));
+  const worker = nav.slice(nav.indexOf("  2: ["), nav.indexOf("  3: ["));
+  const client = nav.slice(nav.indexOf("  3: ["));
+  if (!/\{ key: "nav\.brokers", load: brokersView \}/.test(admin)) {
+    throw new Error("the admin keeps the Brokers tab");
+  }
+  if (/nav\.brokers|brokersView/.test(worker)) {
+    throw new Error("employees must not get the Brokers tab");
+  }
+  if (/nav\.brokers|brokersView/.test(client)) {
+    throw new Error("broker accounts do not have it either");
+  }
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

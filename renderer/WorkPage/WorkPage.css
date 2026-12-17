@@ -282,6 +282,8 @@ body {
 #Content {
   padding: 22px;
   flex: 1;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .stat-grid {
@@ -937,6 +939,8 @@ tr.table-filtered-out {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .brokers-hero {
@@ -1008,7 +1012,9 @@ button.brokers-add:hover {
    stat cards elsewhere; a figure that needs attention turns red-tinted. */
 .brokers-kpis {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  /* min(...) keeps a single card inside a window narrower than it: the cards
+     shrink with the strip instead of spilling sideways. */
+  grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr));
   gap: 10px;
 }
 .brokers-kpi {
@@ -1045,15 +1051,38 @@ button.brokers-add:hover {
   color: #ffb6c1;
 }
 
+/* A table wrapped by sortableTable stays inside its column: the wrapper is the
+   scroll box, so a wide table scrolls sideways on its own instead of pushing
+   the page (or running past the card border around it). */
+.sortable-table {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
 /* The list card. The table keeps its own row/cell colours (app.css); this only
-   rounds the corners, calms the header and gives the rows room to breathe. */
+   rounds the corners, calms the header and gives the rows room to breathe.
+   The card is also the table's box: a table wider than the window shrinks by
+   wrapping its cells (rows get taller), and only when it still cannot fit (a
+   very narrow window) does the CARD scroll sideways - so the table and its card
+   can never spill past each other. */
 .brokers-table-card {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
   padding: 4px;
   border: 1px solid var(--panel-border);
   border-radius: 12px;
   background: var(--panel);
 }
+.brokers-table-card .sortable-table {
+  min-width: 0;
+  max-width: 100%;
+}
 .brokers-table-card table {
+  /* Wrapping keeps the table inside the card down to a sane width; below that
+     the card scrolls sideways rather than squashing the columns to nothing. */
+  min-width: 680px;
   border-radius: 9px;
   background: transparent;
 }
@@ -1063,13 +1092,28 @@ button.brokers-add:hover {
   font-weight: 600;
   letter-spacing: 0.05em;
   text-transform: uppercase;
+  /* Long headers ("Payments during the period") wrap onto more lines instead
+     of holding the table wide. */
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .brokers-table-card td {
   padding: 10px 12px;
   vertical-align: middle;
+  /* Cell contents wrap too: a narrow window makes the rows thicker rather
+     than pushing the table past the card. */
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
-/* The name filter is typed input, not a label: it keeps its own case. */
+/* The row's buttons (Pay, Skip cutoff / Turn on cutoff, Manage, ...) drop onto
+   a second line when the actions column gets tight. */
+.brokers-table-card .row.actions {
+  flex-wrap: wrap;
+}
+/* The name filter is typed input, not a label: it keeps its own case. Its floor
+   is kept low so the Name column does not hold the Bills/Brokers row wide. */
 .brokers-table-card .table-header-filter-input {
+  min-width: 70px;
   font-size: 12px;
   letter-spacing: 0;
   text-transform: none;
@@ -1475,6 +1519,24 @@ td.broker-balance {
   font-size: 12px;
   word-break: break-all;
   user-select: all;
+}
+/* The edit form for one key, shown between the keys table and the issue form:
+   what an existing key may do can be trimmed without issuing a new one. */
+.api-key-edit-box {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  background: rgba(79, 140, 255, 0.06);
+}
+.api-key-edit-box h4 {
+  margin: 0 0 4px 0;
+}
+.api-key-edit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
 }
 /* Scope toggles: long API identifiers, so the pills use the mono face. */
 .api-scope-list {
@@ -4075,6 +4137,8 @@ input[type="file"].hidden {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-width: 0;
+  max-width: 100%;
 }
 .bills-note {
   margin: 0;
@@ -4083,17 +4147,43 @@ input[type="file"].hidden {
   margin: 8px 0 0;
 }
 .bills-bill-select {
-  min-width: 200px;
-  max-width: 260px;
+  /* Sized by its cell, not by its longest option: the column shrinks with the
+     table instead of holding it wide. The cap is kept low so the row's other
+     columns (figures, status, actions) fit beside it on one line; the opened
+     list still shows every option in full. */
+  width: 100%;
+  min-width: 0;
+  max-width: 170px;
   padding: 4px 6px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
-.bills-breakdown-cell {
-  display: inline-block;
-  max-width: 320px;
-  font-size: 12px;
-  line-height: 1.35;
-  color: var(--muted);
+/* Colour coding on the broker NAME in the Bills table (not the whole row):
+   light blue = cut-off skipped, light green = grace still running,
+   reddish pink = grace ends today / has ended (will be cut off). */
+.bills-name-cell {
+  padding: 2px 8px;
+  border-radius: 6px;
+}
+/* The name is a link (opens the broker history): keep the colour code of the
+   Bills table instead of the generic link colour, and use the accent on hover. */
+.bills-name-cell button.broker-name-link {
+  color: inherit;
+}
+.bills-name-cell button.broker-name-link:hover {
+  color: var(--accent);
+}
+.bills-name-cell.bills-name-safe {
+  background: rgba(63, 185, 80, 0.16);
+  color: #c9f2c9;
+}
+.bills-name-cell.bills-name-skipped {
+  background: rgba(79, 140, 255, 0.2);
+  color: #cfe1ff;
+}
+.bills-name-cell.bills-name-cutoff {
+  background: rgba(229, 83, 75, 0.22);
+  color: #ffc2bd;
 }
 /* The selected bill's running account, calculated like the website's bills
    table: the brought-forward balance (owed negative, credit positive), the
@@ -4108,26 +4198,52 @@ input[type="file"].hidden {
 .bill-total {
   font-weight: 600;
 }
-.bills-carried-owed,
-.bills-payable.neg {
+/* Total is credit-positive / debt-negative: green when credit overflows into
+   the next bill or the balance is 0, red when the bill still owes. */
+.bill-total.bills-total-credit,
+.bill-total.bills-total-zero {
+  color: #c9f2c9;
+}
+.bill-total.bills-total-debt {
+  color: #ff8a80;
+}
+.bills-carried-owed {
   color: var(--warning);
   font-weight: 600;
+}
+/* Anything still left to pay stands out in red and bold; a settled bill (0) does not. */
+.bills-payable.neg {
+  color: #ff8a80;
+  font-weight: 700;
 }
 .bills-carried-credit,
 .bills-payable.pos {
   color: var(--success);
   font-weight: 600;
 }
-/* Status chip (same state names as the website's bills table). */
+/* The status pill is centred in its cell: the chip text was already centred,
+   but a short pill ("Open") still sat against the left edge of the column. */
+.bills-status-cell {
+  display: flex;
+  justify-content: center;
+}
+/* Status chip (same state names as the website's bills table). The text may
+   wrap inside the pill ("Included in a later bill"), so a long status never
+   keeps the column - and the table - wide. */
 .bills-status {
   display: inline-block;
+  max-width: 100%;
   padding: 1px 8px;
   border: 1px solid transparent;
   border-radius: 999px;
   font-size: 11px;
   font-weight: 600;
   line-height: 1.6;
-  white-space: nowrap;
+  /* Wrapped lines stay centred inside the pill (the pill itself is centred in
+     its cell by .bills-status-cell). */
+  text-align: center;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 .bills-status.is-open {
   border-color: rgba(79, 140, 255, 0.4);

@@ -169,6 +169,16 @@ check("the handed-over list names the pool of each hand-over", () => {
   );
 });
 
+check("the handed-over list shows who recorded each hand-over", () => {
+  const table = between("const handoversTable = sortableTable(", "handoverSection =");
+  ok(
+    /key: "Username",\s*label: t\("author"\),\s*format: \(v\) => v \|\| "[^"]+",/.test(
+      table
+    ),
+    "an Author column (the hand-over's Username), with a placeholder when empty"
+  );
+});
+
 check("the statistics keep the two cash pools apart", () => {
   const card = between('if (isAdmin && data.handoverStats) {', "// Daily report");
   ok(card.includes("stats.cash.handedOverFromDrawer"), "handed over from the drawer");

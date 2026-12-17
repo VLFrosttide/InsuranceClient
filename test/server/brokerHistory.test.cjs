@@ -562,6 +562,7 @@ const STUBS = {
   // formula reads ONLY these rows for money the broker paid.
   "../db/brokerPayments.js": {
     ensureBrokerPaymentsTable: async () => {},
+    backfillBrokerPayments: async () => 0,
     sumBrokerPayments: async (_conn, brokerId) => {
       const rows = db.payments.filter(
         (p) =>

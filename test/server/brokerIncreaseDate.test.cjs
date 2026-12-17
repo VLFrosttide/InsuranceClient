@@ -161,7 +161,16 @@ const brokerRouter = {
 };
 
 const BROKER_STUBS = {
+  "../db/legacy-upgrades.js": require("../serverStubs.cjs").legacyUpgradesStub(),
   express: { Router: () => brokerRouter },
+  // The server file is loaded for real; the modules it loads at start-up that
+  // this test does not exercise get the shared harmless stub (test/serverStubs.cjs).
+  "../db/brokerBillingEmails.js": require("../serverStubs.cjs").brokerBillingEmailsStub(),
+  // The top-up route re-evaluates the automatic cut-off after recording the
+  // money; the cut-off itself is not what this test is about.
+  "./BrokerCutOff.js": {
+    evaluateBrokerCutOff: async () => ({ changed: false, cutOff: false }),
+  },
   "./Auth.js": {
     requireAuth: () => (req, res, next) => next(),
     requireRole: () => (req, res, next) => next(),

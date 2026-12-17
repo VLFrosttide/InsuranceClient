@@ -14,7 +14,10 @@ simply repeated for the next bill.
 The Bills tab shows the selected bill as a running account, calculated the same
 way as the website's bills table (`InsuranceWebsite/dashboard.js` `billFigures`):
 
-- **Period** — the bill's `periodStart – periodEnd`.
+- **Period** — the bill's `periodStart – periodEnd`, shortened to
+  `15–31.12.2026` / `01–14.01.2027` (the ending day carries the month and year;
+  a range crossing a month keeps the starting month and one crossing a year
+  keeps both years).
 - **Prev. period** (`carried`) — the balance brought over from the previous
   period, from the period's opening/closing balance in the broker history
   (`GET /brokers/:id/history?since=<periodStart>&until=<day after periodEnd>&page=1&pageSize=1`):
@@ -24,14 +27,25 @@ way as the website's bills table (`InsuranceWebsite/dashboard.js` `billFigures`)
   period-end-debt bills, whose amount already nets everything).
 - **Owed for period** — `total − carried` = `charges − refund`.
 - **Total** — the two summed: `carried + (charges − refund)` (equals
-  `closing + paid` when the ledger is present).
+  `closing + paid` when the ledger is present). Shown credit-positive /
+  debt-negative: a positive figure (`+28.00`, very light green) is credit
+  overflowing into the next bill, a negative figure (`-159.00`, red) is still
+  owed, and `0.00` is settled (very light green).
 - **Payments during the period** (`paid`) — movements of type `increase` or
   `handover` whose local `CreatedAt` day falls inside `[periodStart, periodEnd]`,
-  read from every page of `GET /brokers/:id/history`.
+  read from every page of `GET /brokers/:id/history`, **plus the handover credit
+  applied to the bill** (`creditApplied`). A hand-over already counted in the
+  period is not counted twice; the carried balance still uses only the period's
+  own movements.
 - **Left to pay** (`payable`) — closed bill: 0. Open, not adjusted:
-  `max(0, closing − creditApplied)`. Open, admin-adjusted:
-  `max(0, amount − creditApplied − (nets ? 0 : paid))`. No ledger:
-  `max(0, amount + carried − creditApplied − (nets ? 0 : paid))`.
+  `max(0, total − paid)` where `paid` is the deduplicated payments figure
+  above (the period's payments plus the handover credit applied, a hand-over
+  never counted as both). Open, admin-adjusted: `max(0, amount − paid)` (or
+  `amount − creditApplied` for a bill that already nets its period's
+  payments). No ledger: `max(0, amount + carried − paid)`. A hand-over made
+  inside the period is a payment of the period **and** the credit applied to
+  the bill, so subtracting the two separately would show a bill that still owes
+  money as covered.
 - **Status** — `Paid`, `Included in a later bill`, `Check with the office`
   (amount above charges + stored carried), `Covered by credit`,
   `Covered by payments`, `Partly covered`, `Adjusted`, `Open` — the website's
@@ -42,8 +56,26 @@ view, at most 4 at a time, cached for the view); a failure falls back to the
 bill's own figures exactly like the website. The **detail columns** (Prev.
 period, Owed for period, Total, Payments during the period) are admins only:
 the server sends an employee the final sum only (no charges, no credit and no
-balance history), so an employee sees Period, **Left to pay** (the bill's
-outstanding amount), Status, the 72-hour window and the actions.
+balance history), so they see Period, **Left to pay** (the bill's outstanding
+amount), Status and the actions.
+
+The table has no Bill-count, 72-hour-window, Handover-credit or
+Quick-breakdown column (the admin quick breakdown and the handover-credit
+payment method remain in the Pay dialog). Handover credit shows in **Payments
+during the period** as it is applied to the bill. The table is sortable by **ID**,
+**Prev. period**, **Owed for period**, **Total**, **Payments during the period**,
+**Left to pay** and **Status**; the **Name** header is a filter input with
+"Name" as its placeholder. The broker **name** is colour-coded (never the whole
+row, and no name pills): **light blue** — a bill's cut-off was skipped;
+**reddish pink** — the broker is cut off or a bill's grace ends today / has
+ended (`dueBy <= today`, or `cutOffFrom <= today` when `dueBy` is missing), so
+it will be cut off; **light green** — grace time is still left, or the selected
+bill's figures show nothing left to pay (`payable` 0: covered by credit /
+payments). A bill with nothing left to pay never counts as a cut-off threat
+(an actually latched cut-off, `row.cutOff`, still shows pink), and the name is
+repainted when the bill's figures arrive or the bill is switched. Clicking the
+broker's name opens its balance history (for users allowed to see the balance;
+an employee's name stays plain text).
 
 ## Permissions (enforced by the server)
 
@@ -82,13 +114,43 @@ sub-broker's bill goes to its main broker.
 - `POST /brokers/:id/handover` (Brokers tab) also creates bill credit and spends
   it on the oldest open bill (it has no bill in mind), so a handover recorded
   anywhere settles the oldest bill automatically.
+- `PUT /brokers/:id/payments/:paymentId/bill` (admin) — body `{ billId }`: the
+  bill the payment settles, or `null`/empty to take it off the bill. The server
+  stores `BillId` on the payment and its billing period follows that bill
+  (`BillingPeriodStart/End`), so the Profits report counts the money in the
+  bill's period whatever day it was paid on; disconnecting puts the period back
+  to the payment's own day. The amount, the broker's balance and the bill's
+  `Amount` never change. The connection **does** record the money on the bill:
+  `reconcilePayments` (`db/brokerBills.js`) puts the broker's live payments on
+  its open bills as `PaymentsApplied`, so a bill whose payment covers it shows
+  nothing left to pay, leaves the unpaid list and cannot cut the broker off —
+  and disconnecting gives the money back (a re-evaluation of the automatic
+  cut-off runs right after the link). A payment of another broker or a
+  soft-deleted one, or a bill of another broker, is 404.
+  In the UI the **Bill** column of every list that shows a broker payment — the
+  Brokers tab balance history, the Current cash day ledger and the Cash from
+  brokers table — names the connected bill (`#12 · 15–31.12.2026`) or, for an
+  admin, offers **Connect to bill**; clicking it opens the picker (or
+  **No bill**). Everyone else only reads the label. In the Bills tab a payment
+  connected to a bill counts for **that bill only**, whatever its day — never
+  for another bill by its date. A payment bigger than the bill it is connected
+  to leaves a leftover, and the leftover spills like handover credit: it covers
+  the **oldest bill still owing** first, then the next one, until the money is
+  used up (it may spill backwards to an older bill or forwards to a newer one).
+  A bill's need is its amount less the handover credit already applied to it
+  (`creditApplied`), so credit and leftover payments work together.
 - `POST /brokers/:id/bills/:billId/skip-cutoff` — roles 1 & 2. Body
   `{ skip?: true|false }` (default true). Marks **this one bill** as `cutOffSkipped`
   and re-evaluates the broker's cut-off right away: the bill stays `open`, can
   still be paid later, and the automatic block is not latched for it. The flag
   lives on the bill only — the next bill is created with the flag off and blocks
   normally, so it has to be skipped again if wanted. A `paid`/`carried` bill
-  cannot be skipped (400).
+  cannot be skipped (400). In the Bills tab a bill with the flag shows a
+  "cut-off skipped" tag (on the bill and on the broker) and its **Skip cutoff**
+  button becomes **Turn on cutoff**, which sends `{ skip: false }` to restore
+  the automatic cut-off. Both directions patch the one row in place — the tab
+  is not re-rendered. The button is **admin-only**: an employee pays the bill
+  but the Bills tab offers them no cutoff control.
 - `POST /brokers/bills/send-negative` (admin) — one-off batch: creates the
   period bill for every live broker whose balance at the end of `asOf` was
   negative, and mails it (Excel list of the period's insurances) to billing
@@ -108,6 +170,9 @@ payment row (`broker_payments.BillId`, `BillingPeriodStart`, `BillingPeriodEnd`)
   counted in its own period);
 - a payment recorded outside a bill (a manual increase or hand-over on the
   Brokers tab) belongs to the period **of its own day**;
+- an admin may connect any payment to one of the broker's bills
+  (`PUT /brokers/:id/payments/:paymentId/bill`): it then carries that bill's
+  period (`BillId` + `BillingPeriodStart/End`) until it is disconnected;
 - payments written before this existed get the period of their day once
   (`fillPaymentPeriods`).
 
@@ -127,27 +192,50 @@ the broker is blocked from 18 Dec 00:00 (no new email cards, broker requests or
 broker-client requests). The Bills tab shows the due/cut-off dates and the mail
 says "within 72 hours — by …".
 
+The automatic block latches only for an open bill that still has something to
+pay (`outstanding = Amount − CreditApplied − PaymentsApplied > 0`, not skipped,
+not waived by a restore). Payments recorded on the Brokers tab (`POST
+/brokers/:id/increase` / `handover`), connected to a bill or dated inside its
+period, and the handover credit all count; both payment routes re-evaluate the
+cut-off immediately, and the 4-hourly sweep settles/releases the rest.
+
 ## Data model
 
 - `broker_bill_credits` — one row per handover credit (`Amount`, `Remaining`,
   broker, reason, author, created time). No backfill for handovers recorded
   before this feature.
 - `broker_bills.CreditApplied` — handover credit already applied to the bill.
-  `outstanding = Amount − CreditApplied` (never below 0) is what totals, the
-  cut-off check and the UI use. A bill becomes `paid` only when its outstanding
-  reaches 0.
+  `broker_bills.PaymentsApplied` — money of the broker's payments recorded on
+  the bill: a payment connected to it (`broker_payments.BillId`, whatever the
+  day) or the leftover of a bigger payment that spilled onto it (oldest bill
+  still owing first, then the next). A top-up dated inside a bill's period also
+  counts, but only on a charges-based bill — a period-end-debt bill already
+  nets the period's payments inside its `Amount`, so they are not taken off
+  twice. `reconcilePayments` recomputes `PaymentsApplied` on every bills read
+  (idempotent and reversible; `Status` is not changed — the pay route alone
+  marks a bill `paid`). `outstanding = Amount − CreditApplied − PaymentsApplied`
+  (never below 0) is what totals, the cut-off check and the UI use. A bill with
+  nothing left to pay — by credit **or** by payments — is never owed and never
+  latches the automatic cut-off (`Requests/BrokerCutOff.js`). The cut-off check
+  reads that outstanding, never the raw `Amount`.
 - `broker_bills.CutOffSkipped` — the one-time "Skip cutoff" flag for that bill
   only (`Requests/BrokerCutOff.js` ignores a bill with this flag when deciding
   the automatic block). New bills start at 0.
-- **No carry-over.** A new bill asks for its own period only
-  (`Amount = Charges − Refund`); earlier open bills are **not** folded into it
-  and stay `open` with their own amounts. `CarriedOver` / `CarriedIntoBillId`
-  and the `carried` status only remain for bills written by the older model.
+- **Carry-over.** A bill asks for the broker's whole debt at the end of its
+  period (`Amount = max(0, −balance at the end of PeriodEnd)` — the balance
+  already nets every payment the broker made). An earlier bill that is still
+  open is therefore folded into the new one: it is marked `carried` and points
+  at the new bill (`CarriedIntoBillId`), so the same debt can never be paid
+  twice — a broker has one payable bill at a time. A `carried` bill is not owed
+  and never blocks the cut-off; `CarriedOver` is the balance owed when the
+  period started (information only).
 - Spending credit settles at most **one bill** per call: the selected bill, or
-  the oldest open one when no bill was named (a handover on the Brokers tab).
-  Leftover credit remains available for the next call/bill. If an annulment
-  lowers a bill below its applied credit, the overflow returns to the credit
-  pool.
+  the oldest open one when no bill was named. A handover recorded on the
+  Brokers tab (`POST /brokers/:id/handover`) keeps going: its credit is spent on
+  the open bills oldest-first until it is used up, and the automatic cut-off is
+  re-evaluated right away. Leftover credit with no open bill remains available
+  for the next call/bill. If an annulment lowers a bill below its applied
+  credit, the overflow returns to the credit pool.
 - New bills store `Breakdown.byDuration` (`[{ duration, count, annulled, sum }]`)
   used by the quick breakdown and the email/Excel. Existing bills are not
   backfilled.

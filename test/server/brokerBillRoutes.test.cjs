@@ -42,7 +42,9 @@ const routes = [];
 const fakeRouter = {
   get: (...args) => routes.push({ method: "get", path: args[0], handler: args[args.length - 1] }),
   post: (...args) => routes.push({ method: "post", path: args[0], handler: args[args.length - 1] }),
+  put: (...args) => routes.push({ method: "put", path: args[0], handler: args[args.length - 1] }),
   patch: (...args) => routes.push({ method: "patch", path: args[0], handler: args[args.length - 1] }),
+  delete: (...args) => routes.push({ method: "delete", path: args[0], handler: args[args.length - 1] }),
 };
 
 const state = {

@@ -23,6 +23,21 @@ contextBridge.exposeInMainWorld("bridge", {
   LoadNewPage: (page) => {
     ipcRenderer.send("LoadPage", page);
   },
+  // ---------------------------------------------------------------------------
+  // Mouse side buttons (back / forward). The dashboard walks its own pages and
+  // claims the buttons with ClaimHistoryNavigation: while it owns them the main
+  // process stops Chromium's browser history (which still holds the login page)
+  // and sends the direction here instead. OnNavigateHistory returns an
+  // unsubscribe function.
+  // ---------------------------------------------------------------------------
+  ClaimHistoryNavigation: (claimed) => {
+    ipcRenderer.send("HistoryNavClaim", claimed !== false);
+  },
+  OnNavigateHistory: (callback) => {
+    const listener = (event, direction) => callback(direction);
+    ipcRenderer.on("AppNavigateHistory", listener);
+    return () => ipcRenderer.removeListener("AppNavigateHistory", listener);
+  },
   PrintImage: (dataUrl) => {
     return ipcRenderer.invoke("PrintImage", dataUrl);
   },

@@ -104,6 +104,8 @@ async function query(sql, params = []) {
   if (s.startsWith("SELECT BrokerId, Email FROM broker_emails")) {
     return [db.broker_emails.slice()];
   }
+  // Billing addresses (bills + notification emails): none in these fixtures.
+  if (s.includes("FROM broker_billing_emails")) return [[]];
   if (s.startsWith("SELECT COUNT(*) AS n FROM insurance WHERE BrokerId = ?")) {
     const n = db.insurance.filter((i) => i.BrokerId === Number(p[0])).length;
     return [[{ n }]];
@@ -348,6 +350,10 @@ const fakeRouter = {
 };
 
 const STUBS = {
+  "../db/legacy-upgrades.js": require("../serverStubs.cjs").legacyUpgradesStub(),
+  // The server file is loaded for real; the modules it loads at start-up that
+  // this test does not exercise get the shared harmless stub (test/serverStubs.cjs).
+  "../db/brokerBillingEmails.js": require("../serverStubs.cjs").brokerBillingEmailsStub(),
   express: { Router: () => fakeRouter },
   "./Auth.js": {
     requireAuth: () => (req, res, next) => next(),

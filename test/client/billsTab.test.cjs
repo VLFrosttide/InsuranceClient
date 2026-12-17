@@ -68,6 +68,7 @@ const TEMPLATES = {
   "bills.dueWithCut": "by {due} 23:59 · blocked from {cut} 00:00",
   "bills.dueBy": "by {due} 23:59",
   "bills.cutFrom": "blocked from {cut} 00:00",
+  "bills.cutOffSkippedTag": "cut-off skipped",
 };
 
 const CTX = {
@@ -87,13 +88,22 @@ vm.runInContext(
     "function billsDueText(",
     "function billsOldestBill(",
     "function billByIdOf(",
+    "function billsBillOptionLabel(",
+    "function billsHasSkippedCutOff(",
+    "function billsRowState(",
+    "function billsNameClass(",
+    "function billsRowSignature(",
     "function billsRound(",
     "function billCreditApplied(",
     "function billNetsPeriodPayments(",
+    "function billsDatePayments(",
     "function billsPeriodPayments(",
+    "function billsPeriodHandoverPayments(",
     "function billsFigures(",
     "function billStatusChip(",
+    "function billStatusSortRank(",
     "function billsCarriedCell(",
+    "function billsTotalCell(",
     "function billsBreakdownLines(",
     "function billsBreakdownText(",
     "function billsPayPayload(",
@@ -108,13 +118,21 @@ const {
   billsDueText,
   billsOldestBill,
   billByIdOf,
+  billsBillOptionLabel,
+  billsHasSkippedCutOff,
+  billsRowState,
+  billsNameClass,
+  billsRowSignature,
   billsRound,
   billCreditApplied,
   billNetsPeriodPayments,
   billsPeriodPayments,
+  billsPeriodHandoverPayments,
   billsFigures,
   billStatusChip,
+  billStatusSortRank,
   billsCarriedCell,
+  billsTotalCell,
   billsBreakdownLines,
   billsBreakdownText,
   billsPayPayload,
@@ -122,11 +140,26 @@ const {
 
 console.log("Bills tab - helpers, roles and wiring");
 
-check("a bill period is shown as dd-mm-yyyy – dd-mm-yyyy", () => {
+check("a bill period is shortened to 15–31.12.2026 / 01–14.01.2027", () => {
   eq(
     billPeriodLabel({ periodStart: "2026-12-01", periodEnd: "2026-12-14" }),
-    "01-12-2026 – 14-12-2026",
-    "period label"
+    "01–14.12.2026",
+    "first half of the month"
+  );
+  eq(
+    billPeriodLabel({ periodStart: "2026-12-15", periodEnd: "2026-12-31" }),
+    "15–31.12.2026",
+    "second half of the month"
+  );
+  eq(
+    billPeriodLabel({ periodStart: "2027-01-01", periodEnd: "2027-01-14" }),
+    "01–14.01.2027",
+    "new year"
+  );
+  eq(
+    billPeriodLabel({ periodStart: "2026-12-26", periodEnd: "2027-01-08" }),
+    "26.12.2026–08.01.2027",
+    "crosses a year"
   );
 });
 
@@ -314,6 +347,43 @@ check("the carried balance is signed like the website", () => {
   eq(billsCarriedCell({ carried: 0 }), { text: "—", cls: "", hintKey: "" }, "nothing");
 });
 
+check("the total is credit-positive and debt-negative", () => {
+  // 187 credit from before, 159 owed this period -> 28 credit overflows.
+  const figs = billsFigures(
+    {
+      id: 30,
+      status: "open",
+      periodStart: "2026-12-01",
+      periodEnd: "2026-12-14",
+      charges: 159,
+      refund: 0,
+      carriedOver: 0,
+      amount: 159,
+      creditApplied: 0,
+    },
+    { payments: [], ledger: { opening: 0, closing: -28 } }
+  );
+  eq(billsCarriedCell(figs).text, "+187.00", "prev period shows the 187 credit");
+  eq(figs.periodOwed, 159, "this period's charges");
+  eq(figs.total, -28, "net: 28 credit left over");
+  eq(
+    billsTotalCell(figs),
+    { text: "+28.00", cls: "bills-total-credit" },
+    "total is positive when credit exceeds the bill"
+  );
+  eq(figs.payable, 0, "nothing left to pay");
+  eq(
+    billsTotalCell({ total: 159 }),
+    { text: "-159.00", cls: "bills-total-debt" },
+    "total is negative when the bill still owes"
+  );
+  eq(
+    billsTotalCell({ total: 0 }),
+    { text: "0.00", cls: "bills-total-zero" },
+    "settled is 0"
+  );
+});
+
 check("the admin quick breakdown lists durations, annuls and credits", () => {
   const lines = billsBreakdownLines({
     byDuration: [
@@ -394,7 +464,10 @@ check("the Bills tab is in the nav for admins and employees, but not brokers", (
 
 check("the view reads the unpaid endpoint and live-refreshes", () => {
   ok(source.includes('api("/brokers/bills/unpaid")'), "GET /brokers/bills/unpaid");
-  ok(source.includes("refreshActiveBrokersView = () => billsView();"), "live refresh");
+  ok(
+    source.includes("refreshActiveBrokersView = () => refreshBillsRows();"),
+    "live refresh patches the rows in place"
+  );
   ok(source.includes('view.dataset.brokersView = "bills"'), "marks the view for pushes");
   ok(
     source.includes("/brokers/${row.brokerId}/bills/${bill.id}/pay"),
@@ -402,24 +475,381 @@ check("the view reads the unpaid endpoint and live-refreshes", () => {
   );
 });
 
-check("the Skip cutoff button targets one selected bill only", () => {
+check("the Skip cutoff button targets one selected bill only and toggles it back on", () => {
   ok(source.includes("async function skipBillCutOff("), "skip helper exists");
   ok(
     source.includes("/brokers/${row.brokerId}/bills/${bill.id}/skip-cutoff"),
     "skip endpoint"
   );
-  ok(source.includes('label: t("bills.skipCutoff")'), "button label");
   ok(
-    source.includes('body: JSON.stringify({ skip: true })'),
-    "sends skip: true for the selected bill"
+    source.includes(
+      'label: t(skipped ? "bills.turnOnCutoff" : "bills.skipCutoff")'
+    ),
+    "button label flips between Skip cutoff and Turn on cutoff"
+  );
+  ok(
+    source.includes("body: JSON.stringify({ skip: !turnOn })"),
+    "sends skip true/false for the selected bill"
+  );
+  const start = source.indexOf("async function skipBillCutOff(");
+  const end = source.indexOf("function billsPayForm(", start);
+  const block = source.slice(start, end);
+  ok(!block.includes("billsView()"), "skip no longer re-renders the whole tab");
+  ok(!block.includes("appConfirm"), "no confirmation dialog for cutoff changes");
+  ok(block.includes("onSaved("), "the row is patched from the answer");
+  ok(
+    source.includes("const applyCutOffChange = (row, bill, data, skipped) =>"),
+    "one row is patched in place"
+  );
+  ok(source.includes("billsNameClass"), "names are colour-coded");
+  ok(
+    source.includes("bills-name-cutoff") && source.includes("bills-name-skipped"),
+    "pink and blue name classes exist"
+  );
+  ok(
+    source.includes("paintNameColour(row)"),
+    "the name colour is patched in place"
+  );
+  ok(
+    !source.includes('class: "broker-tag is-skipcutoff"'),
+    "no pill under the name"
   );
 });
 
-check("the breakdown is rendered for admins only", () => {
+check("the Skip cutoff button is offered to admins only", () => {
+  const viewStart = source.indexOf("async function billsView()");
+  const viewEnd = source.indexOf("async function skipBillCutOff(", viewStart);
+  const view = source.slice(viewStart, viewEnd);
   ok(
-    source.includes("// Quick breakdown column: ADMINS ONLY."),
-    "the column is commented as admin-only"
+    /const isAdmin = userRole === "1";/.test(view),
+    "isAdmin is the admin role"
   );
+  const rowStart = view.indexOf("const rowActions = (row) => {");
+  const rowEnd = view.indexOf("const tableHolder = el(", rowStart);
+  ok(rowStart >= 0 && rowEnd > rowStart, "the row actions exist");
+  const rowActions = view.slice(rowStart, rowEnd);
+  const gate = rowActions.indexOf("if (isAdmin) {");
+  const skipAt = rowActions.indexOf("bills.skipCutoff");
+  ok(gate >= 0, "the cutoff action is admin-gated");
+  ok(
+    skipAt > gate && skipAt > 0,
+    "the Skip cutoff / Turn on cutoff button sits inside the admin-only branch"
+  );
+  const payAt = rowActions.indexOf('label: t("bills.pay")');
+  ok(payAt >= 0 && payAt < gate, "Pay stays available to employees");
+  ok(
+    !rowActions.slice(0, gate).includes("skipButton"),
+    "nothing of the cutoff button is built for an employee"
+  );
+});
+
+check("a skipped bill is marked in the dropdown and on the broker", () => {
+  const bill = {
+    periodStart: "2026-12-01",
+    periodEnd: "2026-12-14",
+    amount: 100,
+    outstanding: 100,
+    cutOffSkipped: true,
+  };
+  ok(billsBillOptionLabel(bill).includes("cut-off skipped"), "option marker");
+  eq(
+    billsBillOptionLabel({ ...bill, cutOffSkipped: false }),
+    "01–14.12.2026 — 100.00",
+    "plain label"
+  );
+  eq(
+    billsHasSkippedCutOff({
+      bills: [{ id: 1, cutOffSkipped: false }, { id: 2, cutOffSkipped: true }],
+    }),
+    true,
+    "any skipped bill marks the broker"
+  );
+  eq(billsHasSkippedCutOff({ bills: [{ id: 1 }] }), false, "no skip");
+});
+
+check("the live refresh tells a cut-off change from a real balance change", () => {
+  const row = {
+    brokerId: 1,
+    name: "Alpha",
+    code: "A1",
+    creditAvailable: 0,
+    outstanding: 100,
+    billCount: 1,
+    oldestBillId: 10,
+    cutOff: true,
+    bills: [
+      {
+        id: 10,
+        periodStart: "2026-12-01",
+        periodEnd: "2026-12-14",
+        status: "open",
+        amount: 100,
+        creditApplied: 0,
+        outstanding: 100,
+        cutOffSkipped: false,
+      },
+    ],
+  };
+  const skipped = {
+    ...row,
+    cutOff: false,
+    bills: [{ ...row.bills[0], cutOffSkipped: true }],
+  };
+  eq(billsRowSignature(row), billsRowSignature(skipped), "only the cut-off state moved");
+  const paid = {
+    ...row,
+    outstanding: 0,
+    bills: [{ ...row.bills[0], status: "paid", amount: 0, outstanding: 0 }],
+  };
+  ok(billsRowSignature(row) !== billsRowSignature(paid), "a paid bill needs a rebuild");
+});
+
+check("handover credit flows into Payments during the period", () => {
+  // Bill for 1-14 Nov: 980 charges. 100 was paid in cash during the period and
+  // 300 of handover credit was applied to the bill afterwards (hand-over money
+  // taken outside the period). Payments during the period shows 400.
+  const bill = {
+    id: 21,
+    status: "open",
+    periodStart: "2026-11-01",
+    periodEnd: "2026-11-14",
+    charges: 980,
+    refund: 0,
+    carriedOver: 0,
+    amount: 980,
+    creditApplied: 300,
+  };
+  const payments = [
+    { id: 1, Type: "increase", Amount: 100, CreatedAt: "2026-11-05 10:00:00" },
+    { id: 2, Type: "handover", Amount: 700, CreatedAt: "2026-11-20 10:00:00" },
+  ];
+  eq(billsPeriodPayments(payments, bill), 100, "only the in-period movement");
+  eq(billsPeriodHandoverPayments(payments, bill), 0, "no hand-over in period");
+  const figs = billsFigures(bill, { payments, ledger: { opening: 0, closing: 880 } });
+  eq(figs.paid, 400, "100 cash + 300 handover credit");
+  eq(figs.carried, 0, "carried still uses the period's own payments");
+  eq(figs.payable, 580, "closing 880 - credit 300");
+
+  // A hand-over paid inside the period is not counted twice with its credit.
+  const same = billsFigures(
+    { ...bill, creditApplied: 500 },
+    {
+      payments: [
+        { id: 3, Type: "handover", Amount: 500, CreatedAt: "2026-11-10 09:00:00" },
+      ],
+      ledger: { opening: 0, closing: 480 },
+    }
+  );
+  eq(same.paid, 500, "hand-over in period counted once");
+});
+
+check("broker names are colour-coded by their cut-off state", () => {
+  const today = "2026-12-17";
+  eq(
+    billsRowState(
+      { bills: [{ dueBy: "2026-12-17", cutOffFrom: "2026-12-18" }] },
+      today
+    ),
+    "cutoff",
+    "the grace ends today: the broker will be cut off"
+  );
+  eq(
+    billsRowState(
+      { bills: [{ dueBy: "2026-12-18", cutOffFrom: "2026-12-19" }] },
+      today
+    ),
+    "safe",
+    "still time left in the grace period"
+  );
+  eq(
+    billsRowState({ bills: [{ cutOffFrom: "2026-12-17" }] }, today),
+    "cutoff",
+    "cut-off day is used when dueBy is missing"
+  );
+  eq(
+    billsRowState(
+      {
+        bills: [
+          { dueBy: "2026-12-17", cutOffFrom: "2026-12-18", cutOffSkipped: true },
+        ],
+      },
+      today
+    ),
+    "skipped",
+    "a skipped bill does not threaten the cut-off"
+  );
+  eq(
+    billsRowState(
+      { cutOff: true, bills: [{ dueBy: "2026-12-30", cutOffFrom: "2026-12-31" }] },
+      today
+    ),
+    "cutoff",
+    "already cut off"
+  );
+  eq(
+    billsNameClass(
+      { bills: [{ dueBy: "2026-12-17", cutOffFrom: "2026-12-18" }] },
+      today
+    ),
+    "bills-name-cutoff",
+    "reddish pink name"
+  );
+  eq(
+    billsNameClass(
+      { bills: [{ dueBy: "2026-12-18", cutOffFrom: "2026-12-19" }] },
+      today
+    ),
+    "bills-name-safe",
+    "light green name"
+  );
+  eq(
+    billsNameClass(
+      {
+        bills: [
+          { dueBy: "2026-12-17", cutOffFrom: "2026-12-18", cutOffSkipped: true },
+        ],
+      },
+      today
+    ),
+    "bills-name-skipped",
+    "light blue name"
+  );
+  // A bill with nothing left to pay does not threaten the cut-off, even when
+  // its grace has run out: the name stays green (not pink).
+  eq(
+    billsRowState(
+      { bills: [{ dueBy: "2026-12-17", cutOffFrom: "2026-12-18" }] },
+      today,
+      () => true
+    ),
+    "safe",
+    "a settled bill is safe when its grace ends"
+  );
+  eq(
+    billsNameClass(
+      { bills: [{ dueBy: "2026-12-17", cutOffFrom: "2026-12-18" }] },
+      today,
+      () => true
+    ),
+    "bills-name-safe",
+    "light green name when nothing is left to pay"
+  );
+  eq(
+    billsRowState(
+      {
+        bills: [
+          { dueBy: "2026-12-17", cutOffFrom: "2026-12-18", id: 1 },
+          { dueBy: "2026-12-17", cutOffFrom: "2026-12-18", id: 2 },
+        ],
+      },
+      today,
+      (b) => b.id === 1
+    ),
+    "cutoff",
+    "a second bill still owing keeps the name pink"
+  );
+  eq(
+    billsRowState(
+      { cutOff: true, bills: [{ dueBy: "2026-12-17", cutOffFrom: "2026-12-18" }] },
+      today,
+      () => true
+    ),
+    "cutoff",
+    "a latched cut-off stays pink"
+  );
+});
+
+check("a hand-over inside the period is not counted twice in left to pay", () => {
+  // 980 billed for 1-14 Dec; the broker handed over 600 on 10 Dec, which is
+  // recorded as a payment of the period AND as the credit applied to the bill.
+  // It must be taken off once: 380 is still owed, so the bill is only partly
+  // covered (it stays open, is listed and is not "covered by credit").
+  const bill = {
+    id: 31,
+    status: "open",
+    periodStart: "2026-12-01",
+    periodEnd: "2026-12-14",
+    charges: 980,
+    refund: 0,
+    carriedOver: 0,
+    amount: 980,
+    creditApplied: 600,
+  };
+  const payments = [
+    { id: 7, Type: "handover", Amount: 600, CreatedAt: "2026-12-10 09:00:00" },
+  ];
+  const figs = billsFigures(bill, {
+    payments,
+    ledger: { opening: 0, closing: 380 },
+    bills: [bill],
+  });
+  eq(figs.paid, 600, "the hand-over shows once in the payments column");
+  eq(figs.payable, 380, "left to pay is what the bill still owes");
+  eq(figs.state, "partial", "partly covered, not covered by credit");
+  eq(
+    billStatusChip(bill, figs).key,
+    "bills.statusPartial",
+    "the chip says partly covered"
+  );
+  // With no ledger (an employee / fallback) the same holds.
+  const plain = billsFigures(bill, { payments, bills: [bill] });
+  eq(plain.payable, 380, "no ledger: the hand-over is still taken off once");
+});
+
+check("the Bills table is sortable by the requested columns and filters on Name", () => {
+  const viewStart = source.indexOf("async function billsView()");
+  const viewEnd = source.indexOf("function billsPayForm(");
+  const viewBlock = source.slice(viewStart, viewEnd);
+  ok(viewBlock.includes("sortableTable("), "the table is a sortable table");
+  ok(viewBlock.includes("sort: billsSort"), "sort state is wired");
+  ok(
+    viewBlock.includes(
+      "headerRender: () => billsNameFilterHeader(applyBillsNameFilter)"
+    ),
+    "the Name header is the filter input"
+  );
+  ok(
+    viewBlock.includes("applyHeaderFilterToRows(filterRows, query)"),
+    "the Name filter hides rows in place"
+  );
+  ok(viewBlock.includes("onRender: (sorted, holder) =>"), "a sort re-applies the filter");
+  ok(
+    source.includes("function billsNameFilterHeader(") &&
+      source.includes('placeholder: t("name")'),
+    "the filter input uses Name as placeholder"
+  );
+  for (const key of [
+    "billCarried",
+    "billPeriodOwed",
+    "billTotal",
+    "billPaidInPeriod",
+    "billPayable",
+    "billStatus",
+  ]) {
+    ok(viewBlock.includes(`key: "${key}"`), "sortable column: " + key);
+  }
+  ok(viewBlock.includes('key: "code"'), "ID column present");
+  ok(!viewBlock.includes('key: "billCount"'), "Bills number column removed");
+  ok(!viewBlock.includes('key: "billDue"'), "Pay within 72 hours column removed");
+  ok(!viewBlock.includes('key: "breakdown"'), "Quick breakdown column removed");
+  ok(
+    !viewBlock.includes('key: "creditAvailable"'),
+    "Handover credit column removed"
+  );
+  ok(!common.includes('"bills.colCredit"'), "Handover credit label removed");
+  ok(
+    viewBlock.includes('class: "broker-name-cell bills-name-cell"'),
+    "colour coding is on the broker name"
+  );
+  ok(
+    viewBlock.includes('class: "broker-name-link"') &&
+      viewBlock.includes("brokerHistoryView({ id: row.brokerId, Name: row.name || \"\" })"),
+    "clicking the broker name opens its history"
+  );
+  ok(!source.includes("bills-row-"), "no whole-row tint classes remain");
+});
+
+check("the pay dialog keeps the admin-only breakdown; the table has no column", () => {
   ok(
     source.includes("if (isAdmin && bill.breakdownInfo)"),
     "the pay dialog checks the admin role before rendering the breakdown"
@@ -427,12 +857,10 @@ check("the breakdown is rendered for admins only", () => {
   const viewStart = source.indexOf("async function billsView()");
   const viewEnd = source.indexOf("function billsPayForm(");
   const viewBlock = source.slice(viewStart, viewEnd);
-  const adminBreakdownAt = viewBlock.indexOf("if (isAdmin) {");
-  ok(adminBreakdownAt > 0, "the breakdown column is behind isAdmin");
-  ok(viewBlock.indexOf("bills-bill-select") > 0, "the employee selector exists");
+  ok(!viewBlock.includes("Quick breakdown column"), "no breakdown column in the table");
   ok(
-    viewBlock.slice(adminBreakdownAt).includes("billsBreakdownText(bill.breakdownInfo)"),
-    "breakdown text only rendered in the admin column"
+    viewBlock.includes('t("bills.billSelect")'),
+    "the employee selector exists"
   );
 });
 
@@ -461,11 +889,14 @@ check("the selected bill is calculated like the website from the broker's histor
     "reads the period's opening/closing balance"
   );
   ok(
-    source.includes("billsFigures(bill, { payments: payments || [], ledger })"),
-    "the figures use the payments and the period ledger"
+    source.includes("billsFigures(bill, {") &&
+      source.includes("payments: payments || [],") &&
+      source.includes("ledger,") &&
+      source.includes("bills: broker.bills || [],"),
+    "the figures use the payments, the period ledger and the broker's bills"
   );
   ok(
-    source.includes("rows.forEach((row) => loadFigures(row));"),
+    source.includes("sorted.forEach((row) => loadFigures(row));"),
     "every row loads its selected bill's figures"
   );
   ok(source.includes("selectBill(row, sel.value);"), "the dropdown recomputes the figures");
@@ -496,6 +927,27 @@ check("the detail columns are admin-only; employees see left to pay and the stat
   ok(viewBlock.includes('t("bills.colPeriod")'), "the period is shown to both roles");
 });
 
+check("the bills KPI strip is admin-only", () => {
+  const viewStart = source.indexOf("async function billsView()");
+  const viewEnd = source.indexOf("function billsPayForm(", viewStart);
+  const view = source.slice(viewStart, viewEnd).replace(/\r\n/g, "\n");
+  const gate = view.indexOf("if (isAdmin) {");
+  const stripAt = view.indexOf('class: "brokers-kpis"');
+  ok(gate >= 0 && stripAt > gate, "the KPI strip sits inside an admin-only branch");
+  ok(
+    view.slice(gate, stripAt).includes('const strip = el("div", null, {'),
+    "the strip is built after the admin gate"
+  );
+  const closeAt = view.indexOf("if (!rows.length) {", stripAt);
+  ok(closeAt > stripAt, "the table still follows the strip");
+  const block = view.slice(gate, closeAt);
+  ok(block.includes("view.appendChild(strip);"), "the strip is appended inside the gate");
+  ok(
+    (block.match(/\{/g) || []).length === (block.match(/\}/g) || []).length,
+    "the admin branch closes again before the table is built"
+  );
+});
+
 check("all Bills labels exist in both languages and payment errors are mapped", () => {
   const keys = [
     "nav.bills",
@@ -504,7 +956,12 @@ check("all Bills labels exist in both languages and payment errors are mapped", 
     "bills.methodHandover",
     "bills.methodCredit",
     "bills.skipCutoff",
+    "bills.turnOnCutoff",
+    "bills.turnOnCutoffHint",
+    "bills.cutOffSkippedSaved",
+    "bills.cutOffRestoredSaved",
     "bills.cutOffSkippedTag",
+    "bills.cutOffSkippedHint",
     "bills.breakdownDuration",
     "bills.breakdownAnnulled",
     "bills.breakdownCreditPrev",
@@ -549,6 +1006,142 @@ check("all Bills labels exist in both languages and payment errors are mapped", 
     !common.includes("err.billsOldestFirst"),
     "the oldest-first payment rule is gone"
   );
+});
+
+check("a payment connected to a bill counts for it whatever its day", () => {
+  const bill = { id: 12, periodStart: "2026-12-15", periodEnd: "2026-12-31", amount: 159 };
+  // Paid on 3 Dec (outside the bill's period) but connected to bill 12.
+  eq(
+    billsPeriodPayments(
+      [{ Type: "increase", Amount: 50, CreatedAt: "2026-12-03 10:00:00", BillId: 12 }],
+      bill
+    ),
+    50,
+    "a connected payment counts for its bill"
+  );
+  // Not connected and outside the period: stays out.
+  eq(
+    billsPeriodPayments(
+      [{ Type: "increase", Amount: 50, CreatedAt: "2026-12-03 10:00:00", BillId: null }],
+      bill
+    ),
+    0,
+    "an unconnected payment outside the period does not count"
+  );
+  // Connected AND inside the period: counted once.
+  eq(
+    billsPeriodPayments(
+      [{ Type: "increase", Amount: 20, CreatedAt: "2026-12-20 10:00:00", BillId: 12 }],
+      bill
+    ),
+    20,
+    "never counted twice"
+  );
+  // Connected to another bill and dated inside this period: NOT counted here.
+  eq(
+    billsPeriodPayments(
+      [{ Type: "increase", Amount: 30, CreatedAt: "2026-12-20 10:00:00", BillId: 11 }],
+      bill
+    ),
+    0,
+    "a payment connected to another bill never counts here by its date"
+  );
+  // The hand-over filter keeps working on connected payments too.
+  eq(
+    billsPeriodHandoverPayments(
+      [
+        { Type: "handover", Amount: 40, CreatedAt: "2026-12-03 10:00:00", BillId: 12 },
+        { Type: "increase", Amount: 50, CreatedAt: "2026-12-03 10:00:00", BillId: 12 },
+      ],
+      bill
+    ),
+    40,
+    "only hand-overs when asked for them"
+  );
+});
+
+check("a leftover payment spills onto the other bills, oldest still owing first", () => {
+  const older = { id: 10, periodStart: "2026-11-15", periodEnd: "2026-11-30", amount: 100 };
+  const middle = { id: 11, periodStart: "2026-12-01", periodEnd: "2026-12-14", amount: 100 };
+  const newer = { id: 12, periodStart: "2026-12-15", periodEnd: "2026-12-31", amount: 159 };
+
+  // 200 paid on 3 Dec, connected to the 15-31 Dec bill (159): 41 is left over.
+  const over = [{ Type: "increase", Amount: 200, CreatedAt: "2026-12-03 10:00:00", BillId: 12 }];
+  eq(billsPeriodPayments(over, newer, undefined, [newer, older]), 159, "the linked bill takes its 159");
+  eq(billsPeriodPayments(over, older, undefined, [newer, older]), 41, "the leftover spills back onto the older bill");
+  eq(billsPeriodPayments(over, newer), 159, "without the other bills nothing spills");
+  eq(billsPeriodPayments(over, older), 0, "and the other bill stays out");
+
+  // Big enough to cover everything: the leftover keeps spilling to the next.
+  const three = [newer, middle, older];
+  const big = [{ Type: "increase", Amount: 500, CreatedAt: "2026-12-03 10:00:00", BillId: 12 }];
+  eq(billsPeriodPayments(big, newer, undefined, three), 159, "linked bill");
+  eq(billsPeriodPayments(big, older, undefined, three), 100, "oldest still owing covered first");
+  eq(billsPeriodPayments(big, middle, undefined, three), 100, "then the next one, until used up");
+
+  // Spilling forwards too: a big payment on the OLDEST bill covers the newer.
+  const forwards = [{ Type: "increase", Amount: 259, CreatedAt: "2026-11-20 10:00:00", BillId: 10 }];
+  eq(billsPeriodPayments(forwards, older, undefined, [newer, older]), 100, "the linked bill keeps its 100");
+  eq(billsPeriodPayments(forwards, newer, undefined, [newer, older]), 159, "the leftover covers the newer bill");
+
+  // The handover credit already applied covers part of the bill (the need).
+  const withCredit = {
+    id: 12,
+    periodStart: "2026-12-15",
+    periodEnd: "2026-12-31",
+    amount: 159,
+    creditApplied: 50,
+  };
+  const paid = [{ Type: "increase", Amount: 200, CreatedAt: "2026-12-03 10:00:00", BillId: 12 }];
+  eq(billsPeriodPayments(paid, withCredit, undefined, [withCredit, older]), 109, "credit + payment cover the bill");
+  eq(billsPeriodPayments(paid, older, undefined, [withCredit, older]), 91, "the leftover spills to the older bill");
+});
+
+check("the bill figures take the spillover into account", () => {
+  const older = {
+    id: 10,
+    status: "open",
+    periodStart: "2026-11-15",
+    periodEnd: "2026-11-30",
+    charges: 100,
+    refund: 0,
+    carriedOver: 0,
+    amount: 100,
+    creditApplied: 0,
+  };
+  const newer = {
+    id: 12,
+    status: "open",
+    periodStart: "2026-12-15",
+    periodEnd: "2026-12-31",
+    charges: 159,
+    refund: 0,
+    carriedOver: 0,
+    amount: 159,
+    creditApplied: 0,
+  };
+  const payments = [
+    { id: 1, Type: "increase", Amount: 200, CreatedAt: "2026-12-20 10:00:00", BillId: 12 },
+  ];
+  const bills = [older, newer];
+  const newerFigs = billsFigures(newer, {
+    payments,
+    ledger: { opening: 0, closing: -41 },
+    bills,
+  });
+  eq(newerFigs.paid, 159, "the linked bill is paid in full (capped at what it asks)");
+  eq(newerFigs.payable, 0, "nothing left to pay on it");
+  eq(newerFigs.state, "full", "covered");
+  eq(newerFigs.carried, 0, "the carried balance still follows the payment's own day");
+
+  const olderFigs = billsFigures(older, {
+    payments,
+    ledger: { opening: 0, closing: 100 },
+    bills,
+  });
+  eq(olderFigs.paid, 41, "the leftover spilled back onto the older bill");
+  eq(olderFigs.payable, 59, "the older bill is 59 short");
+  eq(olderFigs.state, "partial", "partly covered");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
