@@ -333,6 +333,39 @@ check("the status chip names coverage like the website", () => {
   eq(billStatusChip(open, { state: "none" }).key, "bills.statusOpen", "plain open");
 });
 
+check("a bill its carried credit covers is 'Covered by credit', not Open", () => {
+  // The broker's credit (a negative carried balance / credit total) leaves
+  // nothing to pay, even though no payment or handover credit is recorded on
+  // the bill itself.
+  const bill = {
+    id: 40,
+    status: "open",
+    periodStart: "2026-12-01",
+    periodEnd: "2026-12-14",
+    charges: 100,
+    refund: 0,
+    carriedOver: 0,
+    amount: 100,
+    creditApplied: 0,
+  };
+  const figs = billsFigures(bill, {
+    payments: [],
+    ledger: { opening: -100, closing: 0 },
+  });
+  eq(figs.payable, 0, "nothing left to pay");
+  eq(figs.state, "full", "covered");
+  eq(figs.creditCovered, true, "covered by credit");
+  eq(billStatusChip(bill, figs).key, "bills.statusCredit", "covered by credit chip");
+  // A bill with money still to pay keeps the partial/open wording.
+  const owing = billsFigures(bill, {
+    payments: [],
+    ledger: { opening: 0, closing: 100 },
+  });
+  eq(owing.payable, 100, "still owed");
+  eq(owing.creditCovered, false, "not covered");
+  eq(billStatusChip(bill, owing).key, "bills.statusOpen", "open chip");
+});
+
 check("the carried balance is signed like the website", () => {
   eq(
     billsCarriedCell({ carried: 300 }),
@@ -453,6 +486,56 @@ check("payment payloads: cash branch, handover recipient, credit no extra fields
   ok(!("branch" in credit), "credit has no branch");
   ok(!("Recipient" in credit), "credit has no recipient");
   ok(!("date" in credit), "credit is applied now");
+
+  // A broker may leave more than the bill: the amount received travels with a
+  // cash payment or a handover, never with credit (which moves no new money).
+  const overpaid = billsPayPayload({
+    method: "increase",
+    branch: "Office",
+    amount: 200,
+    createdAt: "2026-12-15 10:00:00",
+  });
+  eq(overpaid.amount, 200, "amount received travels for a cash payment");
+  const handoverOver = billsPayPayload({
+    method: "handover",
+    recipient: "The Owner",
+    amount: "200",
+  });
+  eq(handoverOver.amount, 200, "and for a handover");
+  const without = billsPayPayload({
+    method: "increase",
+    branch: "Office",
+    createdAt: "2026-12-15 10:00:00",
+  });
+  ok(!("amount" in without), "without an amount the payload is unchanged");
+  const creditAmt = billsPayPayload({ method: "credit", amount: 200 });
+  ok(!("amount" in creditAmt), "credit never sends an amount");
+});
+
+check("the Pay dialog takes an amount above the bill - the excess stays as credit", () => {
+  const start = source.indexOf("function billsPayForm(row, bill)");
+  ok(start >= 0, "the pay dialog exists");
+  const end = source.indexOf("// Navigation setup", start);
+  const block = source.slice(start, end);
+  ok(block.includes('key: "amount"'), "an amount field is in the form");
+  ok(block.includes('t("bills.amountReceived")'), "labelled Amount received");
+  ok(block.includes("min: due"), "it cannot go below what the bill asks");
+  ok(block.includes("value: due"), "it opens on the left to pay");
+  ok(block.includes('t("bills.amountHint")'), "the hint explains the credit");
+  ok(
+    block.includes('fmt(t("bills.amountTooLow")') &&
+      block.includes("amount >= due - 0.005"),
+    "an amount below the bill is refused before the request"
+  );
+  ok(
+    block.includes('amount: method === "credit" ? undefined : amount'),
+    "credit sends no amount"
+  );
+  ok(
+    block.includes('t("bills.paidWithCredit")') &&
+      block.includes("Math.max(0, amount - due)"),
+    "the toast names what stays as credit"
+  );
 });
 
 check("the Bills tab is in the nav for admins and employees, but not brokers", () => {
@@ -528,7 +611,7 @@ check("the Skip cutoff button is offered to admins only", () => {
   const rowEnd = view.indexOf("const tableHolder = el(", rowStart);
   ok(rowStart >= 0 && rowEnd > rowStart, "the row actions exist");
   const rowActions = view.slice(rowStart, rowEnd);
-  const gate = rowActions.indexOf("if (isAdmin) {");
+  const gate = rowActions.indexOf("if (isAdmin && hasBill) {");
   const skipAt = rowActions.indexOf("bills.skipCutoff");
   ok(gate >= 0, "the cutoff action is admin-gated");
   ok(
@@ -876,6 +959,61 @@ check("any selected bill can be paid by any method", () => {
   ok(block.includes('t("bills.methodCredit")'), "credit offered when the broker has it");
 });
 
+check("the Bills tab lists every broker - a row with no open bill gets Add balance", () => {
+  ok(
+    source.includes(
+      "const owedBrokers = rows.filter((r) => Number(r.billCount) > 0).length;"
+    ),
+    "the admin KPI counts only the brokers with an unpaid bill"
+  );
+  ok(
+    source.includes('class: "muted bills-no-bill"'),
+    "a broker without a bill shows a dash, not an empty dropdown"
+  );
+  ok(
+    source.includes("const hasBill = (row.bills || []).length > 0;"),
+    "the row action follows whether the broker has a bill"
+  );
+  ok(
+    source.includes('label: t("bills.addBalance")') &&
+      source.includes("billsAddBalanceForm(broker)"),
+    "Add balance is offered for a broker with no open bill"
+  );
+  ok(
+    source.includes("nodes.status.textContent = bill ? \"…\" : \"—\"") ||
+      source.includes('nodes.period.textContent = bill ? billPeriodLabel(bill) : "—"'),
+    "the figures of a broker without a bill stay dashes"
+  );
+  const start = source.indexOf("function billsAddBalanceForm(row)");
+  ok(start >= 0, "the Add balance dialog exists");
+  const end = source.indexOf("// The page walk", start);
+  const block = source.slice(start, end);
+  ok(
+    block.includes("api(`/brokers/${row.brokerId}/${method}`") &&
+      block.includes('value: "increase"') &&
+      block.includes('value: "handover"'),
+    "it records the payment through the increase / handover routes"
+  );
+  ok(
+    block.includes('t("bills.upfrontReason")'),
+    "the reason is prefilled (the server requires one)"
+  );
+  ok(
+    block.includes("requestBody.branch = getBranch()"),
+    "branch cash carries the worker's branch"
+  );
+  ok(
+    block.includes("requestBody.Recipient = recipient"),
+    "a handover carries the recipient"
+  );
+  ok(
+    block.includes('t("err.amountPositive")') &&
+      block.includes('t("err.recipientRequired")'),
+    "an empty amount / recipient is refused before the request"
+  );
+  ok(block.includes('t("bills.balanceAdded")'), "success toast");
+});
+
 check("the selected bill is calculated like the website from the broker's history", () => {
   ok(source.includes("function billsFigures("), "figures helper exists");
   ok(source.includes("function billsLedgerFor("), "period ledger reader exists");
@@ -955,6 +1093,15 @@ check("all Bills labels exist in both languages and payment errors are mapped", 
     "bills.methodCash",
     "bills.methodHandover",
     "bills.methodCredit",
+    "bills.amountReceived",
+    "bills.amountHint",
+    "bills.amountTooLow",
+    "bills.paidWithCredit",
+    "bills.addBalance",
+    "bills.addBalanceInfo",
+    "bills.addBalanceHint",
+    "bills.upfrontReason",
+    "bills.balanceAdded",
     "bills.skipCutoff",
     "bills.turnOnCutoff",
     "bills.turnOnCutoffHint",
@@ -989,6 +1136,7 @@ check("all Bills labels exist in both languages and payment errors are mapped", 
     "bills.statusPartial",
     "bills.statusAnomaly",
     "err.billNotOpen",
+    "err.billAmountTooLow",
     "err.billsNoCredit",
     "err.branchRequired",
     "err.billSkipOnlyOpen",
@@ -1001,6 +1149,12 @@ check("all Bills labels exist in both languages and payment errors are mapped", 
   ok(
     common.includes('"This bill is no longer open for payment": "err.billNotOpen"'),
     "bill-not-open server error mapped"
+  );
+  ok(
+    common.includes(
+      '"amount is below what is left to pay": "err.billAmountTooLow"'
+    ),
+    "amount-below-bill server error mapped"
   );
   ok(
     !common.includes("err.billsOldestFirst"),
@@ -1142,6 +1296,73 @@ check("the bill figures take the spillover into account", () => {
   eq(olderFigs.paid, 41, "the leftover spilled back onto the older bill");
   eq(olderFigs.payable, 59, "the older bill is 59 short");
   eq(olderFigs.state, "partial", "partly covered");
+});
+
+check("the Bills tab has an admin-only Unpaid / Paid switch reading the paid bills", () => {
+  ok(
+    source.includes('api("/brokers/bills?status=paid")'),
+    "the paid view reads GET /brokers/bills?status=paid"
+  );
+  ok(source.includes("async function paidBillsView()"), "the paid view exists");
+  ok(
+    source.includes('if (userRole !== "1") return null;'),
+    "the switch is admin-only"
+  );
+  ok(
+    source.includes('{ mode: "open", label: t("bills.modeOpen"), open: () => billsView() }'),
+    "Unpaid switches back to the unpaid view"
+  );
+  ok(
+    source.includes('{ mode: "paid", label: t("bills.modePaid"), open: () => paidBillsView() }'),
+    "Paid opens the paid bills"
+  );
+  ok(
+    source.includes("const billsSwitch = billsModeSwitch(\"open\");"),
+    "the unpaid view shows the switch"
+  );
+  ok(
+    source.includes('view.dataset.brokersView = "paid"') &&
+      source.includes("refreshActiveBrokersView = () => paidBillsView();"),
+    "the paid view live-refreshes"
+  );
+  const start = source.indexOf("async function paidBillsView()");
+  const end = source.indexOf("async function billsView()", start);
+  ok(start >= 0 && end > start, "the paid view block");
+  const block = source.slice(start, end);
+  ok(
+    block.includes('sortableTable(rows, columns, null, null, null, { tableId: "paid-bills" })'),
+    "a read-only sortable table of settled bills"
+  );
+  ok(
+    block.includes('t("bills.paidAt")') &&
+      block.includes('t("bills.paidBy")') &&
+      block.includes('t("bills.method")') &&
+      block.includes('billsPaymentMethodLabel(bill.paymentType)'),
+    "paid at / paid by / method columns"
+  );
+  ok(
+    block.includes('el("span", t("bills.statusPaid"), { class: "bills-status is-paid" })'),
+    "a Paid status chip"
+  );
+  ok(
+    block.includes("brokerHistoryView({ id: brokerId, Name: String(bill.brokerName || \"\") })"),
+    "the broker name still opens its history"
+  );
+});
+
+check("the Paid mode labels exist in both languages", () => {
+  for (const key of [
+    "bills.modeOpen",
+    "bills.modePaid",
+    "bills.paidSubtitle",
+    "bills.paidEmpty",
+    "bills.paidAt",
+    "bills.paidBy",
+  ]) {
+    const occurrences =
+      common.split(`"${key}":`).length - 1 + common.split(`${key}:`).length - 1;
+    ok(occurrences >= 2, "translated in both languages: " + key);
+  }
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

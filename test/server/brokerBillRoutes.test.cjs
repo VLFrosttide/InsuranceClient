@@ -332,6 +332,47 @@ console.log("Broker bill routes - roles, unpaid listing, payment methods");
     eq(worker.body.brokers[0].oldestBillId, 10, "oldest bill named");
   });
 
+  await check("the list holds every live broker - one with no open bill has nothing to pay", async () => {
+    reset();
+    state.brokers.push({
+      id: 2,
+      Name: "Beta",
+      Code: "B2",
+      CashBalance: 0,
+      ParentBrokerId: null,
+      CutOff: 0,
+      BillCutOff: 0,
+      BillCutOffAt: null,
+    });
+    try {
+      for (const user of [
+        { role: "1", username: "admin" },
+        { role: "2", username: "worker" },
+      ]) {
+        const res = await call("get", "/brokers/bills/unpaid", { user });
+        eq(res.status, 200, "ok for " + user.role);
+        eq(
+          res.body.brokers.map((b) => b.brokerId),
+          [1, 2],
+          "the broker with a bill comes first, the one without after it"
+        );
+        const beta = res.body.brokers.find((b) => b.brokerId === 2);
+        eq(beta.name, "Beta", "the broker without a bill is still named");
+        eq(beta.bills, [], "no bills to pay");
+        eq(beta.billCount, 0, "bill count 0");
+        eq(beta.oldestBillId, null, "no oldest bill");
+        eq(beta.outstanding, 0, "nothing owed by it");
+        eq(beta.creditAvailable, 0, "no credit to spend without a bill");
+        eq(res.body.outstanding.brokers, 1, "only the broker with a bill counts");
+        eq(res.body.outstanding.total, 140, "only the bills' outstanding");
+        const alpha = res.body.brokers.find((b) => b.brokerId === 1);
+        eq(alpha.bills.length, 2, "the broker with bills still carries them");
+      }
+    } finally {
+      state.brokers.pop();
+    }
+  });
+
   await check("GET /brokers/:id/bills is stripped for an employee and full for an admin", async () => {
     reset();
     const worker = await call("get", "/brokers/:id/bills", { params: { id: "1" }, user: { role: "2", username: "worker" } });
@@ -438,6 +479,96 @@ console.log("Broker bill routes - roles, unpaid listing, payment methods");
     eq(state.payments[0].meta.billingPeriodStart, "2026-12-01", "billing period start");
     eq(state.payments[0].meta.billingPeriodEnd, "2026-12-14", "billing period end");
     eq(res.body.total, 60, "total");
+    eq(res.body.creditKept, 0, "nothing above the bill, no credit kept");
+  });
+
+  await check("a payment may be more than the bill - the excess stays as credit", async () => {
+    reset();
+    // Bill 11 asks for 60; the broker hands over 200 at the branch - the other
+    // 140 stays on the broker's balance as credit for the next bill.
+    const cash = await call("post", "/brokers/:id/bills/:billId/pay", {
+      params: { id: "1", billId: "11" },
+      body: { paymentType: "increase", branch: "Office Harmanli", amount: 200 },
+      user: { role: "2", username: "worker" },
+    });
+    eq(cash.status, 200, "paid");
+    eq(cash.body.total, 200, "the whole amount received is recorded");
+    eq(cash.body.creditKept, 140, "what the bill did not need stays as credit");
+    eq(state.payments.length, 1, "one payment row");
+    eq(state.payments[0].amount, 200, "the payment carries the whole amount");
+    eq(state.payments[0].type, "increase", "increase payment");
+    eq(state.payments[0].meta.billId, 11, "tied to the selected bill");
+    eq(state.paidMarks[0].billId, 11, "the bill is settled");
+    eq(state.paidMarks[0].info.paymentType, "increase", "increase type");
+
+    reset();
+    // A handover above the bill adds the whole amount as credit; the selected
+    // bill spends what it owes and the rest stays available for the next one.
+    const handover = await call("post", "/brokers/:id/bills/:billId/pay", {
+      params: { id: "1", billId: "11" },
+      body: { paymentType: "handover", Recipient: "The Owner", amount: "200" },
+      user: { role: "2", username: "worker" },
+    });
+    eq(handover.status, 200, "paid");
+    eq(handover.body.total, 200, "the whole amount received");
+    eq(handover.body.creditKept, 140, "excess kept as credit");
+    eq(state.payments.length, 1, "one payment row");
+    eq(state.payments[0].amount, 200, "handover payment of the whole amount");
+    eq(state.credits.length, 1, "credit added");
+    eq(state.credits[0].amount, 200, "credit of the whole amount");
+    eq(state.applied.length, 1, "spent on the selected bill");
+    eq(state.applied[0].options.billId, 11, "selected bill targeted");
+  });
+
+  await check("an amount below what is left to pay (or not a number) is refused", async () => {
+    reset();
+    // Bill 10 has 80 outstanding (100 - 20 credit already applied).
+    const low = await call("post", "/brokers/:id/bills/:billId/pay", {
+      params: { id: "1", billId: "10" },
+      body: { paymentType: "increase", branch: "Office", amount: 50 },
+    });
+    eq(low.status, 400, "a partial payment is refused");
+    eq(low.body.error, "amount is below what is left to pay", "clear message");
+    eq(state.payments.length, 0, "no money recorded");
+    eq(state.paidMarks.length, 0, "the bill is not marked paid");
+
+    const bad = await call("post", "/brokers/:id/bills/:billId/pay", {
+      params: { id: "1", billId: "10" },
+      body: { paymentType: "handover", Recipient: "Boss", amount: "abc" },
+    });
+    eq(bad.status, 400, "not a number");
+    eq(bad.body.error, "amount must be a positive number", "positive number");
+    eq(state.payments.length, 0, "nothing recorded");
+
+    // The minimum itself is fine and keeps no credit.
+    const exact = await call("post", "/brokers/:id/bills/:billId/pay", {
+      params: { id: "1", billId: "10" },
+      body: { paymentType: "increase", branch: "Office", amount: 80 },
+    });
+    eq(exact.status, 200, "the outstanding itself is accepted");
+    eq(exact.body.total, 80, "full outstanding");
+    eq(exact.body.creditKept, 0, "no credit kept");
+    eq(state.payments[0].amount, 80, "the outstanding");
+
+    // `credit` moves no new money, so it takes no amount (it is ignored).
+    reset();
+    state.creditAvailable = 30;
+    state.applyResult = {
+      applied: 30,
+      paid: false,
+      bill: { id: 10, creditApplied: 50, outstanding: 50, paid: false },
+      remainingCredit: 0,
+      reason: null,
+    };
+    const credit = await call("post", "/brokers/:id/bills/:billId/pay", {
+      params: { id: "1", billId: "10" },
+      body: { paymentType: "credit", amount: 500 },
+      user: { role: "2", username: "worker" },
+    });
+    eq(credit.status, 200, "credit applied");
+    eq(credit.body.total, 0, "no money moved");
+    eq(credit.body.creditKept, 0, "nothing kept as credit");
+    eq(state.payments.length, 0, "no new payment row");
   });
 
   await check("existing handover credit can pay the oldest bill without a new payment", async () => {

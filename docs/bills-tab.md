@@ -1,9 +1,13 @@
 # Bills tab and handover credit
 
 The client's **Bills** tab (admins and employees; there is **no Bills tab in
-the broker client**) lists every broker with at least one active (`open`) bill.
-For each broker the employee picks one bill from the dropdown and records its
-payment. **Every bill is paid on its own** - bills are never merged into one
+the broker client**) lists **every live broker**. A broker with at least one
+active (`open`) bill is paid here: the employee picks one bill from the dropdown
+and records its payment. A broker with **no open bill** is listed too (its
+period / left to pay / status are dashes) with an **Add balance** action, so
+money a broker leaves upfront (as credit) can be recorded for it from the Bills
+tab - employees never need the Brokers tab for that and never see a balance.
+**Every bill is paid on its own** - bills are never merged into one
 running total: an unpaid bill of an earlier period stays open with its own
 amount and is paid separately, and the payment goes to the one bill that was
 picked (whatever method is used). One bill at a time is normal; the procedure is
@@ -49,7 +53,9 @@ way as the website's bills table (`InsuranceWebsite/dashboard.js` `billFigures`)
 - **Status** — `Paid`, `Included in a later bill`, `Check with the office`
   (amount above charges + stored carried), `Covered by credit`,
   `Covered by payments`, `Partly covered`, `Adjusted`, `Open` — the website's
-  wording and order of precedence.
+  wording and order of precedence. An open bill with nothing left to pay
+  (`payable` 0) whose figures show a credit (a negative carried balance or a
+  credit total) is **Covered by credit**, not Open.
 
 The period history reads run in the background after the table paints (per
 view, at most 4 at a time, cached for the view); a failure falls back to the
@@ -77,11 +83,77 @@ repainted when the bill's figures arrive or the bill is switched. Clicking the
 broker's name opens its balance history (for users allowed to see the balance;
 an employee's name stays plain text).
 
+## Seeing bills that are already paid (Unpaid / Paid switch)
+
+The unpaid list (`GET /brokers/bills/unpaid`) holds every live broker, so a
+broker whose last bill is settled stays in the tab with no bills to pay. To find
+an older, paid bill the admin switches the tab to **Paid**
+(next to **Unpaid** at the top right of the tab): the switch reads the admin
+bill list `GET /brokers/bills?status=paid` (newest period first) and shows one
+row per settled bill — broker (its name still opens the balance history),
+ID, period, total, status (**Paid**), when it was paid, who recorded the
+payment and by which method (`Branch cash`, `Hand over to the owner`,
+`Use handover credit`). The table is sortable and read-only. The switch is
+offered to admins only: `GET /brokers/bills` is an admin endpoint, so an
+employee keeps the unpaid table and its Pay / Add balance actions.
+
+The same paid bill is also named on the broker's **balance history** page (the
+**Bill** column of the payment row says `#12 · 15–31.12.2026`) and in the
+**Connect to bill** picker, which reads `GET /brokers/:id/bills` and lists
+every bill of that broker, paid ones included.
+
+## Recording money a broker leaves upfront (paying more than the bill)
+
+A broker may hand over more than the bill asks for (leaving money upfront as
+credit). The **Pay** dialog of the Bills tab takes an **Amount received** field
+that opens on the bill's **Left to pay** and may be larger; it is available for
+`Branch cash` and `Hand over to the owner` (not for `Use handover credit`, which
+moves no new money). An amount **below** the left to pay is refused by the
+client and by the server (`amount is below what is left to pay`) — a bill is
+paid in full or not at all. The selected bill is settled as usual and the
+excess stays on the broker's balance as credit for the next bill:
+
+- `increase` — the whole amount is recorded as an `increase` payment for the
+  bill (`total` = the money received, `creditKept` = the excess); the balance
+  goes positive and `reconcileBillCredit` settles any other open bill from it,
+  while the period-end balance lowers the next bill.
+- `handover` — the whole amount is recorded as a `handover` payment and as
+  bill credit; the selected bill spends what it needs and the rest stays as
+  available handover credit (`creditAvailable`) for the next bill.
+
+The worker's success toast names the leftover (`Bill paid — {amount} kept as
+credit`). Employees still have no Brokers tab and see no broker balance: the
+money is entered on the bill itself, never by reading a balance. Only an admin
+may backdate such a payment; a worker always records "now".
+
+## A broker with no open bill - Add balance (money upfront)
+
+Every live broker is listed, even with nothing to pay. Such a row has dashes
+for the bill dropdown, period, left to pay and status, and its action is
+**Add balance** (admins and employees). It records money the broker leaves
+upfront straight on the broker's balance with the same two movements the
+Brokers tab uses:
+
+- `Branch cash` → `POST /brokers/:id/increase` (money taken at the worker's
+  branch: Cash from Brokers; `reason` required, the dialog prefills
+  `Upfront payment (credit)`);
+- `Hand over to the owner` → `POST /brokers/:id/handover` (requires
+  `Recipient`, no branch; also becomes handover credit and spends itself on the
+  oldest open bill, if any).
+
+The money stays on the broker's balance as credit and the next bill takes it
+off (`reconcileBillCredit` / the period-end balance). Only an admin may pick an
+earlier day/time; a worker always records "now". The admin KPI counts only the
+brokers that actually have an open bill (`outstanding.brokers` is the same
+count).
+
 ## Permissions (enforced by the server)
 
 | Data | Admin (1) | Employee (2) |
 | --- | --- | --- |
-| Brokers with unpaid bills, totals, outstanding | ✅ | ✅ |
+| Every live broker listed, totals, outstanding | ✅ | ✅ |
+| Pay more than the bill (excess stays as credit) | ✅ | ✅ |
+| Add balance upfront for a broker with no open bill | ✅ | ✅ |
 | Quick breakdown (durations, annuls, credits, sub profit) | ✅ | ❌ stripped server-side |
 | Pay by branch cash (`increase`) | ✅ | ✅ |
 | Pay as a handover (`handover`) / spend credit (`credit`) | ✅ (may backdate) | ✅ (now only) |
@@ -93,22 +165,34 @@ sub-broker's bill goes to its main broker.
 
 ## Endpoints
 
-- `GET /brokers/bills/unpaid` — roles 1 & 2. Every live broker with open bills,
-  ordered by urgency (oldest `cutOffFrom` first). Admins get each bill's
-  `breakdownInfo` (with `byDuration`); employees get `stripBillDetail` (total
-  only).
-- `POST /brokers/:id/bills/:billId/pay` — body `{ paymentType, branch?,
+- `GET /brokers/bills?status=open|paid|all` — admin. Every bill of every broker
+  (newest period first) for the **Paid** mode of the Bills tab and the admin
+  audit; `brokerName` and `brokerCode` travel with each row.
+- `GET /brokers/bills/unpaid` — roles 1 & 2. **Every live broker**, ordered by
+  urgency (oldest `cutOffFrom` first); brokers with nothing to pay follow, by
+  name, with `bills: []`, `billCount: 0`, `oldestBillId: null`,
+  `outstanding: 0`. `outstanding.brokers` counts the brokers with open bills.
+  Admins get each bill's `breakdownInfo` (with `byDuration`); employees get
+  `stripBillDetail` (total only).
+- `POST /brokers/:id/bills/:billId/pay` — body `{ paymentType, amount?, branch?,
   Recipient?, CreatedAt?, TzOffset?, date?, time? }`. Pays **this one bill only**
   (there is no pay-all route); a bill that is no longer open is refused (400
   "This bill is no longer open for payment"). Every method pays the bill that
   was picked - handover and credit are not pushed onto the oldest bill:
+  - `amount` (optional, `increase`/`handover` only) — the money received: at
+    least the bill's **outstanding** (`Amount − CreditApplied − PaymentsApplied`),
+    refused below it (400 "amount is below what is left to pay") and refused when
+    not a positive number. Above the bill is a broker paying upfront: the excess
+    stays on the balance as credit (`creditKept` in the response) and the next
+    bill takes it off. Without it the payment is exactly the outstanding.
   - `increase` — branch cash for the selected bill; records an `increase`
-    payment for the **outstanding** (`Amount − CreditApplied`).
+    payment for `amount` (default: the **outstanding**).
   - `handover` — broker paid the owner directly: requires `Recipient`, carries
-    no branch; records a `handover` payment **and** adds it as bill credit, which
-    is spent on the selected bill (one bill per operation).
+    no branch; records a `handover` payment of `amount` **and** adds it as bill
+    credit, which is spent on the selected bill (one bill per operation); the
+    rest stays as available handover credit.
   - `credit` — spends handover credit already on the broker on the selected
-    bill (no new payment row).
+    bill (no new payment row; `amount` is ignored).
   - Only an admin may pass `date`/`time` (backdating, same rule as the manual
     hand-over/increase movements); a worker always records "now".
 - `POST /brokers/:id/handover` (Brokers tab) also creates bill credit and spends
@@ -212,12 +296,31 @@ cut-off immediately, and the 4-hourly sweep settles/releases the rest.
   counts, but only on a charges-based bill — a period-end-debt bill already
   nets the period's payments inside its `Amount`, so they are not taken off
   twice. `reconcilePayments` recomputes `PaymentsApplied` on every bills read
-  (idempotent and reversible; `Status` is not changed — the pay route alone
-  marks a bill `paid`). `outstanding = Amount − CreditApplied − PaymentsApplied`
+  (idempotent and reversible; it does not change `Status` itself — the pay route
+  and the credit reconciliation below mark a bill `paid`). `outstanding =
+  Amount − CreditApplied − PaymentsApplied`
   (never below 0) is what totals, the cut-off check and the UI use. A bill with
   nothing left to pay — by credit **or** by payments — is never owed and never
   latches the automatic cut-off (`Requests/BrokerCutOff.js`). The cut-off check
   reads that outstanding, never the raw `Amount`.
+- **Credit reconciliation (`reconcileBillCredit`).** Credit is any positive
+  balance the broker has (payments − charges > 0), whatever made it: a handover,
+  a branch top-up (`increase`), an annulment refund, a deletion. An open bill is
+  a snapshot of what was owed at its period end and is not lowered by money that
+  arrived later, so `loadBills`, `createBill` and the cut-off check reconcile the
+  credit against the open bills (idempotent, safe to repeat):
+  - a handover credit row dated **after** a bill's period end was not inside
+    that bill's `Amount`, so it is applied to the bill (`CreditApplied`, marked
+    `paid` when it covers it), oldest bill first;
+  - a credit row dated **on or before** a bill's period end is already inside
+    the bill's `Amount` (the period-end balance nets it) → its `Remaining` is
+    consumed (set to 0) and it is never applied a second time;
+  - a **positive balance** settles every open bill from that credit
+    (`CreditApplied` filled, bill marked `paid` with payment type `credit`) and
+    consumes leftover handover credit rows too — that money is the balance itself
+    and must not be claimed twice. The positive balance stays on the account and
+    keeps lowering the next bill through the period-end balance. A broker in
+    credit is therefore never listed with an open bill (nor cut off for one).
 - `broker_bills.CutOffSkipped` — the one-time "Skip cutoff" flag for that bill
   only (`Requests/BrokerCutOff.js` ignores a bill with this flag when deciding
   the automatic block). New bills start at 0.

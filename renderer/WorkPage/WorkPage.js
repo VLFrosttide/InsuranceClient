@@ -18982,8 +18982,21 @@ function billsFigures(bill, context) {
     ? billsRound(Math.max(0, charges - refund + storedCarried))
     : amount;
   const excess = open ? Math.max(0, billsRound(amount - legit)) : 0;
+  // An open bill with nothing left to pay is covered: by payments/handover
+  // credit when `paid` is positive, or by credit carried in (a negative carried
+  // balance, a credit total, or the bill's own credit) when no payment is shown
+  // yet. Without the second case a bill the broker's credit covers would still
+  // read "Open".
+  const creditCarried =
+    billsRound(carried) < -0.005 ||
+    billsRound(total) < -0.005 ||
+    Number(bill && bill.credit) > 0.005 ||
+    applied > 0.005;
+  const coveredByCredit = open && payable <= 0.005 && creditCarried;
   const state = !open
     ? "none"
+    : coveredByCredit
+    ? "full"
     : paid <= 0.005
     ? "none"
     : payable <= 0.005
@@ -18999,6 +19012,7 @@ function billsFigures(bill, context) {
     payable: billsRound(payable),
     excess,
     state,
+    creditCovered: coveredByCredit,
     ledger: Boolean(ledger),
   };
 }
@@ -19016,7 +19030,7 @@ function billStatusChip(bill, coverage) {
       return { key: "bills.statusAnomaly", cls: "is-anomaly" };
     }
     if (coverage && coverage.state === "full") {
-      return coverage.covered > 0.005
+      return coverage.covered > 0.005 || coverage.creditCovered
         ? { key: "bills.statusCredit", cls: "is-credit" }
         : { key: "bills.statusPaidInPeriod", cls: "is-credit" };
     }
@@ -19168,7 +19182,9 @@ function billsBreakdownText(breakdown) {
 // The JSON body of a bill payment. Cash needs the branch; a handover needs the
 // recipient and never carries a branch; credit carries neither (the money was
 // recorded when the handover was taken). Only an admin's picked day/time is
-// sent (the server refuses it for a worker).
+// sent (the server refuses it for a worker). `amount` is the money received:
+// at least the bill's outstanding, anything above it stays as broker credit
+// (never sent for a credit payment, which moves no new money).
 function billsPayPayload(options) {
   const o = options || {};
   const method =
@@ -19186,6 +19202,10 @@ function billsPayPayload(options) {
   };
   if (method === "increase") payload.branch = String(o.branch || "");
   if (method === "handover") payload.Recipient = String(o.recipient || "").trim();
+  if (method !== "credit" && o.amount !== undefined && o.amount !== null) {
+    const amount = Number(o.amount);
+    if (Number.isFinite(amount) && amount > 0) payload.amount = amount;
+  }
   if (method !== "credit" && o.date) {
     payload.date = o.date;
     if (o.time) payload.time = o.time;
@@ -19301,6 +19321,168 @@ function billsLedgerFor(cache, brokerId, bill) {
 // render can never paint into the table that replaced it.
 let billsViewToken = 0;
 
+// The Unpaid / Paid switch of the Bills tab. The unpaid list
+// (GET /brokers/bills/unpaid) holds only brokers with an open bill, so a
+// broker leaves the tab the moment its last bill is settled. The settled bills
+// stay reachable through the admin bill list (GET /brokers/bills?status=paid)
+// in their own view; only an admin sees the switch because that list is an
+// admin endpoint (an employee keeps the unpaid table only).
+function billsModeSwitch(activeMode) {
+  if (userRole !== "1") return null;
+  const row = el("div", null, { class: "profit-period-modes bills-mode-switch" });
+  const modes = [
+    { mode: "open", label: t("bills.modeOpen"), open: () => billsView() },
+    { mode: "paid", label: t("bills.modePaid"), open: () => paidBillsView() },
+  ];
+  for (const def of modes) {
+    const active = def.mode === activeMode;
+    const btn = el("button", def.label, {
+      type: "button",
+      class: active ? "branch-btn active" : "branch-btn",
+      "aria-pressed": active ? "true" : "false",
+    });
+    btn.addEventListener("click", () => {
+      if (!active) def.open();
+    });
+    row.appendChild(btn);
+  }
+  return row;
+}
+
+// How a settled bill was paid, in the pay dialog's own wording.
+function billsPaymentMethodLabel(paymentType) {
+  const type = String(paymentType || "").trim().toLowerCase();
+  if (type === "handover") return t("bills.methodHandover");
+  if (type === "credit") return t("bills.methodCredit");
+  return t("bills.methodCash");
+}
+
+// The Bills tab's Paid mode: the bills that are already settled, newest period
+// first (GET /brokers/bills?status=paid, admin only). The unpaid view drops a
+// broker as soon as nothing is owed, so this is where an older, paid bill is
+// found again; a broker's name opens its balance history, where the payment
+// itself is listed with its bill too.
+async function paidBillsView() {
+  if (userRole !== "1") return billsView();
+  const viewToken = ++billsViewToken;
+  let data = null;
+  try {
+    data = await api("/brokers/bills?status=paid");
+  } catch (err) {
+    toast(err.message, "error");
+    return billsView();
+  }
+  if (viewToken !== billsViewToken) return;
+  refreshActiveBrokersView = () => paidBillsView();
+  const canOpenHistory = canSeeBrokerBalance();
+  const rows = (data && data.bills) || [];
+
+  const view = el("section", null, { class: "bills-view" });
+  // Marks this view for the live-refresh handler (broker_balance_changed).
+  view.dataset.brokersView = "paid";
+
+  const hero = el("header", null, { class: "brokers-hero" });
+  const heroText = el("div", null, { class: "brokers-hero-text" });
+  heroText.appendChild(el("h2", t("nav.bills"), { class: "brokers-title" }));
+  heroText.appendChild(
+    el("p", t("bills.paidSubtitle"), { class: "brokers-subtitle" })
+  );
+  hero.appendChild(heroText);
+  const heroActions = el("div", null, { class: "brokers-hero-actions" });
+  heroActions.appendChild(billsModeSwitch("paid"));
+  hero.appendChild(heroActions);
+  view.appendChild(hero);
+
+  if (!rows.length) {
+    view.appendChild(el("p", t("bills.paidEmpty"), { class: "muted bills-empty" }));
+    Content.replaceChildren(view);
+    return;
+  }
+
+  const columns = [
+    {
+      key: "brokerName",
+      label: t("name"),
+      sortType: "text",
+      render: (_v, bill) => {
+        const name = String(bill.brokerName || "—");
+        const brokerId = Number(bill.brokerId);
+        if (!canOpenHistory || !Number.isInteger(brokerId) || brokerId <= 0) {
+          return el("span", name, { class: "broker-name-text" });
+        }
+        const btn = el("button", name, {
+          class: "broker-name-link",
+          type: "button",
+        });
+        btn.addEventListener("click", () =>
+          brokerHistoryView({ id: brokerId, Name: String(bill.brokerName || "") })
+        );
+        return btn;
+      },
+    },
+    {
+      key: "brokerCode",
+      label: t("brokerId"),
+      sortType: "text",
+      render: (_v, bill) =>
+        el("span", bill.brokerCode || "—", {
+          class: bill.brokerCode ? "broker-code" : "broker-code is-empty",
+        }),
+    },
+    {
+      key: "period",
+      label: t("bills.colPeriod"),
+      sortValue: (bill) => String(bill.periodStart || "") || null,
+      render: (_v, bill) => el("span", billPeriodLabel(bill)),
+    },
+    {
+      key: "amount",
+      label: t("bills.colTotal"),
+      sortType: "number",
+      format: (v) => money(v),
+      cellClass: () => "broker-balance",
+    },
+    {
+      key: "status",
+      label: t("bills.colStatus"),
+      sortable: false,
+      render: () => {
+        const wrap = el("span", null, { class: "bills-status-cell" });
+        wrap.appendChild(
+          el("span", t("bills.statusPaid"), { class: "bills-status is-paid" })
+        );
+        return wrap;
+      },
+    },
+    {
+      key: "paidAt",
+      label: t("bills.paidAt"),
+      sortType: "date",
+      format: (v) => (v ? formatDateTime(v) : "—"),
+    },
+    {
+      key: "paidBy",
+      label: t("bills.paidBy"),
+      sortType: "text",
+      format: (v) => v || "—",
+    },
+    {
+      key: "paymentType",
+      label: t("bills.method"),
+      sortType: "text",
+      render: (_v, bill) =>
+        el("span", billsPaymentMethodLabel(bill.paymentType)),
+    },
+  ];
+
+  const tableCard = el("div", null, { class: "brokers-table-card" });
+  tableCard.appendChild(
+    sortableTable(rows, columns, null, null, null, { tableId: "paid-bills" })
+  );
+  view.appendChild(tableCard);
+  Content.replaceChildren(view);
+}
+
 async function billsView() {
   const data = await api("/brokers/bills/unpaid");
   const isAdmin = userRole === "1";
@@ -19335,6 +19517,13 @@ async function billsView() {
     })
   );
   hero.appendChild(heroText);
+  // Unpaid / Paid switch (admins only - the paid list is an admin endpoint).
+  const billsSwitch = billsModeSwitch("open");
+  if (billsSwitch) {
+    const heroActions = el("div", null, { class: "brokers-hero-actions" });
+    heroActions.appendChild(billsSwitch);
+    hero.appendChild(heroActions);
+  }
   view.appendChild(hero);
 
   if (!billingEnabled) {
@@ -19343,9 +19532,11 @@ async function billsView() {
 
   // The KPI strip (brokers with unpaid bills / total outstanding) is the
   // admin's overview: an employee opens the tab to find one broker's bill and
-  // pay it, so the strip is not shown to them.
+  // pay it, so the strip is not shown to them. The list holds every live
+  // broker, so the count is the ones that actually have an open bill.
   if (isAdmin) {
     const total = Number(data && data.outstanding && data.outstanding.total) || 0;
+    const owedBrokers = rows.filter((r) => Number(r.billCount) > 0).length;
     const strip = el("div", null, { class: "brokers-kpis" });
     const kpi = (label, value) => {
       const card = el("div", null, { class: "brokers-kpi" });
@@ -19353,7 +19544,7 @@ async function billsView() {
       card.appendChild(el("span", value, { class: "brokers-kpi-value" }));
       return card;
     };
-    strip.appendChild(kpi(t("bills.statBrokers"), String(rows.length)));
+    strip.appendChild(kpi(t("bills.statBrokers"), String(owedBrokers)));
     strip.appendChild(kpi(t("bills.statTotal"), money(total)));
     view.appendChild(strip);
   }
@@ -19483,13 +19674,19 @@ async function billsView() {
     const nodes = figureNodes.get(brokerId);
     if (!nodes) return;
     const bill = selectedFigureBill(broker);
+    // A broker with no open bill has nothing to calculate: every figure stays
+    // a quiet dash instead of "…" (there is no read coming).
     if (nodes.period) {
       nodes.period.textContent = bill ? billPeriodLabel(bill) : "—";
     }
     const figs = figuresOf(broker);
     if (nodes.status) {
-      if (!figs || !bill) {
-        nodes.status.textContent = figs === null ? "…" : "—";
+      if (!bill) {
+        nodes.status.textContent = "—";
+        nodes.status.className = "bills-status";
+        nodes.status.title = "";
+      } else if (!figs) {
+        nodes.status.textContent = "…";
         nodes.status.className = "bills-status";
         nodes.status.title = "";
       } else {
@@ -19503,17 +19700,17 @@ async function billsView() {
       }
     }
     if (nodes.left) {
-      nodes.left.textContent = figs ? money(figs.payable) : "…";
+      nodes.left.textContent = !bill ? "—" : figs ? money(figs.payable) : "…";
       nodes.left.className =
         "bills-payable" +
-        (!figs ? "" : figs.payable > 0.005 ? " neg" : " pos");
-      nodes.left.title = t("bills.payableHint");
+        (!bill || !figs ? "" : figs.payable > 0.005 ? " neg" : " pos");
+      nodes.left.title = bill ? t("bills.payableHint") : "";
     }
     if (!nodes.carried) return; // an employee has no detail columns
-    if (!figs) {
+    if (!bill || !figs) {
       for (const key of ["carried", "owed", "total", "paid"]) {
         if (!nodes[key]) continue;
-        nodes[key].textContent = "…";
+        nodes[key].textContent = bill ? "…" : "—";
         nodes[key].title = "";
       }
       nodes.carried.className = "bills-carried-col";
@@ -19720,6 +19917,11 @@ async function billsView() {
       label: t("bills.billSelect"),
       sortable: false,
       render: (_v, row) => {
+        // A broker with no open bill has nothing to pick: the row is still
+        // listed (money may be left upfront for it - see Add balance).
+        if (!(row.bills || []).length) {
+          return el("span", "—", { class: "muted bills-no-bill" });
+        }
         const sel = el("select", null, {
           class: "bills-bill-select",
           "aria-label": t("bills.billSelect"),
@@ -19853,14 +20055,25 @@ async function billsView() {
     }
   );
 
-  // Pay (when billing is on) and, for an ADMIN, the one-time Skip cutoff for
-  // the selected bill. Skipping applies to that bill only; the next bill blocks
-  // normally. When that bill's cut-off is already skipped the button turns it
-  // back on. An employee pays the bill but does not waive its automatic
-  // cut-off, so the button is not offered to them.
+  // Pay (when billing is on) for a broker with an open bill, Add balance for a
+  // broker with NO open bill (money left upfront, as credit), and - for an
+  // ADMIN - the one-time Skip cutoff for the selected bill. Skipping applies to
+  // that bill only; the next bill blocks normally. When that bill's cut-off is
+  // already skipped the button turns it back on. An employee pays the bill but
+  // does not waive its automatic cut-off, so the button is not offered to them.
   const rowActions = (row) => {
     const actions = [];
-    if (billingEnabled) {
+    const hasBill = (row.bills || []).length > 0;
+    if (!hasBill) {
+      // Nothing to pay yet: the money the broker leaves upfront is recorded
+      // straight on its balance (Increase / Hand over) and stays as credit.
+      actions.push({
+        label: t("bills.addBalance"),
+        class: "",
+        title: t("bills.addBalanceHint"),
+        onClick: (broker) => billsAddBalanceForm(broker),
+      });
+    } else if (billingEnabled) {
       actions.push({
         label: t("bills.pay"),
         class: "",
@@ -19873,7 +20086,7 @@ async function billsView() {
         },
       });
     }
-    if (isAdmin) {
+    if (isAdmin && hasBill) {
       const selected = billByIdOf(row, selectedBill.get(Number(row.brokerId)));
       const skipped = Boolean(selected && selected.cutOffSkipped);
       actions.push({
@@ -19969,6 +20182,15 @@ async function skipBillCutOff(row, bill, onSaved) {
 function billsPayForm(row, bill) {
   if (!row || !bill) return;
   const isAdmin = userRole === "1";
+  // What the bill still asks for: the starting point of the amount received
+  // and its minimum. A bill is paid in full; anything above it stays on the
+  // broker's balance as credit for the next bill (a broker paying upfront).
+  const due =
+    Number(
+      bill.outstanding !== undefined && bill.outstanding !== null
+        ? bill.outstanding
+        : bill.amount
+    ) || 0;
   const methods = [
     { label: t("bills.methodCash"), value: "increase" },
     { label: t("bills.methodHandover"), value: "handover" },
@@ -19985,16 +20207,17 @@ function billsPayForm(row, bill) {
       fmt(t("bills.payInfo"), {
         broker: row.name || "",
         period: billPeriodLabel(bill),
-        amount: `${money(
-          bill.outstanding !== undefined && bill.outstanding !== null
-            ? bill.outstanding
-            : bill.amount
-        )} ${bill.currency || "EUR"}`,
+        amount: `${money(due)} ${bill.currency || "EUR"}`,
       }),
       { class: "bills-pay-info" }
     )
   );
   body.appendChild(el("p", billsDueText(bill), { class: "muted bills-pay-due" }));
+  body.appendChild(
+    el("p", fmt(t("bills.amountHint"), { amount: money(due) }), {
+      class: "muted bills-pay-hint",
+    })
+  );
 
   // Admin-only quick breakdown (never rendered for an employee).
   if (isAdmin && bill.breakdownInfo) {
@@ -20019,6 +20242,17 @@ function billsPayForm(row, bill) {
       type: "select",
       options: methods,
       value: defaultMethod,
+    },
+    // The money the broker handed over. It opens on the bill's outstanding and
+    // may be larger: the excess is kept as credit (ignored by "Use handover
+    // credit", which moves no new money).
+    {
+      key: "amount",
+      label: t("bills.amountReceived"),
+      type: "number",
+      step: "0.01",
+      min: due,
+      value: due,
     },
   ];
   if (hasHandover) {
@@ -20047,12 +20281,29 @@ function billsPayForm(row, bill) {
         toast(t("err.recipientRequired"), "error");
         return;
       }
+      // The money received: at least what the bill still asks for. Anything
+      // above it stays on the broker's balance as credit for the next bill; the
+      // server enforces the same minimum.
+      const amount = Number(payload.amount);
+      if (
+        method !== "credit" &&
+        !(Number.isFinite(amount) && amount >= due - 0.005)
+      ) {
+        toast(
+          fmt(t("bills.amountTooLow"), {
+            amount: `${money(due)} ${bill.currency || "EUR"}`,
+          }),
+          "error"
+        );
+        return;
+      }
       const picked = method === "handover" && isAdmin ? payload.date || "" : "";
       const parts = picked ? dateFieldParseDateTime(picked) : null;
       const requestBody = billsPayPayload({
         method,
         branch: getBranch(),
         recipient: payload.Recipient,
+        amount: method === "credit" ? undefined : amount,
         createdAt: brokerMovementCreatedAt(picked),
         date: parts ? parts.iso : "",
         time: parts ? parts.time : "",
@@ -20063,8 +20314,15 @@ function billsPayForm(row, bill) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(requestBody),
       });
+      const extra = method === "credit" ? 0 : Math.max(0, amount - due);
       toast(
-        t(method === "credit" ? "bills.creditUsed" : "bills.paid"),
+        method === "credit"
+          ? t("bills.creditUsed")
+          : extra > 0.005
+          ? fmt(t("bills.paidWithCredit"), {
+              amount: `${money(extra)} ${bill.currency || "EUR"}`,
+            })
+          : t("bills.paid"),
         "success"
       );
       closeModal();
@@ -20074,6 +20332,113 @@ function billsPayForm(row, bill) {
   );
   body.appendChild(form);
   openModal(`${t("bills.payTitle")} — ${row.name || ""}`, body);
+}
+
+// Money a broker leaves UPFRONT (as credit) when it has no open bill: there is
+// no bill to pay, so the payment is recorded straight on the broker's balance -
+// the same two movements the Brokers tab records: `increase` (taken at the
+// branch: Cash from Brokers) or `handover` (paid the owner directly, which also
+// becomes handover credit). The money stays on the broker's balance as credit
+// and the next bill takes it off (the server's reconcileBillCredit).
+// The dialog is offered to admins and employees alike: the broker list lives in
+// the Bills tab, so an employee never needs the Brokers tab to leave money
+// upfront, and no broker balance is ever shown.
+function billsAddBalanceForm(row) {
+  if (!row) return;
+  const isAdmin = userRole === "1";
+  const methods = [
+    { label: t("bills.methodCash"), value: "increase" },
+    { label: t("bills.methodHandover"), value: "handover" },
+  ];
+  const body = el("div", null, { class: "bills-pay-body" });
+  body.appendChild(
+    el("p", fmt(t("bills.addBalanceInfo"), { broker: row.name || "" }), {
+      class: "bills-pay-info",
+    })
+  );
+  body.appendChild(
+    el("p", t("bills.addBalanceHint"), { class: "muted bills-pay-hint" })
+  );
+  const spec = [
+    {
+      key: "method",
+      label: t("bills.method"),
+      type: "select",
+      options: methods,
+      value: "increase",
+    },
+    {
+      key: "amount",
+      label: t("bills.amountReceived"),
+      type: "number",
+      step: "0.01",
+      min: "0.01",
+      value: "",
+    },
+    { key: "reason", label: t("reason"), value: t("bills.upfrontReason") },
+    {
+      key: "Recipient",
+      label: t("bills.recipient"),
+      value: "",
+      placeholder: t("bills.recipientPlaceholder"),
+    },
+  ];
+  if (isAdmin) {
+    spec.push({
+      key: "date",
+      label: t("date"),
+      type: "datetime-local",
+      value: localDateTimeInputNow(),
+      max: localDateString(),
+    });
+  }
+
+  const form = buildForm(
+    spec,
+    async (payload) => {
+      const method =
+        String(payload.method || "increase") === "handover"
+          ? "handover"
+          : "increase";
+      const amount = Number(payload.amount);
+      if (!(Number.isFinite(amount) && amount > 0)) {
+        toast(t("err.amountPositive"), "error");
+        return;
+      }
+      const recipient = String(payload.Recipient || "").trim();
+      if (method === "handover" && !recipient) {
+        toast(t("err.recipientRequired"), "error");
+        return;
+      }
+      const picked = isAdmin ? payload.date || "" : "";
+      const parts = picked ? dateFieldParseDateTime(picked) : null;
+      const requestBody = {
+        amount,
+        currency: "EUR",
+        reason:
+          String(payload.reason || "").trim() || t("bills.upfrontReason"),
+        CreatedAt: brokerMovementCreatedAt(picked),
+        TzOffset: -new Date().getTimezoneOffset(),
+      };
+      if (parts) {
+        requestBody.date = parts.iso;
+        requestBody.time = parts.time;
+      }
+      if (method === "handover") requestBody.Recipient = recipient;
+      else requestBody.branch = getBranch();
+      await api(`/brokers/${row.brokerId}/${method}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(requestBody),
+      });
+      toast(t("bills.balanceAdded"), "success");
+      closeModal();
+      billsView();
+    },
+    t("bills.addBalance")
+  );
+  body.appendChild(form);
+  openModal(`${t("bills.addBalance")} — ${row.name || ""}`, body);
 }
 
 // ---------------------------------------------------------------------------
@@ -20291,8 +20656,11 @@ const NAV_DEFS = {
     { key: "nav.currentCash", load: currentCashView },
     // No Brokers tab for employees: the broker list and the balance history
     // are the admin's (the server sends a worker no broker money at all).
-    // Bills: the broker's unpaid bills and the total due. Employees see the
-    // total only (no breakdown - the server strips it from their response).
+    // The Bills tab lists EVERY live broker instead: a broker with an unpaid
+    // bill is paid there (the amount received may be more than the bill, the
+    // excess stays as credit), and a broker with no bill can be given balance
+    // upfront ("Add balance"). Employees see the total only (no breakdown - the
+    // server strips it from their response).
     { key: "nav.bills", load: billsView },
     // Per-computer preferences (the Bulins portal switch); see settingsView.
     { key: "nav.settings", load: settingsView },

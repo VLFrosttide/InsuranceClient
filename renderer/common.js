@@ -160,19 +160,30 @@ const I18N = {
     "nav.settings": "Settings",
     settingsSaved: "Setting saved",
 
-    // Admin and employee > Bills. Unpaid bills per broker; employees see the
-    // total only, admins also get the quick breakdown.
+    // Admin and employee > Bills. Every live broker; a broker with an open
+    // bill is paid here, a broker with none can be given balance upfront
+    // (credit). Employees see the total only, admins also the quick breakdown.
     "nav.bills": "Bills",
-    "bills.hint": "Every broker with an unpaid bill; pick a bill and record the payment.",
+    "bills.hint":
+      "Every broker; pick a bill and record the payment, or add balance a broker leaves upfront.",
     "bills.subtitleAdmin":
-      "Unpaid bills with their quick breakdown. Every bill is paid on its own: pick a bill and pay it by branch cash, as a handover, or with handover credit.",
+      "Every broker. Unpaid bills come with their quick breakdown and each is paid on its own: by branch cash, as a handover, or with handover credit. A broker with no bill can be given balance upfront as credit.",
     "bills.subtitleEmployee":
-      "Unpaid bills and what is still due. Pick a bill and record the payment.",
+      "Every broker. Pick a bill and record the payment, or add balance a broker leaves upfront.",
     "bills.billingOff":
       "Billing is switched off on the server; paying a bill is not available right now.",
     "bills.statBrokers": "Brokers with unpaid bills",
     "bills.statTotal": "Total outstanding",
-    "bills.empty": "No broker has an unpaid bill.",
+    "bills.empty": "No brokers yet.",
+    // Bills tab: Unpaid / Paid switch (admins). The paid list keeps the settled
+    // bills reachable after their broker leaves the unpaid list.
+    "bills.modeOpen": "Unpaid",
+    "bills.modePaid": "Paid",
+    "bills.paidSubtitle":
+      "Bills already paid, newest period first. Pick a broker's name to open its balance history.",
+    "bills.paidEmpty": "No paid bill yet.",
+    "bills.paidAt": "Paid at",
+    "bills.paidBy": "Paid by",
     "bills.colTotal": "Total due",
     "bills.colPeriod": "Period",
     "bills.colCarried": "Prev. period",
@@ -200,9 +211,20 @@ const I18N = {
     "bills.methodCredit": "Use handover credit",
     "bills.recipient": "Received by",
     "bills.recipientPlaceholder": "Name of the person who took the money",
+    "bills.amountReceived": "Amount received",
+    "bills.amountHint":
+      "At least {amount}. Anything above the bill stays on the broker's balance as credit for the next bill.",
+    "bills.amountTooLow": "The amount must be at least {amount}.",
     "bills.paid": "Bill paid",
     "bills.paidCredit": "Bill paid from handover credit",
+    "bills.paidWithCredit": "Bill paid — {amount} kept as credit",
     "bills.creditUsed": "Handover credit applied",
+    "bills.addBalance": "Add balance",
+    "bills.addBalanceInfo": "Money upfront for {broker} (no open bill).",
+    "bills.addBalanceHint":
+      "The money stays on the broker's balance as credit and the next bill takes it off.",
+    "bills.upfrontReason": "Upfront payment (credit)",
+    "bills.balanceAdded": "Balance added",
     "bills.skipCutoff": "Skip cutoff",
     "bills.skipCutoffHint":
       "Do not cut the broker off for this bill; it stays open and can be paid later. Works for this one bill only.",
@@ -255,6 +277,7 @@ const I18N = {
     "bills.breakdownSub":
       "Sub-broker: charged {charged} EUR · to us {cost} EUR · profit {profit} EUR",
     "err.billNotOpen": "This bill is no longer open for payment",
+    "err.billAmountTooLow": "The amount is below what is left to pay",
     "err.billsNoCredit": "No handover credit is available",
     "err.billsNoUnpaid": "No unpaid bill for this broker",
     "err.branchRequired": "A branch is required for a cash payment",
@@ -2052,19 +2075,30 @@ const I18N = {
     "nav.settings": "Настройки",
     settingsSaved: "Настройката е запазена",
 
-    // Админ и служител > Сметки. Неплатени сметки по брокери; служителите
-    // виждат само сумата, админът също и кратката разбивка.
+    // Админ и служител > Сметки. Всички брокери; брокер с неплатена сметка се
+    // плаща тук, а на брокер без сметка може да се добави баланс предварително
+    // (кредит). Служителите виждат само сумата, админът също и разбивката.
     "nav.bills": "Сметки",
-    "bills.hint": "Всички брокери с неплатена сметка; изберете сметка и запишете плащането.",
+    "bills.hint":
+      "Всички брокери; изберете сметка и запишете плащането или добавете баланс, който брокерът оставя предварително.",
     "bills.subtitleAdmin":
-      "Неплатени сметки с кратка разбивка. Всяка сметка се плаща отделно: изберете сметка и я платете в брой в клон, като предаване или с кредит от предаване.",
+      "Всички брокери. Неплатените сметки са с кратка разбивка и всяка се плаща отделно: в брой в клон, като предаване или с кредит от предаване. На брокер без сметка може да се добави баланс предварително като кредит.",
     "bills.subtitleEmployee":
-      "Неплатени сметки и колко се дължи. Изберете сметка и запишете плащането.",
+      "Всички брокери. Изберете сметка и запишете плащането или добавете баланс, който брокерът оставя предварително.",
     "bills.billingOff":
       "Билингът е изключен на сървъра; плащането на сметка не е налично в момента.",
     "bills.statBrokers": "Брокери с неплатени сметки",
     "bills.statTotal": "Общо за плащане",
-    "bills.empty": "Няма брокер с неплатена сметка.",
+    "bills.empty": "Още няма брокери.",
+    // Сметки: превключвател Неплатени / Платени (админ). Платените сметки
+    // остават достъпни и след като брокерът изчезне от неплатените.
+    "bills.modeOpen": "Неплатени",
+    "bills.modePaid": "Платени",
+    "bills.paidSubtitle":
+      "Вече платени сметки, най-новият период първи. Натиснете името на брокер, за да отворите историята на салдото му.",
+    "bills.paidEmpty": "Още няма платена сметка.",
+    "bills.paidAt": "Платена на",
+    "bills.paidBy": "Платена от",
     "bills.colTotal": "За плащане",
     "bills.colPeriod": "Период",
     "bills.colCarried": "Предходен период",
@@ -2092,9 +2126,21 @@ const I18N = {
     "bills.methodCredit": "С кредит от предаване",
     "bills.recipient": "Получил парите",
     "bills.recipientPlaceholder": "Име на човека, който получи парите",
+    "bills.amountReceived": "Получена сума",
+    "bills.amountHint":
+      "Поне {amount}. Всичко над сметката остава по баланса на брокера като кредит за следващата сметка.",
+    "bills.amountTooLow": "Сумата трябва да е поне {amount}.",
     "bills.paid": "Сметката е платена",
     "bills.paidCredit": "Сметката е платена с кредит от предаване",
+    "bills.paidWithCredit": "Сметката е платена — {amount} остава като кредит",
     "bills.creditUsed": "Кредитът от предаване е приложен",
+    "bills.addBalance": "Добави баланс",
+    "bills.addBalanceInfo":
+      "Пари предварително за {broker} (няма неплатена сметка).",
+    "bills.addBalanceHint":
+      "Парите остават по баланса на брокера като кредит и следващата сметка ги приспада.",
+    "bills.upfrontReason": "Предплащане (кредит)",
+    "bills.balanceAdded": "Балансът е добавен",
     "bills.skipCutoff": "Пропусни блокиране",
     "bills.skipCutoffHint":
       "Брокерът да не бъде блокиран за тази сметка; тя остава отворена и може да се плати по-късно. Важи само за тази сметка.",
@@ -2147,6 +2193,7 @@ const I18N = {
     "bills.breakdownSub":
       "Суб-брокер: за плащане {charged} EUR · към нас {cost} EUR · печалба {profit} EUR",
     "err.billNotOpen": "Тази сметка вече не е отворена за плащане",
+    "err.billAmountTooLow": "Сумата е под оставащото за плащане",
     "err.billsNoCredit": "Няма наличен кредит от предаване",
     "err.billsNoUnpaid": "Няма неплатена сметка за този брокер",
     "err.branchRequired": "За плащане в брой е нужен клон",
@@ -4003,6 +4050,7 @@ const SERVER_ERROR_TRANSLATIONS = {
   "reason is required": "err.reasonRequired",
   "recipient is required": "err.recipientRequired",
   "This bill is no longer open for payment": "err.billNotOpen",
+  "amount is below what is left to pay": "err.billAmountTooLow",
   "No handover credit available": "err.billsNoCredit",
   "No unpaid bill for this broker": "err.billsNoUnpaid",
   "branch is required for a cash payment": "err.branchRequired",
