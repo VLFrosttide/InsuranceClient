@@ -3881,10 +3881,284 @@ function renderTable(items, columns, actions, rowClass, onRowClick, options) {
   if (!items || items.length === 0) {
     return el("p", t("noData"), { class: "muted" });
   }
-  const table = el("table");
+  const opts = options || {};
+  // -------------------------------------------------------------------------
+  // Column resizing
+  //
+  // Every header cell can be dragged at its right edge (the strip painted by
+  // the .col-resizable rules in app.css). The chosen widths are kept in
+  // localStorage under a stable table id - options.tableId when the caller
+  // gives one, otherwise the column keys - so the next render (a sort, a
+  // reload, a new day, a rebuilt tab) draws the table the same way. The grab
+  // strip is a CSS pseudo-element, not a child node, so it never changes a
+  // header's text or the filter input some headers carry.
+  // -------------------------------------------------------------------------
+  const TABLE_WIDTHS_STORAGE_KEY = "tableColumnWidths";
+  const MIN_COLUMN_WIDTH = 40;
+  const RESIZE_EDGE_PX = 8;
+  const ACTIONS_COLUMN_ID = "__actions";
+  const columnSlots = columns.map((c, i) =>
+    String(c.key || c.sortKey || `col${i}`)
+  );
+  // Repeated keys (the users table has two BrokerId columns with different
+  // sort keys) get their position appended so each keeps a width of its own.
+  columnSlots.forEach((id, i) => {
+    if (columnSlots.indexOf(id) !== columnSlots.lastIndexOf(id)) {
+      columnSlots[i] = `${id}:${i}`;
+    }
+  });
+  if (actions) columnSlots.push(ACTIONS_COLUMN_ID);
+  const tableKey =
+    (typeof opts.tableId === "string" && opts.tableId.trim()) ||
+    columnSlots.join("|");
+
+  const readColumnWidths = () => {
+    if (typeof localStorage === "undefined" || !localStorage) return {};
+    try {
+      const raw = localStorage.getItem(TABLE_WIDTHS_STORAGE_KEY);
+      if (!raw) return {};
+      const all = JSON.parse(raw);
+      const mine = all && typeof all === "object" ? all[tableKey] : null;
+      return mine && typeof mine === "object" && !Array.isArray(mine)
+        ? mine
+        : {};
+    } catch (err) {
+      // Unreadable or blocked storage: start from the automatic widths.
+      return {};
+    }
+  };
+
+  const writeColumnWidths = (widths) => {
+    if (typeof localStorage === "undefined" || !localStorage) return;
+    try {
+      let all = {};
+      try {
+        const raw = localStorage.getItem(TABLE_WIDTHS_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : null;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          all = parsed;
+        }
+      } catch (err) {
+        all = {};
+      }
+      all[tableKey] = widths;
+      localStorage.setItem(TABLE_WIDTHS_STORAGE_KEY, JSON.stringify(all));
+    } catch (err) {
+      // Storage blocked or full: the widths still hold for this render.
+    }
+  };
+
+  const storedWidths = readColumnWidths();
+  const storedWidth = (slot) => {
+    const n = Number(storedWidths && storedWidths[slot]);
+    return Number.isFinite(n) && n > 0
+      ? Math.max(MIN_COLUMN_WIDTH, Math.round(n))
+      : 0;
+  };
+
+  const table = el("table", null, { class: "col-resizable" });
   const thead = el("thead");
   const headRow = el("tr");
-  columns.forEach((c) => {
+  // The header cells in column order with the storage slot of each, so a drag
+  // can freeze every column and remember the whole layout.
+  const headerCells = [];
+  const headerSlots = [];
+  let suppressSortClick = false;
+  let resizingColumn = false;
+  const measureColumn = (th) => {
+    if (!th) return 0;
+    try {
+      if (typeof th.getBoundingClientRect === "function") {
+        const rect = th.getBoundingClientRect();
+        if (rect && Number.isFinite(rect.width) && rect.width > 0) {
+          return rect.width;
+        }
+      }
+    } catch (err) {
+      // Fall through to offsetWidth below.
+    }
+    return Number.isFinite(th.offsetWidth) && th.offsetWidth > 0
+      ? th.offsetWidth
+      : 0;
+  };
+
+  const applyColumnWidth = (th, width) => {
+    const value = `${Math.max(MIN_COLUMN_WIDTH, Math.round(width))}px`;
+    try {
+      if (th && th.style) th.style.width = value;
+      else if (th && typeof th.setAttribute === "function") {
+        th.setAttribute("style", `width: ${value}`);
+      }
+    } catch (err) {
+      // A node without styling keeps its automatic width.
+    }
+  };
+
+  const columnWidthOf = (th) => {
+    if (!th) return 0;
+    const inline =
+      th.style && typeof th.style.width === "string"
+        ? parseFloat(th.style.width)
+        : NaN;
+    if (Number.isFinite(inline) && inline > 0) return inline;
+    return measureColumn(th);
+  };
+
+  const resizeListenTarget = () => {
+    if (
+      typeof window !== "undefined" &&
+      window &&
+      typeof window.addEventListener === "function"
+    ) {
+      return window;
+    }
+    if (
+      typeof document !== "undefined" &&
+      document &&
+      typeof document.addEventListener === "function"
+    ) {
+      return document;
+    }
+    return null;
+  };
+
+  const setBodyResizing = (active) => {
+    if (
+      typeof document === "undefined" ||
+      !document ||
+      !document.body ||
+      !document.body.classList
+    ) {
+      return;
+    }
+    if (active) document.body.classList.add("col-resizing");
+    else document.body.classList.remove("col-resizing");
+  };
+
+  const startColumnResize = (downEvent, th) => {
+    if (typeof downEvent.preventDefault === "function") {
+      downEvent.preventDefault();
+    }
+    if (typeof downEvent.stopPropagation === "function") {
+      downEvent.stopPropagation();
+    }
+    const cells = headerCells.slice();
+    const slots = headerSlots.slice();
+    // Freeze every column at its current width before switching to the fixed
+    // layout, so only the dragged boundary moves.
+    const startWidths = cells.map((cell) => measureColumn(cell));
+    if (!cells.length || startWidths.some((w) => !(w > 0))) return;
+    cells.forEach((cell, i) => applyColumnWidth(cell, startWidths[i]));
+    table.classList.add("col-widths-fixed");
+    table.classList.add("col-resizing");
+    if (th.classList && typeof th.classList.add === "function") {
+      th.classList.add("col-dragging");
+    }
+    setBodyResizing(true);
+    resizingColumn = true;
+    suppressSortClick = true;
+    const draggedIndex = cells.indexOf(th);
+    const startX = Number(downEvent.clientX) || 0;
+    const startWidth =
+      startWidths[draggedIndex] > 0
+        ? startWidths[draggedIndex]
+        : measureColumn(th);
+    let currentWidth = Math.round(startWidth);
+    let lastX = startX;
+
+    const onPointerMove = (moveEvent) => {
+      if (!moveEvent) return;
+      const x = Number(moveEvent.clientX);
+      if (Number.isFinite(x)) lastX = x;
+      const next = Math.max(
+        MIN_COLUMN_WIDTH,
+        Math.round(startWidth + (lastX - startX))
+      );
+      if (next === currentWidth) return;
+      currentWidth = next;
+      applyColumnWidth(th, currentWidth);
+      if (typeof moveEvent.preventDefault === "function") {
+        try {
+          moveEvent.preventDefault();
+        } catch (err) {
+          // A synthetic move event cannot always be cancelled.
+        }
+      }
+    };
+
+    const finish = () => {
+      const target = resizeListenTarget();
+      if (target && typeof target.removeEventListener === "function") {
+        target.removeEventListener("pointermove", onPointerMove);
+        target.removeEventListener("pointerup", finish);
+        target.removeEventListener("pointercancel", finish);
+      }
+      table.classList.remove("col-resizing");
+      if (th.classList && typeof th.classList.remove === "function") {
+        th.classList.remove("col-dragging");
+      }
+      setBodyResizing(false);
+      resizingColumn = false;
+      // Remember every column's width, so the next render reproduces the
+      // whole table exactly as it was left.
+      const widths = {};
+      cells.forEach((cell, i) => {
+        const w = Math.round(columnWidthOf(cell));
+        if (w >= MIN_COLUMN_WIDTH) widths[slots[i]] = w;
+      });
+      if (Object.keys(widths).length) writeColumnWidths(widths);
+      // The click that follows a drag must not sort the column. If no click
+      // arrives (the pointer left the header), the guard clears next turn.
+      if (typeof setTimeout === "function") {
+        setTimeout(() => {
+          suppressSortClick = false;
+        }, 0);
+      } else {
+        suppressSortClick = false;
+      }
+    };
+
+    const target = resizeListenTarget();
+    if (target && typeof target.addEventListener === "function") {
+      target.addEventListener("pointermove", onPointerMove);
+      target.addEventListener("pointerup", finish);
+      target.addEventListener("pointercancel", finish);
+    }
+    // In the browser pointer capture keeps the moves coming when the pointer
+    // leaves the header; the test fakes have no capture API.
+    if (typeof th.setPointerCapture === "function") {
+      try {
+        if (downEvent.pointerId !== undefined) {
+          th.setPointerCapture(downEvent.pointerId);
+        }
+      } catch (err) {
+        // Ignore a pointer that is already gone.
+      }
+    }
+  };
+
+  const wireColumnResize = (th) => {
+    if (typeof th.addEventListener !== "function") return;
+    th.addEventListener("pointerdown", (event) => {
+      if (!event) return;
+      if (event.button !== undefined && event.button !== 0) return;
+      if (resizingColumn) return;
+      if (typeof th.getBoundingClientRect !== "function") return;
+      let rect = null;
+      try {
+        rect = th.getBoundingClientRect();
+      } catch (err) {
+        return;
+      }
+      const x = Number(event.clientX);
+      if (!rect || !Number.isFinite(x) || !Number.isFinite(rect.right)) return;
+      const distance = rect.right - x;
+      if (distance < -2 || distance > RESIZE_EDGE_PX) return;
+      startColumnResize(event, th);
+    });
+  };
+
+  columns.forEach((c, columnIndex) => {
     // A column may replace its plain label with a live node: the brokers
     // table's "Name" header (and the users table's "Username" header) is a
     // filter input. Everything else keeps the ordinary text label.
@@ -3904,13 +4178,40 @@ function renderTable(items, columns, actions, rowClass, onRowClick, options) {
         );
       }
     }
+    const slot = columnSlots[columnIndex];
+    const saved = storedWidth(slot);
+    if (saved > 0) {
+      applyColumnWidth(th, saved);
+      table.classList.add("col-widths-fixed");
+    }
+    headerCells.push(th);
+    headerSlots.push(slot);
+    wireColumnResize(th);
     if (typeof c.onHeaderClick === "function") {
       th.classList.add("sortable");
-      th.addEventListener("click", () => c.onHeaderClick());
+      th.addEventListener("click", () => {
+        // A click that ends a column drag must not toggle the sort order.
+        if (suppressSortClick) {
+          suppressSortClick = false;
+          return;
+        }
+        c.onHeaderClick();
+      });
     }
     headRow.appendChild(th);
   });
-  if (actions) headRow.appendChild(el("th", t("actions")));
+  if (actions) {
+    const actionHeader = el("th", t("actions"));
+    const savedActionWidth = storedWidth(ACTIONS_COLUMN_ID);
+    if (savedActionWidth > 0) {
+      applyColumnWidth(actionHeader, savedActionWidth);
+      table.classList.add("col-widths-fixed");
+    }
+    headerCells.push(actionHeader);
+    headerSlots.push(ACTIONS_COLUMN_ID);
+    wireColumnResize(actionHeader);
+    headRow.appendChild(actionHeader);
+  }
   thead.appendChild(headRow);
   table.appendChild(thead);
 
@@ -5796,6 +6097,7 @@ async function adminUsers() {
     {
       revealActions: true,
       sort: userSort,
+      tableId: "users",
       // Sorting rebuilds the table (and its header input), so the rows are
       // remapped and the username filter re-applied after every render.
       onRender: (sorted, holder) => {
@@ -5844,7 +6146,7 @@ async function adminUsers() {
         ],
         () => "row-deleted",
         null,
-        { revealActions: true, sort: deletedUserSort }
+        { revealActions: true, sort: deletedUserSort, tableId: "deletedUsers" }
       )
     );
   }
@@ -7647,7 +7949,7 @@ async function currentCashView(overrideBranch, overrideDate) {
     policyRowActions,
     (item) => annulledRowClass(item),
     undefined,
-    { sort: cashTableSort.cardInsurances }
+    { sort: cashTableSort.cardInsurances, tableId: "cardInsurances" }
   );
 
   // Walk-in policies paid in CASH on the picked day. This is the list behind the
@@ -7686,7 +7988,7 @@ async function currentCashView(overrideBranch, overrideDate) {
     policyRowActions,
     (item) => annulledRowClass(item),
     undefined,
-    { sort: cashTableSort.cashInsurances }
+    { sort: cashTableSort.cashInsurances, tableId: "cashInsurances" }
   );
 
   // A "Reset to 0" clears the cash drawer (one `cash_resets` row per currency)
@@ -8736,7 +9038,7 @@ async function brokersView() {
       showBalance
         ? (b) => brokerHistoryView(b, 1, brokerAsOfDate)
         : null,
-      { revealActions: true }
+      { revealActions: true, tableId: "brokers" }
     );
 
     // Remember each rendered row with the broker name it shows, so the header
@@ -8800,7 +9102,7 @@ async function brokersView() {
         ],
         () => "row-deleted",
         null,
-        { revealActions: true }
+        { revealActions: true, tableId: "deletedBrokers" }
       )
     );
     view.appendChild(deletedHolder);
@@ -12716,13 +13018,25 @@ function reconRenderResults(result, onInsuranceEdited) {
     );
   }
 
-  const buildSection = (section, title, items, columns, rowClass, sort, actions) => {
+  const buildSection = (
+    section,
+    title,
+    items,
+    columns,
+    rowClass,
+    sort,
+    actions,
+    tableId
+  ) => {
     section.appendChild(el("h3", `${title} (${items.length})`));
     // A sortable table: only the four columns reconResultColumn marks sortable
     // react to a header click, and the chosen order is kept in reconTableSort
     // so a rebuilt screen (back from another tab) shows the same order.
     section.appendChild(
-      sortableTable(items, columns, actions || null, rowClass, undefined, { sort })
+      sortableTable(items, columns, actions || null, rowClass, undefined, {
+        sort,
+        tableId,
+      })
     );
   };
 
@@ -12752,7 +13066,9 @@ function reconRenderResults(result, onInsuranceEdited) {
       ...reconResultColumns(),
     ],
     () => "row-missing",
-    reconTableSort.missingDb
+    reconTableSort.missingDb,
+    undefined,
+    "reconMissingDb"
   );
 
   // --- Insurances in the database that the file does not list -------------
@@ -12794,7 +13110,8 @@ function reconRenderResults(result, onInsuranceEdited) {
     [createdColumn, ...reconResultColumns()],
     () => "row-missing",
     reconTableSort.missingFile,
-    actionsFor(missingFileRows)
+    actionsFor(missingFileRows),
+    "reconMissingFile"
   );
 
   // --- Partial data mismatches (mismatching cells in dark red) ------------
@@ -12840,7 +13157,8 @@ function reconRenderResults(result, onInsuranceEdited) {
     ],
     undefined,
     reconTableSort.mismatches,
-    actionsFor(result.mismatches)
+    actionsFor(result.mismatches),
+    "reconMismatches"
   );
 
   wrap.appendChild(missingDbSection);
@@ -14881,7 +15199,11 @@ function profitChannelCard(report) {
         { ...report.walkIn, label: t("profits.walkIn") },
         { ...report.broker, label: t("profits.broker") },
       ]),
-      profitBreakdownColumns(report.currency, "profits.channel")
+      profitBreakdownColumns(report.currency, "profits.channel"),
+      null,
+      null,
+      null,
+      { tableId: "profitsByChannel" }
     )
   );
   return card;
@@ -14982,7 +15304,11 @@ function profitStatisticsNodes(report) {
           label: profitTypeLabel(row.type),
         }))
       ),
-      profitBreakdownColumns(currency, "profits.type")
+      profitBreakdownColumns(currency, "profits.type"),
+      null,
+      null,
+      null,
+      { tableId: "profitsByType" }
     )
   );
 
@@ -14995,7 +15321,11 @@ function profitStatisticsNodes(report) {
           label: profitDurationLabel(row.duration),
         }))
       ),
-      profitBreakdownColumns(currency, "profits.byDuration")
+      profitBreakdownColumns(currency, "profits.byDuration"),
+      null,
+      null,
+      null,
+      { tableId: "profitsByDuration" }
     )
   );
 

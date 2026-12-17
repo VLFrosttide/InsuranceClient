@@ -600,6 +600,54 @@ th.sortable:hover {
   color: var(--text);
 }
 
+/* ---------------------------------------------------------------------------
+   Resizable table columns (renderTable in WorkPage.js)
+
+   Every header cell carries an 8px grab strip at its right edge. It is a
+   pseudo-element so a header keeps its label (or the live filter input it may
+   hold) untouched; the pointerdown is caught on the th itself, which checks
+   the click landed in this strip. Widths are kept in localStorage and applied
+   as inline widths on the th, with table-layout: fixed so the chosen widths
+   are honoured exactly (the wrapper scrolls sideways when they outgrow it).
+   --------------------------------------------------------------------------- */
+.col-resizable th {
+  position: relative;
+}
+.col-resizable th::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+}
+/* A quiet divider shows where the boundary can be grabbed; while a drag is in
+   progress the line stays lit on the column being moved. */
+.col-resizable th:hover::after,
+.col-resizable th.col-dragging::after {
+  background: linear-gradient(
+    to right,
+    transparent calc(100% - 2px),
+    var(--panel-border) calc(100% - 2px)
+  );
+}
+.col-resizable.col-widths-fixed {
+  table-layout: fixed;
+}
+.col-resizable.col-widths-fixed th,
+.col-resizable.col-widths-fixed td {
+  overflow-wrap: anywhere;
+}
+/* Keep the resize cursor everywhere while a boundary is being dragged, even
+   when the pointer runs ahead of the column or over another cell. */
+body.col-resizing,
+body.col-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
 h1,
 h2,
 h3 {
