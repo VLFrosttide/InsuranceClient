@@ -178,6 +178,13 @@ const I18N = {
     "bills.colCredit": "Handover credit",
     "bills.colDue": "Pay within 72 hours",
     "bills.colBreakdown": "Quick breakdown",
+    "bills.colPeriod": "Period",
+    "bills.colCarried": "Prev. period",
+    "bills.colPeriodOwed": "Owed for period",
+    "bills.colPeriodTotal": "Total",
+    "bills.colPaidInPeriod": "Payments during the period",
+    "bills.colPayable": "Left to pay",
+    "bills.colStatus": "Status",
     "bills.billSelect": "Bill to pay",
     "bills.pay": "Pay",
     "bills.payTitle": "Pay bill",
@@ -203,6 +210,28 @@ const I18N = {
     "bills.dueWithCut": "by {due} 23:59 · blocked from {cut} 00:00",
     "bills.dueBy": "by {due} 23:59",
     "bills.cutFrom": "blocked from {cut} 00:00",
+    // The selected bill's running account (same figures as the website's
+    // bills table). Statuses follow the website's wording.
+    "bills.carriedOwedHint":
+      "Still owed from the previous period — added to this bill.",
+    "bills.carriedCreditHint":
+      "Credit from the previous period — taken off this bill.",
+    "bills.periodOwedHint":
+      "This period's policies, before the balance from the previous period is added.",
+    "bills.periodTotalHint":
+      "This period's charges plus the balance from the previous period.",
+    "bills.paidInPeriodHint": "Payments made during this period.",
+    "bills.payableHint": "What still has to be paid on this bill.",
+    "bills.exceedsPolicies":
+      "This bill asks {amount} more than the policies in it — the office has to correct it.",
+    "bills.statusOpen": "Open",
+    "bills.statusPaid": "Paid",
+    "bills.statusCarried": "Included in a later bill",
+    "bills.statusAdjusted": "Adjusted",
+    "bills.statusCredit": "Covered by credit",
+    "bills.statusPaidInPeriod": "Covered by payments",
+    "bills.statusPartial": "Partly covered",
+    "bills.statusAnomaly": "Check with the office",
     "bills.breakdownTitle": "Quick breakdown",
     "bills.breakdownDuration": "{count} × {duration} days{annulled}",
     "bills.breakdownDurationAnnulled": " ({n} annulled)",
@@ -513,6 +542,7 @@ const I18N = {
     "annulled.taxHint":
       "Type the amount to keep from the refund - any number, decimals allowed. Empty keeps the suggestion. No fault is always free. Only a broker's tax is kept from the refund; a worker's tax is docked from their salary instead, so the whole price goes back to the customer.",
     "annulled.fault": "At fault",
+    "annulled.reason": "Reason for the annulment",
     "annulled.submit": "Submit decision",
     "annulled.submitting": "Submitting…",
     "annulled.decided": "Annulment decided",
@@ -2012,6 +2042,13 @@ const I18N = {
     "bills.colCredit": "Кредит от предаване",
     "bills.colDue": "Плащане до 72 часа",
     "bills.colBreakdown": "Кратка разбивка",
+    "bills.colPeriod": "Период",
+    "bills.colCarried": "Предходен период",
+    "bills.colPeriodOwed": "Дължимо за периода",
+    "bills.colPeriodTotal": "Общо",
+    "bills.colPaidInPeriod": "Плащания през периода",
+    "bills.colPayable": "Остава за плащане",
+    "bills.colStatus": "Статус",
     "bills.billSelect": "Сметка за плащане",
     "bills.pay": "Плати",
     "bills.payTitle": "Плащане на сметка",
@@ -2037,6 +2074,28 @@ const I18N = {
     "bills.dueWithCut": "до {due} 23:59 ч. · блокиране от {cut} 00:00 ч.",
     "bills.dueBy": "до {due} 23:59 ч.",
     "bills.cutFrom": "блокиране от {cut} 00:00 ч.",
+    // Избраната сметка като разчет (същите числа като таблицата със сметки
+    // в сайта). Статусите са със същите думи като в сайта.
+    "bills.carriedOwedHint":
+      "Остава дължимо от предходния период — добавено към тази сметка.",
+    "bills.carriedCreditHint":
+      "Кредит от предходния период — приспаднат от тази сметка.",
+    "bills.periodOwedHint":
+      "Полиците от този период, преди да се добави салдото от предходния период.",
+    "bills.periodTotalHint":
+      "Начисленото за периода плюс салдото от предходния период.",
+    "bills.paidInPeriodHint": "Плащания, направени през периода.",
+    "bills.payableHint": "Остава за плащане по тази сметка.",
+    "bills.exceedsPolicies":
+      "Тази сметка иска с {amount} повече от полиците в нея — офисът трябва да я коригира.",
+    "bills.statusOpen": "За плащане",
+    "bills.statusPaid": "Платена",
+    "bills.statusCarried": "Включена в следваща сметка",
+    "bills.statusAdjusted": "Коригирана",
+    "bills.statusCredit": "Покрита с кредит",
+    "bills.statusPaidInPeriod": "Покрита с плащания",
+    "bills.statusPartial": "Частично покрита",
+    "bills.statusAnomaly": "Проверете с офиса",
     "bills.breakdownTitle": "Кратка разбивка",
     "bills.breakdownDuration": "{count} × {duration} дни{annulled}",
     "bills.breakdownDurationAnnulled": " ({n} анулирани)",
@@ -2344,6 +2403,7 @@ const I18N = {
     "annulled.taxHint":
       "Въведете сумата, която се задържа от връщането - произволно число, може и с десетични. Празно поле оставя предложената такса. Без вина такса не се дължи. От връщането се задържа само такса на брокер; таксата на служител се удържа от заплатата му, затова на клиента се връща цялата сума.",
     "annulled.fault": "Виновен",
+    "annulled.reason": "Причина за анулирането",
     "annulled.submit": "Потвърди решението",
     "annulled.submitting": "Изпращане…",
     "annulled.decided": "Анулацията е решена",

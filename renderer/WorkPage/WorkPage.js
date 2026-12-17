@@ -2778,6 +2778,20 @@ function handleBrokerBalanceChanged(msg) {
   }
 }
 
+/** Re-read the Annulment tab when it is the view on screen. */
+function refreshAnnulledViewIfVisible() {
+  if (
+    !Content.querySelector(".annulled-heading, .annulled-grid, .annulled-empty")
+  ) {
+    return;
+  }
+  Promise.resolve()
+    .then(() => annulledView())
+    .catch((err) =>
+      console.error("Failed to refresh the annulment requests:", err)
+    );
+}
+
 function setupEmailSocket() {
   // Admins receive the unread email cards as well, so they can work an email
   // themselves when no worker is available.
@@ -2807,6 +2821,15 @@ function setupEmailSocket() {
       noteRequestPush(msg.data);
       dropRequestCard(msg.data && msg.data.id);
       renderEmailCardsIfVisible();
+    },
+    // A broker asked for an annulment (or an admin decided one): the card is
+    // not on this dashboard, it waits on the Annulment tab. Refresh that tab
+    // when it is the one on screen, so it appears without a reload.
+    annulment_new: () => {
+      refreshAnnulledViewIfVisible();
+    },
+    annulment_updated: () => {
+      refreshAnnulledViewIfVisible();
     },
     auth_ok: () => {
       // Requests are a REST resource: every (re)connect re-reads them, so
@@ -17813,6 +17836,207 @@ function billByIdOf(row, id) {
   return list.find((b) => Number(b.id) === Number(id)) || billsOldestBill(row);
 }
 
+// The selected bill's running account, calculated the way the website's bills
+// page does it (InsuranceWebsite/dashboard.js billFigures): the balance brought
+// over from the previous period, the period's own charges, the two summed, what
+// was paid during the period and what is still to pay. The period's payments
+// and the period's opening/closing balances come from the broker's balance
+// history (GET /brokers/:id/history), exactly like the website reads them.
+
+// Money rounded to cents (float dust is not money).
+function billsRound(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+}
+
+// The handover credit already spent on a bill (`creditApplied`, never more
+// than the bill itself). A server that does not send it has none applied.
+function billCreditApplied(bill) {
+  const amount = Number(bill && bill.amount) || 0;
+  const applied = Number(bill && bill.creditApplied) || 0;
+  return Math.max(0, Math.min(amount, billsRound(applied)));
+}
+
+// Whether a bill's amount already has the period's payments netted into it.
+// A bill struck after the server's period-end-debt rule asks for the debt at
+// the end of the period - the balance already nets every payment made inside
+// it - so subtracting the period's payments again would understate the bill.
+// Older bills ask for the period's own total (`charges - refund + carried`),
+// which leaves the payments made inside the period to be taken off here. An
+// admin adjustment keeps the same split.
+function billNetsPeriodPayments(bill) {
+  if (!bill) return false;
+  const charges = Number(bill.charges);
+  if (!Number.isFinite(charges)) return false;
+  const refund = Number(bill.refund) || 0;
+  const carried = Number(bill.carriedOver) || 0;
+  const own = billsRound(Math.max(0, charges - refund + carried));
+  const amount = Number(bill.amount) || 0;
+  if (amount >= own - 0.005) return false;
+  if (bill.originalAmount !== null && bill.originalAmount !== undefined) {
+    const original = Number(bill.originalAmount);
+    if (Number.isFinite(original) && original >= own - 0.005) return false;
+  }
+  return true;
+}
+
+// The payments the broker made inside a bill's own period: a branch top-up
+// ("increase") or a hand-over ("handover") dated from periodStart to periodEnd,
+// both days included. The ledger stamps a payment in the client's wall clock,
+// so its calendar day is the day the office recorded it.
+function billsPeriodPayments(payments, bill) {
+  const rows = Array.isArray(payments) ? payments : [];
+  if (!rows.length) return 0;
+  const start = String((bill && bill.periodStart) || "").slice(0, 10);
+  const end = String((bill && bill.periodEnd) || "").slice(0, 10);
+  if (!start || !end) return 0;
+  let total = 0;
+  for (const m of rows) {
+    if (!m) continue;
+    const type = String(m.Type || "").trim();
+    if (type !== "increase" && type !== "handover") continue;
+    const day = String(m.CreatedAt || "").slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
+    if (day >= start && day <= end) total += Number(m.Amount) || 0;
+  }
+  return billsRound(total);
+}
+
+// What a bill adds up to, period by period:
+//   paid     payments the broker made inside the bill's own period;
+//   carried  what of the previous period's balance this bill carries - owed
+//            when positive (added to the bill), a credit when negative;
+//   total    carried + the period's charges - the bill's total before what was
+//            paid or covered by credit is taken off;
+//   payable  what is still to pay on the bill;
+//   covered  handover credit already spent on it (`creditApplied`);
+//   excess   a bill asking more than its own charges plus the balance it
+//            carried from before (an admin raised it: the office corrects it).
+// `context.ledger` is the period's { opening, closing } balance (owed positive)
+// and `context.payments` the broker's payment movements. Without a ledger (an
+// employee account) the bill's own figures are all there is.
+function billsFigures(bill, context) {
+  const ctx = context || {};
+  const amount = Number(bill && bill.amount) || 0;
+  const charges = Number(bill && bill.charges);
+  const hasCharges = Number.isFinite(charges);
+  const refund = Number(bill && bill.refund) || 0;
+  const applied = billCreditApplied(bill);
+  const status = String((bill && bill.status) || "open");
+  const open = status === "open";
+  const paid = billsPeriodPayments(ctx.payments, bill);
+  const ledger = ctx.ledger || null;
+  const adjusted =
+    Boolean(bill) &&
+    bill.originalAmount !== null &&
+    bill.originalAmount !== undefined;
+  const nets = billNetsPeriodPayments(bill);
+
+  let carried = 0;
+  let total = amount;
+  let payable = 0;
+  if (ledger && hasCharges) {
+    const closing = billsRound(Number(ledger.closing) || 0);
+    const chargesNet = billsRound(charges - refund);
+    // The period's charges and its payments explain all of the balance change
+    // but the brought-forward balance, which is the remainder.
+    carried = billsRound(closing + paid - chargesNet);
+    total = billsRound(carried + chargesNet);
+    // A hand-adjusted bill keeps the office's figure; every other bill follows
+    // the ledger's closing balance (the debt at the end of the period).
+    payable = !open
+      ? 0
+      : adjusted
+      ? Math.max(0, billsRound(amount - applied - (nets ? 0 : paid)))
+      : Math.max(0, billsRound(closing - applied));
+  } else {
+    // No ledger: a bill whose amount already nets everything carries its
+    // balance inside `amount`; an older charges-based bill is raised by the
+    // balance it stores as carried.
+    carried = nets ? 0 : Number(bill && bill.carriedOver) || 0;
+    total = billsRound(amount + carried);
+    payable = !open
+      ? 0
+      : Math.max(0, billsRound(amount + carried - applied - (nets ? 0 : paid)));
+  }
+
+  const storedCarried = Number(bill && bill.carriedOver) || 0;
+  const legit = hasCharges
+    ? billsRound(Math.max(0, charges - refund + storedCarried))
+    : amount;
+  const excess = open ? Math.max(0, billsRound(amount - legit)) : 0;
+  const state = !open
+    ? "none"
+    : paid + applied <= 0.005
+    ? "none"
+    : payable <= 0.005
+    ? "full"
+    : "partial";
+
+  return {
+    paid: billsRound(paid),
+    covered: applied,
+    carried: billsRound(carried),
+    periodOwed: billsRound(total - carried),
+    total,
+    payable: billsRound(payable),
+    excess,
+    state,
+    ledger: Boolean(ledger),
+  };
+}
+
+// The status chip of a bill: the payment state, or how much of it the period's
+// payments and handover credit already cover.
+function billStatusChip(bill, coverage) {
+  const status = String((bill && bill.status) || "open");
+  if (status === "paid") return { key: "bills.statusPaid", cls: "is-paid" };
+  if (status === "carried") {
+    return { key: "bills.statusCarried", cls: "is-carried" };
+  }
+  if (status === "open") {
+    if (coverage && coverage.excess > 0.005) {
+      return { key: "bills.statusAnomaly", cls: "is-anomaly" };
+    }
+    if (coverage && coverage.state === "full") {
+      return coverage.covered > 0.005
+        ? { key: "bills.statusCredit", cls: "is-credit" }
+        : { key: "bills.statusPaidInPeriod", cls: "is-credit" };
+    }
+    if (coverage && coverage.state === "partial") {
+      return { key: "bills.statusPartial", cls: "is-partial" };
+    }
+    const adjusted =
+      bill &&
+      bill.originalAmount !== null &&
+      bill.originalAmount !== undefined;
+    if (adjusted) return { key: "bills.statusAdjusted", cls: "is-open" };
+  }
+  return { key: "bills.statusOpen", cls: "is-open" };
+}
+
+// The balance brought over from the previous period, signed the way a balance
+// is read: owed is a negative figure (warning colour), a credit on the account
+// a positive one (green). "—" when nothing was carried.
+function billsCarriedCell(figs) {
+  const carried = billsRound(figs && figs.carried);
+  if (carried > 0.005) {
+    return {
+      text: `-${money(carried)}`,
+      cls: "bills-carried-owed",
+      hintKey: "bills.carriedOwedHint",
+    };
+  }
+  if (carried < -0.005) {
+    return {
+      text: `+${money(Math.abs(carried))}`,
+      cls: "bills-carried-credit",
+      hintKey: "bills.carriedCreditHint",
+    };
+  }
+  return { text: "—", cls: "", hintKey: "" };
+}
+
 // The quick breakdown an admin sees, as plain lines ("10 × 90 days",
 // "Annulled policies: 9", credit from previous period, ...). Never called for
 // an employee: their payload has no breakdownInfo at all.
@@ -17912,14 +18136,127 @@ function billsPayPayload(options) {
   return payload;
 }
 
+// The broker's payment movements (all pages of GET /brokers/:id/history, kept
+// to "increase" / "handover") and the opening/closing balance of one bill's
+// period, read the way the website's bills page reads them. Cached per view;
+// a failure is not fatal - the figures fall back to the bill's own amounts.
+const BILLS_PAYMENT_PAGE_SIZE = 100;
+const BILLS_HISTORY_CONCURRENCY = 4;
+let billsHistoryActive = 0;
+const billsHistoryQueue = [];
+
+function drainBillsHistoryQueue() {
+  while (
+    billsHistoryActive < BILLS_HISTORY_CONCURRENCY &&
+    billsHistoryQueue.length
+  ) {
+    const item = billsHistoryQueue.shift();
+    billsHistoryActive += 1;
+    Promise.resolve()
+      .then(item.task)
+      .then(
+        (value) => {
+          billsHistoryActive -= 1;
+          item.resolve(value);
+          drainBillsHistoryQueue();
+        },
+        (err) => {
+          billsHistoryActive -= 1;
+          item.reject(err);
+          drainBillsHistoryQueue();
+        }
+      );
+  }
+}
+
+function billsHistoryRequest(url) {
+  return new Promise((resolve, reject) => {
+    billsHistoryQueue.push({ task: () => api(url), resolve, reject });
+    drainBillsHistoryQueue();
+  });
+}
+
+function billsPaymentsFor(cache, brokerId) {
+  const id = Number(brokerId);
+  if (cache.has(id)) return cache.get(id);
+  const pending = (async () => {
+    const collected = [];
+    const seen = new Set();
+    let page = 1;
+    let totalPages = 1;
+    do {
+      const data = await billsHistoryRequest(
+        `/brokers/${id}/history?page=${page}&pageSize=${BILLS_PAYMENT_PAGE_SIZE}&tzOffset=${-new Date().getTimezoneOffset()}`
+      );
+      for (const m of (data && data.movements) || []) {
+        if (!m) continue;
+        const type = String(m.Type || "").trim();
+        if (type !== "increase" && type !== "handover") continue;
+        const key = m.id === undefined || m.id === null ? null : String(m.id);
+        if (key !== null) {
+          if (seen.has(key)) continue;
+          seen.add(key);
+        }
+        collected.push(m);
+      }
+      totalPages = Number(data && data.totalPages) || 1;
+      page += 1;
+    } while (page <= totalPages);
+    return collected;
+  })().catch(() => null);
+  cache.set(id, pending);
+  return pending;
+}
+
+function billsLedgerFor(cache, brokerId, bill) {
+  const id = Number(brokerId);
+  const billId = Number(bill && bill.id);
+  const key = `${id}:${billId}`;
+  if (cache.has(key)) return cache.get(key);
+  const pending = (async () => {
+    const start = String((bill && bill.periodStart) || "").slice(0, 10);
+    const end = String((bill && bill.periodEnd) || "").slice(0, 10);
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(start) ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(end)
+    ) {
+      return null;
+    }
+    const qs =
+      `since=${encodeURIComponent(start)}` +
+      `&until=${encodeURIComponent(nextLocalDate(end))}` +
+      `&page=1&pageSize=1&tzOffset=${-new Date().getTimezoneOffset()}`;
+    const data = await billsHistoryRequest(`/brokers/${id}/history?${qs}`);
+    const raw = (v) =>
+      v === null || v === undefined || String(v).trim() === ""
+        ? NaN
+        : Number(v);
+    const opening = raw(data && data.balanceAtStart);
+    const closing = raw(data && data.balanceAtEnd);
+    if (!Number.isFinite(opening) || !Number.isFinite(closing)) return null;
+    return { opening: billsRound(-opening), closing: billsRound(-closing) };
+  })().catch(() => null);
+  cache.set(key, pending);
+  return pending;
+}
+
+// Bumped on every render of the Bills tab so a slow history read from an older
+// render can never paint into the table that replaced it.
+let billsViewToken = 0;
+
 async function billsView() {
   const data = await api("/brokers/bills/unpaid");
   const isAdmin = userRole === "1";
   refreshActiveBrokersView = () => billsView();
+  const viewToken = ++billsViewToken;
   const rows = (data && data.brokers) || [];
   const billingEnabled = data && data.billingEnabled !== false;
   const selectedBill = new Map();
   const breakdownNodes = new Map();
+  const figureNodes = new Map();
+  const figureState = new Map();
+  const paymentCache = new Map();
+  const ledgerCache = new Map();
 
   const view = el("section", null, { class: "bills-view" });
   // Marks this view for the live-refresh handler (broker_balance_changed).
@@ -17971,6 +18308,123 @@ async function billsView() {
     node.title = text || "";
   };
 
+  const figureNodeOf = (row) => {
+    const id = Number(row.brokerId);
+    let nodes = figureNodes.get(id);
+    if (!nodes) {
+      nodes = {};
+      figureNodes.set(id, nodes);
+    }
+    return nodes;
+  };
+
+  const selectedFigureBill = (broker) =>
+    billByIdOf(broker, selectedBill.get(Number(broker.brokerId)));
+
+  // The figures of the selected bill (see billsFigures). An employee gets the
+  // final sum only: the server sends no charges, no credit and no period
+  // history, so the figures fall back to the bill's own amount - left to pay.
+  // An admin's row stays empty ("…") until the period history read answers.
+  const figuresOf = (broker) => {
+    const bill = selectedFigureBill(broker);
+    if (!bill) return null;
+    const state = figureState.get(Number(broker.brokerId));
+    if (state && Number(state.billId) === Number(bill.id)) return state.figs;
+    if (isAdmin) return null;
+    return billsFigures(bill, {});
+  };
+
+  const paintFigures = (broker) => {
+    const brokerId = Number(broker.brokerId);
+    const nodes = figureNodes.get(brokerId);
+    if (!nodes) return;
+    const bill = selectedFigureBill(broker);
+    if (nodes.period) {
+      nodes.period.textContent = bill ? billPeriodLabel(bill) : "—";
+    }
+    if (nodes.due) nodes.due.textContent = bill ? billsDueText(bill) : "—";
+    const figs = figuresOf(broker);
+    if (nodes.status) {
+      if (!figs || !bill) {
+        nodes.status.textContent = figs === null ? "…" : "—";
+        nodes.status.className = "bills-status";
+        nodes.status.title = "";
+      } else {
+        const chip = billStatusChip(bill, figs);
+        nodes.status.textContent = t(chip.key);
+        nodes.status.className = `bills-status ${chip.cls}`;
+        nodes.status.title =
+          figs.excess > 0.005
+            ? fmt(t("bills.exceedsPolicies"), { amount: money(figs.excess) })
+            : "";
+      }
+    }
+    if (nodes.left) {
+      nodes.left.textContent = figs ? money(figs.payable) : "…";
+      nodes.left.className =
+        "bills-payable" +
+        (!figs ? "" : figs.payable > 0.005 ? " neg" : " pos");
+      nodes.left.title = t("bills.payableHint");
+    }
+    if (!nodes.carried) return; // an employee has no detail columns
+    if (!figs) {
+      for (const key of ["carried", "owed", "total", "paid"]) {
+        if (!nodes[key]) continue;
+        nodes[key].textContent = "…";
+        nodes[key].title = "";
+      }
+      nodes.carried.className = "bills-carried-col";
+      return;
+    }
+    const carried = billsCarriedCell(figs);
+    nodes.carried.textContent = carried.text;
+    nodes.carried.className =
+      "bills-carried-col" + (carried.cls ? ` ${carried.cls}` : "");
+    nodes.carried.title = carried.hintKey ? t(carried.hintKey) : "";
+    nodes.owed.textContent = money(figs.periodOwed);
+    nodes.owed.title = t("bills.periodOwedHint");
+    nodes.total.textContent = money(figs.total);
+    nodes.total.title = t("bills.periodTotalHint");
+    nodes.paid.textContent = figs.paid > 0.005 ? money(figs.paid) : "—";
+    nodes.paid.title = t("bills.paidInPeriodHint");
+  };
+
+  // Load the period history of the selected bill (payments made inside the
+  // period + the period's closing balance), then paint the website's figures.
+  const loadFigures = async (broker) => {
+    if (!isAdmin) return;
+    const brokerId = Number(broker.brokerId);
+    const bill = selectedFigureBill(broker);
+    if (!bill) return;
+    const billId = Number(bill.id);
+    const [payments, ledger] = await Promise.all([
+      billsPaymentsFor(paymentCache, brokerId),
+      billsLedgerFor(ledgerCache, brokerId, bill),
+    ]);
+    if (viewToken !== billsViewToken) return;
+    const current = selectedFigureBill(broker);
+    if (!current || Number(current.id) !== billId) return;
+    figureState.set(brokerId, {
+      billId,
+      figs: billsFigures(bill, { payments: payments || [], ledger }),
+    });
+    paintFigures(broker);
+  };
+
+  const selectBill = (broker, billId) => {
+    const brokerId = Number(broker.brokerId);
+    const next = Number(billId);
+    const before = selectedBill.get(brokerId);
+    selectedBill.set(brokerId, next);
+    if (Number(before) !== next) {
+      const state = figureState.get(brokerId);
+      if (state && Number(state.billId) !== next) figureState.delete(brokerId);
+    }
+    syncBreakdown(broker);
+    paintFigures(broker);
+    loadFigures(broker);
+  };
+
   const columns = [
     {
       key: "name",
@@ -18012,11 +18466,6 @@ async function billsView() {
       format: (v) => (Number(v) ? money(v) : "—"),
     },
     {
-      key: "oldestBillId",
-      label: t("bills.colDue"),
-      render: (_v, row) => el("span", billsDueText(billsOldestBill(row))),
-    },
-    {
       key: "bills",
       label: t("bills.billSelect"),
       render: (_v, row) => {
@@ -18043,13 +18492,98 @@ async function billsView() {
         sel.value = String(oldest ? oldest.id : "");
         selectedBill.set(Number(row.brokerId), Number(sel.value));
         sel.addEventListener("change", () => {
-          selectedBill.set(Number(row.brokerId), Number(sel.value));
-          syncBreakdown(row);
+          selectBill(row, sel.value);
         });
         return sel;
       },
     },
   ];
+
+  // The selected bill's running account, calculated like the website's bills
+  // page: the period, what it carries over from the previous period, the
+  // period's own charges, the two summed, what was paid during the period,
+  // what is left to pay and the status at the end. The detail columns (prev.
+  // period, owed for period, total, payments during the period) are ADMIN ONLY:
+  // the server sends an employee the final sum only (no charges, no history),
+  // so they see the period, left to pay and the status.
+  columns.push({
+    key: "billPeriod",
+    label: t("bills.colPeriod"),
+    render: (_v, row) => {
+      const span = el("span", "—");
+      figureNodeOf(row).period = span;
+      return span;
+    },
+  });
+  if (isAdmin) {
+    columns.push(
+      {
+        key: "billCarried",
+        label: t("bills.colCarried"),
+        render: (_v, row) => {
+          const span = el("span", "…", { class: "bills-carried-col" });
+          figureNodeOf(row).carried = span;
+          return span;
+        },
+      },
+      {
+        key: "billPeriodOwed",
+        label: t("bills.colPeriodOwed"),
+        render: (_v, row) => {
+          const span = el("span", "…");
+          figureNodeOf(row).owed = span;
+          return span;
+        },
+      },
+      {
+        key: "billTotal",
+        label: t("bills.colPeriodTotal"),
+        render: (_v, row) => {
+          const span = el("span", "…", { class: "bill-total" });
+          figureNodeOf(row).total = span;
+          return span;
+        },
+      },
+      {
+        key: "billPaidInPeriod",
+        label: t("bills.colPaidInPeriod"),
+        render: (_v, row) => {
+          const span = el("span", "…");
+          figureNodeOf(row).paid = span;
+          return span;
+        },
+      }
+    );
+  }
+  columns.push(
+    {
+      key: "billPayable",
+      label: t("bills.colPayable"),
+      render: (_v, row) => {
+        const span = el("span", "…", { class: "bills-payable" });
+        figureNodeOf(row).left = span;
+        return span;
+      },
+    },
+    {
+      key: "billStatus",
+      label: t("bills.colStatus"),
+      render: (_v, row) => {
+        const span = el("span", "…", { class: "bills-status" });
+        figureNodeOf(row).status = span;
+        return span;
+      },
+    },
+    {
+      key: "billDue",
+      label: t("bills.colDue"),
+      render: (_v, row) => {
+        const span = el("span", "—");
+        figureNodeOf(row).due = span;
+        return span;
+      },
+    }
+  );
 
   // Quick breakdown column: ADMINS ONLY. For an employee the server sends no
   // breakdownInfo at all and this column is never built.
@@ -18106,6 +18640,8 @@ async function billsView() {
   view.appendChild(tableCard);
 
   Content.replaceChildren(view);
+  rows.forEach(paintFigures);
+  rows.forEach((row) => loadFigures(row));
 }
 
 // One-time per-bill waiver of the automatic cut-off ("Skip cutoff"). It only
@@ -18661,6 +19197,19 @@ function annulledCardNode(row, index) {
   fact(t("add.startDate"), formatDateOnly(row.StartDate));
   fact(t("created"), formatDateTime(row.CreationDate));
   card.appendChild(facts);
+
+  // Why the annulment was asked for: the opening message of the broker's
+  // card (GET /admin/annulments sends it as RequestReason). A request made
+  // by an employee has no card, so there is nothing to print.
+  const requestReason = String(row.RequestReason || "").trim();
+  if (requestReason) {
+    const reasonBox = el("div", null, { class: "annulled-reason" });
+    reasonBox.appendChild(
+      el("span", t("annulled.reason"), { class: "annulled-field-label" })
+    );
+    reasonBox.appendChild(el("p", requestReason, { class: "annulled-reason-text" }));
+    card.appendChild(reasonBox);
+  }
 
   card.appendChild(annulledDecisionNode(row, { price, currency }));
   return card;

@@ -87,6 +87,13 @@ vm.runInContext(
     "function billsDueText(",
     "function billsOldestBill(",
     "function billByIdOf(",
+    "function billsRound(",
+    "function billCreditApplied(",
+    "function billNetsPeriodPayments(",
+    "function billsPeriodPayments(",
+    "function billsFigures(",
+    "function billStatusChip(",
+    "function billsCarriedCell(",
     "function billsBreakdownLines(",
     "function billsBreakdownText(",
     "function billsPayPayload(",
@@ -101,6 +108,13 @@ const {
   billsDueText,
   billsOldestBill,
   billByIdOf,
+  billsRound,
+  billCreditApplied,
+  billNetsPeriodPayments,
+  billsPeriodPayments,
+  billsFigures,
+  billStatusChip,
+  billsCarriedCell,
   billsBreakdownLines,
   billsBreakdownText,
   billsPayPayload,
@@ -133,6 +147,171 @@ check("the oldest bill is picked by oldestBillId (fallback: first in list)", () 
   eq(billsOldestBill(row).id, 3, "oldest");
   eq(billByIdOf(row, 5).id, 5, "selected bill");
   eq(billByIdOf(row, 99).id, 3, "unknown id falls back to the oldest");
+});
+
+check("bill figures follow the website: prev period, owed for period, total, paid, left", () => {
+  // An older charges-based bill: amount 1280 = charges 980 + carried 300.
+  const bill = {
+    id: 11,
+    status: "open",
+    periodStart: "2026-11-01",
+    periodEnd: "2026-11-14",
+    charges: 980,
+    refund: 0,
+    carriedOver: 300,
+    amount: 1280,
+    creditApplied: 0,
+  };
+  const payments = [
+    { id: 1, Type: "increase", Amount: 500, CreatedAt: "2026-11-05 10:00:00" },
+    { id: 2, Type: "handover", Amount: 100, CreatedAt: "2026-11-14 09:00:00" },
+    // After the period ends and not a payment: neither counts.
+    { id: 3, Type: "increase", Amount: 200, CreatedAt: "2026-11-15 00:00:00" },
+    { id: 4, Type: "decrease", Amount: 50, CreatedAt: "2026-11-06 12:00:00" },
+  ];
+  eq(billsPeriodPayments(payments, bill), 600, "payments inside the period");
+  eq(billNetsPeriodPayments(bill), false, "a charges-based bill does not net them");
+  const figs = billsFigures(bill, {
+    payments,
+    ledger: { opening: 0, closing: 780 },
+  });
+  eq(figs.paid, 600, "paid in period");
+  eq(figs.carried, 400, "prev period: closing 780 + paid 600 - charges 980");
+  eq(figs.periodOwed, 980, "owed for period");
+  eq(figs.total, 1380, "the two summed");
+  eq(figs.payable, 780, "left to pay follows the closing balance");
+  eq(figs.state, "partial", "partly covered");
+  eq(figs.excess, 0, "nothing above the bill's own charges");
+});
+
+check("a bill struck for the period-end debt nets the period's payments", () => {
+  // The server's period-end-debt bill: amount 780 = closing after 500 paid.
+  const bill = {
+    id: 12,
+    status: "open",
+    periodStart: "2026-11-01",
+    periodEnd: "2026-11-14",
+    charges: 980,
+    refund: 0,
+    carriedOver: 0,
+    amount: 780,
+    creditApplied: 0,
+  };
+  eq(billNetsPeriodPayments(bill), true, "already nets the period's payments");
+  const payments = [
+    { id: 1, Type: "increase", Amount: 500, CreatedAt: "2026-11-05 10:00:00" },
+  ];
+  const figs = billsFigures(bill, {
+    payments,
+    ledger: { opening: 0, closing: 780 },
+  });
+  eq(figs.carried, 300, "the previous period's balance");
+  eq(figs.periodOwed, 980, "the period's own charges");
+  eq(figs.total, 1280, "total");
+  eq(figs.payable, 780, "left to pay");
+  // Without a ledger the period-end bill carries its balance inside amount.
+  const noLedger = billsFigures(bill, { payments });
+  eq(noLedger.carried, 0, "no carried figure on a period-end bill");
+  eq(noLedger.periodOwed, 780, "amount is owed for the period");
+  eq(noLedger.total, 780, "total");
+  eq(noLedger.payable, 780, "payments are not taken off twice");
+});
+
+check("an adjusted bill keeps the office's figure; excess is flagged", () => {
+  const adjusted = billsFigures(
+    {
+      id: 13,
+      status: "open",
+      periodStart: "2026-11-01",
+      periodEnd: "2026-11-14",
+      charges: 980,
+      refund: 0,
+      carriedOver: 300,
+      amount: 1200,
+      originalAmount: 1280,
+      creditApplied: 100,
+    },
+    {
+      payments: [
+        { id: 1, Type: "increase", Amount: 500, CreatedAt: "2026-11-05 10:00:00" },
+      ],
+      ledger: { opening: 0, closing: 780 },
+    }
+  );
+  eq(adjusted.payable, 600, "amount 1200 - credit 100 - paid 500");
+  const raised = billsFigures({
+    id: 14,
+    status: "open",
+    periodStart: "2026-11-01",
+    periodEnd: "2026-11-14",
+    charges: 980,
+    refund: 0,
+    carriedOver: 0,
+    amount: 1300,
+  });
+  eq(raised.excess, 320, "1300 asks 320 more than its 980 of policies");
+  eq(billStatusChip({ status: "open" }, raised).key, "bills.statusAnomaly", "flagged");
+});
+
+check("an employee's bill (amount only) falls back to the final sum", () => {
+  const bill = {
+    id: 15,
+    status: "open",
+    periodStart: "2026-11-01",
+    periodEnd: "2026-11-14",
+    amount: 780,
+    outstanding: 780,
+  };
+  const figs = billsFigures(bill, {});
+  eq(figs.carried, 0, "nothing carried");
+  eq(figs.periodOwed, 780, "owed for period");
+  eq(figs.total, 780, "total");
+  eq(figs.payable, 780, "left to pay is the server's amount");
+  eq(figs.paid, 0, "no history is sent to an employee");
+  eq(billStatusChip(bill, figs).key, "bills.statusOpen", "open");
+  const paid = { ...bill, status: "paid", amount: 0 };
+  eq(billStatusChip(paid, figs).key, "bills.statusPaid", "paid");
+  eq(billsFigures(paid, {}).payable, 0, "a paid bill has nothing to pay");
+});
+
+check("the status chip names coverage like the website", () => {
+  const open = { status: "open" };
+  eq(billStatusChip({ status: "carried" }, null).key, "bills.statusCarried", "carried");
+  eq(
+    billStatusChip(open, { state: "full", covered: 50, excess: 0 }).key,
+    "bills.statusCredit",
+    "covered by handover credit"
+  );
+  eq(
+    billStatusChip(open, { state: "full", covered: 0, excess: 0 }).key,
+    "bills.statusPaidInPeriod",
+    "covered by the period's payments"
+  );
+  eq(
+    billStatusChip(open, { state: "partial", covered: 0, excess: 0 }).key,
+    "bills.statusPartial",
+    "partly covered"
+  );
+  eq(
+    billStatusChip({ status: "open", originalAmount: 100 }, { state: "none" }).key,
+    "bills.statusAdjusted",
+    "adjusted"
+  );
+  eq(billStatusChip(open, { state: "none" }).key, "bills.statusOpen", "plain open");
+});
+
+check("the carried balance is signed like the website", () => {
+  eq(
+    billsCarriedCell({ carried: 300 }),
+    { text: "-300.00", cls: "bills-carried-owed", hintKey: "bills.carriedOwedHint" },
+    "owed from before"
+  );
+  eq(
+    billsCarriedCell({ carried: -50 }),
+    { text: "+50.00", cls: "bills-carried-credit", hintKey: "bills.carriedCreditHint" },
+    "credit from before"
+  );
+  eq(billsCarriedCell({ carried: 0 }), { text: "—", cls: "", hintKey: "" }, "nothing");
 });
 
 check("the admin quick breakdown lists durations, annuls and credits", () => {
@@ -269,6 +448,54 @@ check("any selected bill can be paid by any method", () => {
   ok(block.includes('t("bills.methodCredit")'), "credit offered when the broker has it");
 });
 
+check("the selected bill is calculated like the website from the broker's history", () => {
+  ok(source.includes("function billsFigures("), "figures helper exists");
+  ok(source.includes("function billsLedgerFor("), "period ledger reader exists");
+  ok(source.includes("function billsPaymentsFor("), "period payments reader exists");
+  ok(
+    source.includes("/history?page=${page}&pageSize=${BILLS_PAYMENT_PAGE_SIZE}"),
+    "reads every history page for the period's payments"
+  );
+  ok(
+    source.includes("&page=1&pageSize=1&tzOffset="),
+    "reads the period's opening/closing balance"
+  );
+  ok(
+    source.includes("billsFigures(bill, { payments: payments || [], ledger })"),
+    "the figures use the payments and the period ledger"
+  );
+  ok(
+    source.includes("rows.forEach((row) => loadFigures(row));"),
+    "every row loads its selected bill's figures"
+  );
+  ok(source.includes("selectBill(row, sel.value);"), "the dropdown recomputes the figures");
+});
+
+check("the detail columns are admin-only; employees see left to pay and the status", () => {
+  const viewStart = source.indexOf("async function billsView()");
+  const viewEnd = source.indexOf("function billsPayForm(");
+  const viewBlock = source.slice(viewStart, viewEnd).replace(/\r\n/g, "\n");
+  const detailStart = viewBlock.indexOf("if (isAdmin) {\n    columns.push(");
+  const detailEnd = viewBlock.indexOf(
+    '  columns.push(\n    {\n      key: "billPayable"'
+  );
+  ok(detailStart > 0, "the admin detail columns are gated by isAdmin");
+  ok(detailEnd > detailStart, "the admin detail block closes before left to pay");
+  const detail = viewBlock.slice(detailStart, detailEnd);
+  for (const label of [
+    "bills.colCarried",
+    "bills.colPeriodOwed",
+    "bills.colPeriodTotal",
+    "bills.colPaidInPeriod",
+  ]) {
+    ok(detail.includes(`t("${label}")`), "admin column: " + label);
+  }
+  const shared = viewBlock.slice(detailEnd);
+  ok(shared.includes('t("bills.colPayable")'), "left to pay is shown to both roles");
+  ok(shared.includes('t("bills.colStatus")'), "the status chip is shown to both roles");
+  ok(viewBlock.includes('t("bills.colPeriod")'), "the period is shown to both roles");
+});
+
 check("all Bills labels exist in both languages and payment errors are mapped", () => {
   const keys = [
     "nav.bills",
@@ -282,6 +509,28 @@ check("all Bills labels exist in both languages and payment errors are mapped", 
     "bills.breakdownAnnulled",
     "bills.breakdownCreditPrev",
     "bills.dueWithCut",
+    "bills.colPeriod",
+    "bills.colCarried",
+    "bills.colPeriodOwed",
+    "bills.colPeriodTotal",
+    "bills.colPaidInPeriod",
+    "bills.colPayable",
+    "bills.colStatus",
+    "bills.carriedOwedHint",
+    "bills.carriedCreditHint",
+    "bills.periodOwedHint",
+    "bills.periodTotalHint",
+    "bills.paidInPeriodHint",
+    "bills.payableHint",
+    "bills.exceedsPolicies",
+    "bills.statusOpen",
+    "bills.statusPaid",
+    "bills.statusCarried",
+    "bills.statusAdjusted",
+    "bills.statusCredit",
+    "bills.statusPaidInPeriod",
+    "bills.statusPartial",
+    "bills.statusAnomaly",
     "err.billNotOpen",
     "err.billsNoCredit",
     "err.branchRequired",

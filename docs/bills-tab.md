@@ -9,6 +9,42 @@ amount and is paid separately, and the payment goes to the one bill that was
 picked (whatever method is used). One bill at a time is normal; the procedure is
 simply repeated for the next bill.
 
+## How the selected bill is calculated (same as the website)
+
+The Bills tab shows the selected bill as a running account, calculated the same
+way as the website's bills table (`InsuranceWebsite/dashboard.js` `billFigures`):
+
+- **Period** — the bill's `periodStart – periodEnd`.
+- **Prev. period** (`carried`) — the balance brought over from the previous
+  period, from the period's opening/closing balance in the broker history
+  (`GET /brokers/:id/history?since=<periodStart>&until=<day after periodEnd>&page=1&pageSize=1`):
+  `carried = closing + paid − (charges − refund)`. Shown signed like a balance:
+  owed is negative (warning colour), a credit positive (green). Without a
+  ledger it falls back to the bill's stored `carriedOver` (0 for the server's
+  period-end-debt bills, whose amount already nets everything).
+- **Owed for period** — `total − carried` = `charges − refund`.
+- **Total** — the two summed: `carried + (charges − refund)` (equals
+  `closing + paid` when the ledger is present).
+- **Payments during the period** (`paid`) — movements of type `increase` or
+  `handover` whose local `CreatedAt` day falls inside `[periodStart, periodEnd]`,
+  read from every page of `GET /brokers/:id/history`.
+- **Left to pay** (`payable`) — closed bill: 0. Open, not adjusted:
+  `max(0, closing − creditApplied)`. Open, admin-adjusted:
+  `max(0, amount − creditApplied − (nets ? 0 : paid))`. No ledger:
+  `max(0, amount + carried − creditApplied − (nets ? 0 : paid))`.
+- **Status** — `Paid`, `Included in a later bill`, `Check with the office`
+  (amount above charges + stored carried), `Covered by credit`,
+  `Covered by payments`, `Partly covered`, `Adjusted`, `Open` — the website's
+  wording and order of precedence.
+
+The period history reads run in the background after the table paints (per
+view, at most 4 at a time, cached for the view); a failure falls back to the
+bill's own figures exactly like the website. The **detail columns** (Prev.
+period, Owed for period, Total, Payments during the period) are admins only:
+the server sends an employee the final sum only (no charges, no credit and no
+balance history), so an employee sees Period, **Left to pay** (the bill's
+outstanding amount), Status, the 72-hour window and the actions.
+
 ## Permissions (enforced by the server)
 
 | Data | Admin (1) | Employee (2) |
