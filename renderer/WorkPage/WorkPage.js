@@ -21030,8 +21030,102 @@ function annulledCardNode(row, index) {
     card.appendChild(reasonBox);
   }
 
+  // The photos the broker sent with its card (a broker's annulment request is a
+  // broker_request: its files hang off that card).
+  const attachments = annulledAttachmentsNode(row);
+  if (attachments) card.appendChild(attachments);
+
   card.appendChild(annulledDecisionNode(row, { price, currency }));
   return card;
+}
+
+// The photos the broker attached to its annulment card. The files hang off the
+// broker's REQUEST (RequestId) and the list only carries their metadata, so the
+// bytes are read per picture through the same endpoint the request panel uses
+// (GET /requests/:id/documents/:docId). A picture becomes a thumbnail; clicking
+// it - or right-clicking it - opens the office's attachment window with its
+// print action, exactly like a request's files.
+function annulledAttachmentsNode(row) {
+  const documents = Array.isArray(row && row.RequestDocuments)
+    ? row.RequestDocuments.filter((document) => document && document.id)
+    : [];
+  const requestId = Number(row && row.RequestId);
+  if (!Number.isInteger(requestId) || requestId <= 0 || documents.length === 0) {
+    return null;
+  }
+
+  const box = el("div", null, { class: "annulled-attachments" });
+  box.appendChild(
+    el("span", t("annulled.attachments"), { class: "annulled-field-label" })
+  );
+  const grid = el("div", null, { class: "annulled-attachment-grid" });
+  for (const document of documents) {
+    grid.appendChild(annulledAttachmentNode(requestId, document));
+  }
+  box.appendChild(grid);
+  return box;
+}
+
+function annulledAttachmentNode(requestId, document) {
+  const filename = String((document && document.filename) || "file");
+  const button = el("button", null, {
+    class: "annulled-attachment",
+    type: "button",
+    title: filename,
+    "aria-label": `${t("annulled.attachmentOpen")}: ${filename}`,
+  });
+  const preview = el("span", null, { class: "annulled-attachment-preview" });
+  button.appendChild(preview);
+  button.appendChild(el("span", filename, { class: "annulled-attachment-name" }));
+
+  // One copy of the bytes per attachment: opening it after the thumbnail was
+  // drawn must not download the picture a second time.
+  let file = null;
+  const open = async () => {
+    try {
+      const loaded = file || (await loadRequestDocumentFile(requestId, document));
+      file = loaded;
+      await attachmentContextMenu(loaded);
+    } catch (err) {
+      toast((err && err.message) || t("serverError"), "error");
+    }
+  };
+  button.addEventListener("click", () => void open());
+  button.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    void open();
+  });
+
+  const mimeType = String((document && document.mimeType) || "").toLowerCase();
+  if (mimeType.startsWith("image/")) {
+    loadRequestDocumentFile(requestId, document)
+      .then((loaded) => {
+        file = loaded;
+        preview.replaceChildren(
+          el("img", null, {
+            class: "annulled-attachment-image",
+            alt: filename,
+            src: `data:${loaded.mimeType || "image/jpeg"};base64,${loaded.base64}`,
+          })
+        );
+      })
+      .catch((err) => {
+        // The file row keeps its name and still opens: a picture that could not
+        // be drawn is not a reason to hide the attachment.
+        console.error("Failed to load an annulment attachment:", err);
+        button.classList.add("is-failed");
+        preview.replaceChildren(
+          el("span", t("annulled.attachmentFile"), {
+            class: "annulled-attachment-file",
+          })
+        );
+      });
+  } else {
+    preview.appendChild(
+      el("span", t("annulled.attachmentFile"), { class: "annulled-attachment-file" })
+    );
+  }
+  return button;
 }
 
 // The decision form of one card: who is at fault, the tax, what that means for

@@ -61,8 +61,8 @@ function ok(value, msg) {
 }
 const at = (y, m, d) => new Date(y, m - 1, d, 0, 0, 0);
 
-// A fake of the two tables the module touches, answering its exact queries.
-function fakeDb({ brokers = [], bills = [] } = {}) {
+// A fake of the tables the module touches, answering its exact queries.
+function fakeDb({ brokers = [], bills = [], movements = [], starting = [] } = {}) {
   const state = {
     brokers: brokers.map((b, i) => ({
       id: i + 1,
@@ -79,6 +79,14 @@ function fakeDb({ brokers = [], bills = [] } = {}) {
       PeriodEnd: "",
       ...b,
     })),
+    movements: movements.map((m, i) => ({
+      id: i + 1,
+      BrokerId: 1,
+      Type: "policy",
+      Deleted: 0,
+      ...m,
+    })),
+    starting: starting.map((s) => ({ BrokerId: 1, Amount: 0, ...s })),
   };
   const brokerRow = (id) =>
     state.brokers.find((b) => Number(b.id) === Number(id)) || null;
@@ -99,6 +107,32 @@ function fakeDb({ brokers = [], bills = [] } = {}) {
     if (s.startsWith("SELECT CutOff, BillCutOff, BillCutOffAt")) {
       const row = brokerRow(params[0]);
       return [row ? [row] : []];
+    }
+    if (s.startsWith("SELECT COALESCE(SUM(CASE WHEN CreatedAt < ?")) {
+      const [endOfDay, , brokerId, ...retired] = params;
+      const rows = state.movements.filter(
+        (m) =>
+          Number(m.BrokerId) === Number(brokerId) &&
+          !Number(m.Deleted) &&
+          !retired.includes(m.Type)
+      );
+      const before = rows
+        .filter((m) => String(m.CreatedAt) < String(endOfDay))
+        .reduce((sum, m) => sum + (Number(m.Amount) || 0), 0);
+      const after = rows
+        .filter((m) => String(m.CreatedAt) >= String(endOfDay))
+        .reduce((sum, m) => sum + (Number(m.Amount) || 0), 0);
+      return [[{ BeforeAmount: before, AfterAmount: after }]];
+    }
+    if (s.startsWith("SELECT Amount FROM broker_starting_balances")) {
+      const row = state.starting.find(
+        (x) => Number(x.BrokerId) === Number(params[0])
+      );
+      return [row ? [{ Amount: row.Amount }] : []];
+    }
+    if (s.startsWith("SELECT CashBalance FROM brokers")) {
+      const row = brokerRow(params[0]);
+      return [row && row.CashBalance !== undefined ? [{ CashBalance: row.CashBalance }] : []];
     }
     if (s.startsWith("SELECT BillCutOff FROM brokers")) {
       const row = brokerRow(params[0]);
@@ -355,6 +389,103 @@ check("the local stamp is what the broker columns expect", () => {
     eq(next.cutOff, true, "the next bill blocks");
     eq(next.oldest.periodStart, "2026-12-15", "the new bill is the cause");
     eq(db.state.brokers[0].BillCutOff, 1, "flagged by the new bill");
+  });
+
+  await checkAsync("a broker in credit at the period end is never cut off", async () => {
+    // The old charges-based bill still says 159, but the balance at the end of
+    // 14 Dec was +28 (today -27 because two policies were sold on 16 Dec,
+    // which are billed on 1 Jan, not now).
+    const db = fakeDb({
+      brokers: [{ Name: "AhmetSemsek", CashBalance: -27 }],
+      bills: [
+        {
+          BrokerId: 1,
+          PeriodStart: "2026-12-01",
+          PeriodEnd: "2026-12-14",
+          Charges: 159,
+          Amount: 159,
+        },
+      ],
+      movements: [
+        { Amount: -33.5, CreatedAt: "2026-12-16 10:51:49" },
+        { Amount: -21.5, CreatedAt: "2026-12-16 13:23:36" },
+      ],
+    });
+    const result = await evaluateBrokerCutOff(db, 1, at(2026, 12, 18));
+    eq(result.cutOff, false, "balance +28 at 14 Dec: nothing was owed then");
+    eq(result.changed, false, "nothing latched");
+    eq(result.overdue, [], "no overdue bill");
+    eq(db.state.brokers[0].BillCutOff, 0, "broker stays open");
+  });
+
+  await checkAsync("the period-end balance is read from the starting balance and the ledger", async () => {
+    const db = fakeDb({
+      brokers: [{ Name: "Ledger", CashBalance: -40 }],
+      bills: [
+        {
+          BrokerId: 1,
+          PeriodStart: "2026-12-01",
+          PeriodEnd: "2026-12-14",
+          Charges: 150,
+          Amount: 150,
+        },
+      ],
+      starting: [{ BrokerId: 1, Amount: -100 }],
+      movements: [
+        { Amount: 200, Type: "increase", CreatedAt: "2026-12-10 10:00:00" },
+        { Amount: -50, Type: "policy", CreatedAt: "2026-12-12 10:00:00" },
+        // After the period: billed on 1 Jan, not now.
+        { Amount: -90, Type: "policy", CreatedAt: "2026-12-16 10:00:00" },
+      ],
+    });
+    const result = await evaluateBrokerCutOff(db, 1, at(2026, 12, 18));
+    eq(result.cutOff, false, "-100 + 200 - 50 = +50 at 14 Dec (credit)");
+    eq(db.state.brokers[0].BillCutOff, 0, "not latched");
+  });
+
+  await checkAsync("a zero balance at the period end does not cut the broker off", async () => {
+    const db = fakeDb({
+      brokers: [{ Name: "Settled", CashBalance: 0 }],
+      bills: [
+        {
+          BrokerId: 1,
+          PeriodStart: "2026-12-01",
+          PeriodEnd: "2026-12-14",
+          Charges: 100,
+          Amount: 100,
+        },
+      ],
+      starting: [{ BrokerId: 1, Amount: -100 }],
+      movements: [
+        { Amount: 100, Type: "increase", CreatedAt: "2026-12-10 10:00:00" },
+      ],
+    });
+    const result = await evaluateBrokerCutOff(db, 1, at(2026, 12, 18));
+    eq(result.cutOff, false, "the period ended at 0: nothing was owed");
+    eq(db.state.brokers[0].BillCutOff, 0, "not latched");
+  });
+
+  await checkAsync("a negative balance at the period end still cuts the broker off", async () => {
+    const db = fakeDb({
+      brokers: [{ Name: "Debtor", CashBalance: 500 }],
+      bills: [
+        {
+          BrokerId: 1,
+          PeriodStart: "2026-12-01",
+          PeriodEnd: "2026-12-14",
+          Charges: 200,
+          Amount: 200,
+        },
+      ],
+      starting: [{ BrokerId: 1, Amount: -50 }],
+      movements: [
+        { Amount: -175, Type: "policy", CreatedAt: "2026-12-05 10:00:00" },
+      ],
+    });
+    const result = await evaluateBrokerCutOff(db, 1, at(2026, 12, 18));
+    eq(result.cutOff, true, "-50 - 175 = -225 at 14 Dec: owed");
+    eq(db.state.brokers[0].BillCutOff, 1, "latched");
+    eq(result.oldest.amount, 200, "the bill's outstanding");
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);

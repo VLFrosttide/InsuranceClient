@@ -278,10 +278,15 @@ says "within 72 hours — by …".
 
 The automatic block latches only for an open bill that still has something to
 pay (`outstanding = Amount − CreditApplied − PaymentsApplied > 0`, not skipped,
-not waived by a restore). Payments recorded on the Brokers tab (`POST
-/brokers/:id/increase` / `handover`), connected to a bill or dated inside its
-period, and the handover credit all count; both payment routes re-evaluate the
-cut-off immediately, and the 4-hourly sweep settles/releases the rest.
+not waived by a restore) **and** whose period ended with the broker in the red:
+the balance at the end of the bill's `PeriodEnd` must be negative. A zero or
+positive (credit) balance there means nothing was owed for that period - the
+days after it are billed on the 1st/15th, not now - so even an old
+charges-based bill that still shows an `Amount` never cuts such a broker off.
+Payments recorded on the Brokers tab (`POST /brokers/:id/increase` /
+`handover`), connected to a bill or dated inside its period, and the handover
+credit all count; both payment routes re-evaluate the cut-off immediately, and
+the 4-hourly sweep settles/releases the rest.
 
 ## Data model
 
@@ -302,7 +307,9 @@ cut-off immediately, and the 4-hourly sweep settles/releases the rest.
   (never below 0) is what totals, the cut-off check and the UI use. A bill with
   nothing left to pay — by credit **or** by payments — is never owed and never
   latches the automatic cut-off (`Requests/BrokerCutOff.js`). The cut-off check
-  reads that outstanding, never the raw `Amount`.
+  reads that outstanding together with the broker's balance at the end of the
+  bill's period, which must be negative: a broker at zero or in credit at that
+  period end is never cut off, whatever the stored `Amount` says.
 - **Credit reconciliation (`reconcileBillCredit`).** Credit is any positive
   balance the broker has (payments − charges > 0), whatever made it: a handover,
   a branch top-up (`increase`), an annulment refund, a deletion. An open bill is
