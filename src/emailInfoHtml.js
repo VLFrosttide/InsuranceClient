@@ -130,7 +130,9 @@ export function emailInfoWindowHtml(payload) {
   return `<!DOCTYPE html><html lang="${lang}"><head><meta charset="utf-8" />
 <title>${title}</title>
 <style>
-  :root { color-scheme: dark; }
+  /* Both palettes are drawn below; listing both schemes lets Chromium paint
+     native scrollbars and the selection in the same scheme as the page. */
+  :root { color-scheme: light dark; }
   html, body { margin: 0; min-height: 100%; background: #24262b; color: #e8ecf3; }
   body {
     padding: 18px 22px 24px;
@@ -177,6 +179,16 @@ export function emailInfoWindowHtml(payload) {
     html, body { background: #ffffff; color: #1f2328; }
     .meta, h2, .info-row-label, .flag-label { color: #59636e; }
     .empty { color: #6e7781; }
+    /* Every text colour the dark palette sets above needs its own ink here.
+       The portal rows carry the dark theme's near-white value colour (#e8ecf3):
+       on the white surface a broker request's values were invisible until
+       selected. All the light inks are at least 4.5:1 on white - see the
+       palette check in test/client/emailInfoHtml.test.cjs. */
+    .mark, .flag-value { color: #59636e; }
+    .mark.filled, .flag-value.on { color: #1a7f37; }
+    .mark.suspect { color: #9a6700; }
+    .info-row-value { color: #1f2328; }
+    .info-row .mark.suspect ~ .info-row-body .info-row-value { color: #9a6700; }
     #InfoRows, .flag, .actions button { border-color: #d0d7de; }
     .info-row { border-top-color: #eaeef2; }
     .actions button { background: #f6f8fa; color: #1f2328; }

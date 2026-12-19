@@ -129,6 +129,76 @@ function includes(text, needle, label) {
     ok(!emptyHtml.includes("InfoClear"), "no rows: no Clear filled");
   });
 
+  await check("the light theme inks every text colour the dark theme sets", () => {
+    const html = emailInfoWindowHtml({
+      title: "Request",
+      body: "Please issue this policy.",
+      rows: [
+        { key: "CarNumber", label: "Plate", value: "34TEST123", filled: true },
+        { key: "Vin", label: "VIN", value: "NMTKR123", suspect: true },
+      ],
+      nonTurk: true,
+      lang: "en",
+    });
+    // The page's own <style> block, split into the dark rules and the light
+    // overrides that follow the media query.
+    const styleStart = html.indexOf("<style>");
+    const styleEnd = html.indexOf("</style>", styleStart);
+    ok(styleStart >= 0 && styleEnd > styleStart, "the page has a style block");
+    const css = html.slice(styleStart + "<style>".length, styleEnd);
+    const lightAt = css.indexOf("@media (prefers-color-scheme: light)");
+    ok(lightAt >= 0, "the light palette is there");
+
+    // selector -> the colour of its `color:` declaration (border-color and
+    // background-color are not text ink and are skipped). CSS comments are
+    // stripped first, so a comment above a rule is never read as a selector.
+    const textColors = (source) => {
+      const colors = new Map();
+      const rule = /([^{}]+)\{([^{}]*)\}/g;
+      const text = String(source).replace(/\/\*[\s\S]*?\*\//g, "");
+      let match;
+      while ((match = rule.exec(text))) {
+        const color = /(?:^|[;\s])color\s*:\s*([^;]+)/.exec(match[2]);
+        if (!color) continue;
+        for (const selector of match[1].split(",")) {
+          const key = selector.replace(/\s+/g, " ").trim();
+          if (key) colors.set(key, color[1].trim());
+        }
+      }
+      return colors;
+    };
+    const channel = (value) => {
+      const c = value / 255;
+      return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    };
+    const contrastOnWhite = (hex) => {
+      const match = /^#([0-9a-f]{6})$/i.exec(String(hex).trim());
+      if (!match) return 0;
+      const n = parseInt(match[1], 16);
+      const luminance =
+        0.2126 * channel((n >> 16) & 0xff) +
+        0.7152 * channel((n >> 8) & 0xff) +
+        0.0722 * channel(n & 0xff);
+      return (1 + 0.05) / (luminance + 0.05);
+    };
+
+    const dark = textColors(css.slice(0, lightAt));
+    const light = textColors(css.slice(lightAt));
+    ok(dark.has(".info-row-value"), "the dark palette sets the row value colour");
+    for (const [selector, color] of dark) {
+      const ink = light.get(selector);
+      ok(
+        ink,
+        `the light theme leaves ${selector}'s text colour (${color}) unset - it would keep the dark ink on white`
+      );
+      const contrast = contrastOnWhite(ink);
+      ok(
+        contrast >= 4.5,
+        `${selector} in the light theme: ${ink} is only ${contrast.toFixed(2)}:1 on white`
+      );
+    }
+  });
+
   console.log(`\nemailInfoHtml: ${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 })();
