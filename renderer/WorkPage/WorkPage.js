@@ -3787,6 +3787,7 @@ function batchListEditor(initial) {
 function buildForm(spec, onSubmit, submitLabel) {
   const form = el("form");
   const values = {};
+  const holders = {};
   for (const s of spec) {
     let control;
     if (s.type === "emails") control = emailListEditor(s.value);
@@ -3815,11 +3816,46 @@ function buildForm(spec, onSubmit, submitLabel) {
       // .field holder keeps the modal's spacing.
       const holder = el("div", null, { class: "field" });
       holder.appendChild(checkboxToggle(s.label, null, control));
+      holders[s.key] = holder;
       form.appendChild(holder);
     } else {
-      form.appendChild(field(s.label, control));
+      const holder = field(s.label, control);
+      holders[s.key] = holder;
+      form.appendChild(holder);
     }
   }
+  // A spec may say when it applies (visibleWhen). Its field stays in the form
+  // but is hidden while the condition is false, and its value is left out of
+  // the payload: a field the admin cannot see must never send a stale value.
+  const isShown = (s) =>
+    typeof s.visibleWhen !== "function" || Boolean(s.visibleWhen(values));
+  const syncVisibility = () => {
+    for (const s of spec) {
+      if (typeof s.visibleWhen !== "function") continue;
+      const holder = holders[s.key];
+      const shown = isShown(s);
+      if (holder.style) holder.style.display = shown ? "" : "none";
+      else if (holder.classList) holder.classList.toggle("hidden", !shown);
+    }
+  };
+  for (const s of spec) {
+    if (
+      typeof s.visibleWhen !== "function" &&
+      typeof s.onChange !== "function"
+    ) {
+      continue;
+    }
+    const c = values[s.key];
+    const node = c.focusTarget || c;
+    if (!node || typeof node.addEventListener !== "function") continue;
+    const handleChange = () => {
+      if (typeof s.onChange === "function") s.onChange(values);
+      syncVisibility();
+    };
+    node.addEventListener("change", handleChange);
+    if (node.type !== "checkbox") node.addEventListener("input", handleChange);
+  }
+  syncVisibility();
   const submit = el("button", submitLabel || t("save"), { type: "submit" });
   form.appendChild(submit);
 
@@ -3828,6 +3864,8 @@ function buildForm(spec, onSubmit, submitLabel) {
     submit.disabled = true;
     const payload = {};
     for (const s of spec) {
+      // A hidden field (visibleWhen false) is not part of the payload.
+      if (typeof s.visibleWhen === "function" && !isShown(s)) continue;
       const c = values[s.key];
       // The password control is a wrapper (input + eye button): read the input.
       const node = c.focusTarget || c;
@@ -5930,16 +5968,47 @@ async function adminUsers() {
               ? null
               : brokerList.find((b) => Number(b.id) === currentBrokerId);
 
+          // A broker works as a sub-broker when the server flagged it (its
+          // name is a known sub, it carries the flag, or it already has a main
+          // broker). Only a sub-broker has a main broker to choose; a normal
+          // broker is a main broker itself.
+          const isSubBroker = (b) =>
+            Boolean(b) &&
+            (Number(b.IsSubBroker) === 1 ||
+              (b.ParentBrokerId !== null &&
+                b.ParentBrokerId !== undefined &&
+                Number(b.ParentBrokerId) > 0));
+          const parentIdOf = (b) =>
+            b &&
+            b.ParentBrokerId !== null &&
+            b.ParentBrokerId !== undefined &&
+            Number(b.ParentBrokerId) > 0
+              ? Number(b.ParentBrokerId)
+              : "";
           const brokerOptions = [
             { label: "—", value: "" },
             ...brokerList.map((b) => ({ label: b.Name, value: b.id })),
           ];
-          const mainBrokerOptions = [
+          // A broker cannot be its own main broker, so the selected sub-broker
+          // is left out of its own list.
+          const mainBrokerOptionsFor = (brokerId) => [
             { label: "—", value: "" },
             ...brokerList
-              .filter((b) => Number(b.id) !== currentBrokerId)
+              .filter((b) => Number(b.id) !== Number(brokerId))
               .map((b) => ({ label: b.Name, value: b.id })),
           ];
+          const fillSelect = (node, options, value) => {
+            if (!node) return;
+            node.replaceChildren(
+              ...options.map((opt) => {
+                const o = el("option", opt.label, { value: opt.value });
+                if (String(opt.value) === String(value)) o.selected = true;
+                return o;
+              })
+            );
+            node.value =
+              value === undefined || value === null ? "" : String(value);
+          };
 
           const spec = [
             {
@@ -5948,23 +6017,56 @@ async function adminUsers() {
               type: "select",
               options: brokerOptions,
               value: currentBrokerId == null ? "" : currentBrokerId,
+              // The Main broker field follows the broker picked here: moving
+              // to or from a sub-broker shows or hides it, and its options
+              // follow the newly picked broker.
+              onChange: (controls) => {
+                const pickedId =
+                  controls.broker && controls.broker.value !== ""
+                    ? Number(controls.broker.value)
+                    : null;
+                const picked =
+                  pickedId == null
+                    ? null
+                    : brokerList.find((b) => Number(b.id) === pickedId) ||
+                      null;
+                fillSelect(
+                  controls.mainBroker,
+                  mainBrokerOptionsFor(pickedId),
+                  parentIdOf(picked)
+                );
+              },
+            },
+            {
+              // What a self-registered account asked for
+              // (users.RequestedBrokerName). Approval links the broker named
+              // here, so an admin corrects a wrong or misspelled name before
+              // pressing Approve.
+              key: "requestedBroker",
+              label: t("requestedBroker"),
+              value: String(u.RequestedBrokerName || ""),
             },
           ];
 
-          // The main broker is a property of the broker the account is linked
-          // to, so it is only editable while a broker is linked.
-          if (currentBrokerId != null) {
-            spec.push({
-              key: "mainBroker",
-              label: t("mainBroker"),
-              type: "select",
-              options: mainBrokerOptions,
-              value:
-                currentBroker && currentBroker.ParentBrokerId != null
-                  ? currentBroker.ParentBrokerId
-                  : "",
-            });
-          }
+          // The main broker is a property of a SUB-broker: it is offered only
+          // while the broker linked to the account works as a sub-broker.
+          spec.push({
+            key: "mainBroker",
+            label: t("mainBroker"),
+            type: "select",
+            options: mainBrokerOptionsFor(currentBrokerId),
+            value: parentIdOf(currentBroker),
+            visibleWhen: (controls) => {
+              const pickedId =
+                controls.broker && controls.broker.value !== ""
+                  ? Number(controls.broker.value)
+                  : null;
+              if (pickedId == null) return false;
+              return isSubBroker(
+                brokerList.find((b) => Number(b.id) === pickedId)
+              );
+            },
+          });
 
           // Admins cannot change their own (or another admin's) role.
           if (String(u.Role) !== "1") {
@@ -6015,6 +6117,13 @@ async function adminUsers() {
                   : Number(payload.broker);
 
               const userPatch = { BrokerId: brokerId };
+              // The requested broker is the name the account asked for; an
+              // empty value clears it.
+              if (payload.requestedBroker !== undefined) {
+                userPatch.RequestedBrokerName = String(
+                  payload.requestedBroker ?? ""
+                ).trim();
+              }
               if (payload.role !== undefined && payload.role !== "") {
                 userPatch.role = Number(payload.role);
               }
@@ -6042,20 +6151,26 @@ async function adminUsers() {
                 });
               }
 
-              // Update the linked broker's main broker only when it changed;
-              // the endpoint also resets sub-broker tariffs when a parent is
-              // assigned, so a no-op save must not trigger it.
-              if (currentBrokerId != null) {
+              // The main broker is a property of a sub-broker. The hidden
+              // field (not a sub-broker) leaves the payload, so nothing is
+              // patched on a broker that is a main broker itself. When it was
+              // offered, the patch goes to the broker the account is linked
+              // to now.
+              if (payload.mainBroker !== undefined) {
+                const linkedBroker =
+                  brokerId == null
+                    ? null
+                    : brokerList.find((b) => Number(b.id) === brokerId) ||
+                      null;
                 const parentId =
                   payload.mainBroker === "" || payload.mainBroker == null
                     ? null
                     : Number(payload.mainBroker);
-                const currentParentId =
-                  currentBroker && currentBroker.ParentBrokerId != null
-                    ? Number(currentBroker.ParentBrokerId)
-                    : null;
-                if (parentId !== currentParentId) {
-                  await api(`/brokers/${currentBrokerId}`, {
+                const currentParentId = parentIdOf(linkedBroker) === ""
+                  ? null
+                  : Number(parentIdOf(linkedBroker));
+                if (linkedBroker && parentId !== currentParentId) {
+                  await api(`/brokers/${brokerId}`, {
                     method: "PATCH",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ ParentBrokerId: parentId }),
