@@ -151,6 +151,7 @@ const I18N = {
 
     "nav.dashboard": "Dashboard",
     "nav.users": "Users",
+    "nav.passwordRequests": "Password requests",
     "nav.branches": "Branches",
     "nav.insurances": "Insurances",
     "nav.insurancesByDate": "Insurances by date",
@@ -1128,6 +1129,21 @@ const I18N = {
     editInsurance: "Edit insurance",
     insuranceUpdated: "Insurance updated",
     userUpdated: "User updated",
+  // Setting a password (admin > Users) and the brokers' password-change requests.
+  setPassword: "Set password",
+  newPassword: "New password",
+  confirmPassword: "Confirm password",
+  passwordMismatch: "The two passwords are not the same",
+  userPasswordSet: "Password set for {u}",
+  "passwordRequests.requested": "Requested",
+  "passwordRequests.approve": "Approve",
+  "passwordRequests.reject": "Reject",
+  "passwordRequests.hint": "{n} password change request(s) waiting for approval.",
+  "passwordRequests.empty": "No password change requests.",
+  "passwordRequests.approvedToast": "Password request approved for {u}",
+  "passwordRequests.rejectedToast": "Password request rejected for {u}",
+  "passwordRequests.rejectConfirm":
+    "Reject the password change request of {u}?",
   // Users panel: a self-registered broker account waits for approval, and the
   // broker it typed has to exist already (approval links, it never creates).
   approveUser: "Approve",
@@ -1530,6 +1546,8 @@ const I18N = {
     "viewer.resetZoom": "Reset zoom",
     "viewer.zoomIn": "Zoom in",
     "viewer.zoomOut": "Zoom out",
+    "viewer.rotateLeft": "Rotate left",
+    "viewer.rotateRight": "Rotate right",
     "viewer.print": "Print",
     "add.reply": "Reply",
     "add.replyPlaceholder": "Type your reply…",
@@ -1614,6 +1632,13 @@ const I18N = {
     "bulinsToggle.savedOff": "Bulins form is off",
     // The Settings tab (admins and employees), which owns the switch above.
     "settings.intro": "Preferences for this computer. They are kept on this PC only.",
+    "settings.passwordTitle": "Change password",
+    "settings.passwordHint":
+      "Your own account password. After the change every other session of this account is signed out.",
+    "settings.currentPassword": "Current password",
+    "settings.passwordRequired": "Enter the current and the new password",
+    "settings.passwordChanged": "Password changed",
+    "settings.changePassword": "Change password",
     "settings.bulins": "Type policies into the Bulins form",
     "settings.bulinsHint":
       "On: a policy is typed into the Bulins portal first, and the app only saves the result. Off: every policy is saved in the app's own form without entering it into Bulins.",
@@ -2069,6 +2094,7 @@ const I18N = {
 
     "nav.dashboard": "Табло",
     "nav.users": "Потребители",
+    "nav.passwordRequests": "Заявки за парола",
     "nav.branches": "Клонове",
     "nav.insurances": "Застраховки",
     "nav.insurancesByDate": "Застраховки по дата",
@@ -3039,6 +3065,21 @@ const I18N = {
     editInsurance: "Редактирай застраховка",
     insuranceUpdated: "Застраховката е обновена",
     userUpdated: "Потребителят е обновен",
+  // Задаване на парола (админ > Потребители) и заявките на брокерите за парола.
+  setPassword: "Задай парола",
+  newPassword: "Нова парола",
+  confirmPassword: "Потвърди паролата",
+  passwordMismatch: "Двете пароли не съвпадат",
+  userPasswordSet: "Паролата е зададена за {u}",
+  "passwordRequests.requested": "Заявена",
+  "passwordRequests.approve": "Одобри",
+  "passwordRequests.reject": "Отхвърли",
+  "passwordRequests.hint": "{n} заявки за смяна на парола чакат одобрение.",
+  "passwordRequests.empty": "Няма заявки за смяна на парола.",
+  "passwordRequests.approvedToast": "Заявката за парола е одобрена за {u}",
+  "passwordRequests.rejectedToast": "Заявката за парола е отхвърлена за {u}",
+  "passwordRequests.rejectConfirm":
+    "Да се отхвърли ли заявката за смяна на парола на {u}?",
   // Панел „Потребители“: саморегистрираният брокерски профил чака одобрение, а
   // брокерът, който е написал, трябва вече да съществува (одобрението само свързва).
   approveUser: "Одобри",
@@ -3438,6 +3479,8 @@ const I18N = {
     "viewer.resetZoom": "Нулирай мащаба",
     "viewer.zoomIn": "Увеличи",
     "viewer.zoomOut": "Намали",
+    "viewer.rotateLeft": "Завърти наляво",
+    "viewer.rotateRight": "Завърти надясно",
     "viewer.print": "Принтирай",
     "add.reply": "Отговор",
     "add.replyPlaceholder": "Въведете отговора си…",
@@ -3524,6 +3567,13 @@ const I18N = {
     "bulinsToggle.savedOff": "Формата на Bulins е изключена",
     // Табът „Настройки“ (админи и служители), където е превключвателят горе.
     "settings.intro": "Настройки за този компютър. Пазят се само на него.",
+    "settings.passwordTitle": "Смяна на парола",
+    "settings.passwordHint":
+      "Паролата на вашия профил. След смяната всички други сесии на профила се излизат.",
+    "settings.currentPassword": "Текуща парола",
+    "settings.passwordRequired": "Въведете текущата и новата парола",
+    "settings.passwordChanged": "Паролата е сменена",
+    "settings.changePassword": "Смени паролата",
     "settings.bulins": "Въвеждай полиците във формата на Bulins",
     "settings.bulinsHint":
       "Включено: полицата се въвежда първо в портала на Bulins, а приложението само записва резултата. Изключено: всяка полица се записва във формата на приложението, без да се въвежда в Bulins.",
@@ -4723,6 +4773,8 @@ function attachmentViewerLabels() {
     resetZoom: t("viewer.resetZoom"),
     zoomIn: t("viewer.zoomIn"),
     zoomOut: t("viewer.zoomOut"),
+    rotateLeft: t("viewer.rotateLeft"),
+    rotateRight: t("viewer.rotateRight"),
     print: t("viewer.print"),
   };
 }

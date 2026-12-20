@@ -6188,6 +6188,14 @@ async function adminUsers() {
         },
       },
       {
+        // An admin sets a new password for the account (e.g. a broker who
+        // forgot theirs). It is stored as a bcrypt hash by the server and can
+        // never be read back; the account's sessions are signed out.
+        label: t("setPassword"),
+        class: "secondary",
+        onClick: (u) => setUserPasswordForm(u),
+      },
+      {
         label: t("suspend"),
         class: "secondary",
         onClick: async (u) => {
@@ -6309,6 +6317,135 @@ function registerUserForm() {
     t("createUser")
   );
   openModal(t("newUser"), form);
+}
+
+// An admin sets a new password for an account (a broker who forgot theirs). The
+// new password is typed by the admin and stored as a bcrypt hash by the server -
+// it can never be read back; the account's sessions are signed out.
+function setUserPasswordForm(user) {
+  const form = buildForm(
+    [
+      { key: "password", label: t("newPassword"), type: "password", value: "" },
+      {
+        key: "confirm",
+        label: t("confirmPassword"),
+        type: "password",
+        value: "",
+      },
+    ],
+    async (payload) => {
+      const password = String(payload.password || "");
+      if (password.length < 6) throw new Error(t("err.passwordLength"));
+      if (password !== String(payload.confirm || "")) {
+        throw new Error(t("passwordMismatch"));
+      }
+      await api(`/admin/users/${encodeURIComponent(user.Username)}/password`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password }),
+      });
+      toast(fmt(t("userPasswordSet"), { u: user.Username }), "success");
+      closeModal();
+      adminUsers();
+    },
+    t("save")
+  );
+  openModal(`${t("setPassword")} ${user.Username}`, form);
+}
+
+// Admin > Password requests: the password-change requests brokers sent from the
+// broker client, waiting for the office to approve (the requested password is
+// applied) or reject them. The requested password itself is a bcrypt hash on the
+// server and never travels to this client - the admin only decides.
+async function passwordRequestsView() {
+  const data = await api("/admin/password-requests");
+  const list = (data && data.requests) || [];
+
+  const toolbar = el("div", null, { class: "row" });
+  const refresh = el("button", t("refresh"), {
+    class: "secondary small",
+    type: "button",
+  });
+  refresh.addEventListener("click", () => {
+    passwordRequestsView().catch((err) => toast(err.message, "error"));
+  });
+  toolbar.appendChild(refresh);
+
+  const table = renderTable(
+    list,
+    [
+      { key: "Username", label: t("username") },
+      {
+        key: "BrokerName",
+        label: t("brokerName"),
+        format: (v) => v || "—",
+      },
+      {
+        key: "RequestedAt",
+        label: t("passwordRequests.requested"),
+        format: (v) => (v ? formatDateTime(v) : "—"),
+      },
+    ],
+    (row) => [
+      {
+        label: t("passwordRequests.approve"),
+        class: "",
+        onClick: async (r) => {
+          try {
+            await api(`/admin/password-requests/${r.id}/approve`, {
+              method: "POST",
+            });
+            toast(
+              fmt(t("passwordRequests.approvedToast"), { u: r.Username }),
+              "success"
+            );
+            passwordRequestsView();
+          } catch (err) {
+            toast(err.message, "error");
+          }
+        },
+      },
+      {
+        label: t("passwordRequests.reject"),
+        class: "danger",
+        onClick: (r) => rejectPasswordRequest(r),
+      },
+    ],
+    null,
+    null,
+    { tableId: "passwordRequests" }
+  );
+
+  const children = [el("h2", t("nav.passwordRequests")), toolbar];
+  children.push(
+    list.length
+      ? el(
+          "p",
+          fmt(t("passwordRequests.hint"), { n: String(list.length) }),
+          { class: "muted" }
+        )
+      : el("p", t("passwordRequests.empty"), { class: "muted" })
+  );
+  if (list.length) children.push(table);
+  Content.replaceChildren(...children);
+}
+
+async function rejectPasswordRequest(row) {
+  const confirmed = await appConfirm(
+    fmt(t("passwordRequests.rejectConfirm"), { u: row.Username }),
+    { danger: true, title: t("passwordRequests.reject") }
+  );
+  if (!confirmed) return;
+  try {
+    await api(`/admin/password-requests/${row.id}/reject`, { method: "POST" });
+    toast(
+      fmt(t("passwordRequests.rejectedToast"), { u: row.Username }),
+      "success"
+    );
+    passwordRequestsView();
+  } catch (err) {
+    toast(err.message, "error");
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -20727,6 +20864,9 @@ const NAV_DEFS = {
     // email when no worker is available (the old overview was removed).
     { key: "nav.dashboard", load: emailCardsView },
     { key: "nav.users", load: adminUsers },
+    // Password requests: brokers ask the office to change their password (see
+    // Requests/PasswordRequests.js); the admin approves or rejects each one.
+    { key: "nav.passwordRequests", load: passwordRequestsView },
     // Employees: the monthly salaries (base salary, mistakes, what is left).
     // The figures live on the server (Requests/Payroll.js); see employeesView.
     { key: "nav.employees", load: employeesView },
@@ -20868,7 +21008,45 @@ function settingsView() {
   card.appendChild(row);
   card.appendChild(el("p", t("settings.bulinsHint"), { class: "muted" }));
 
-  Content.replaceChildren(heading, card);
+  // Own password (self-service): the server checks the current one and signs
+  // every OTHER session out; this one stays signed in.
+  const passwordCard = el("section", null, { class: "settings-card" });
+  passwordCard.appendChild(el("h3", t("settings.passwordTitle")));
+  passwordCard.appendChild(el("p", t("settings.passwordHint"), { class: "muted" }));
+  const passwordForm = buildForm(
+    [
+      {
+        key: "current",
+        label: t("settings.currentPassword"),
+        type: "password",
+        value: "",
+      },
+      { key: "next", label: t("newPassword"), type: "password", value: "" },
+      { key: "confirm", label: t("confirmPassword"), type: "password", value: "" },
+    ],
+    async (payload) => {
+      const currentPassword = String(payload.current || "");
+      const newPassword = String(payload.next || "");
+      if (!currentPassword || !newPassword) {
+        throw new Error(t("settings.passwordRequired"));
+      }
+      if (newPassword.length < 6) throw new Error(t("err.passwordLength"));
+      if (newPassword !== String(payload.confirm || "")) {
+        throw new Error(t("passwordMismatch"));
+      }
+      await api("/account/password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      toast(t("settings.passwordChanged"), "success");
+      settingsView();
+    },
+    t("settings.changePassword")
+  );
+  passwordCard.appendChild(passwordForm);
+
+  Content.replaceChildren(heading, card, passwordCard);
 }
 
 function renderHeader() {

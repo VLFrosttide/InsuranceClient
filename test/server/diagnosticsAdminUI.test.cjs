@@ -63,6 +63,7 @@ const vm = require("vm");
 const NAV_LOADERS = [
   "emailCardsView",
   "adminUsers",
+  "passwordRequestsView",
   "employeesView",
   "adminBranches",
   "adminInsurancesByDate",

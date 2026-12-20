@@ -111,7 +111,8 @@ the card again - an email card cannot be clicked twice, it is already claimed.
   not parented and not always on top, and opened without taking the keyboard -
   so the vehicle's details can be read from it while they are typed into the
   portal. The picture has its own toolbar: zoom in/out, a percentage that
-  resets to "fit", and the mouse wheel zooms around the pointer while a zoomed
+  resets to "fit", rotate left/right (turns always drawn from the original
+  picture), and the mouse wheel zooms around the pointer while a zoomed
   picture is dragged with the mouse. One window is reused for the next
   certificate, it remembers the place and size the worker leaves it at (across
   restarts too), and it closes by itself when the form page is left (the policy

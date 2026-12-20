@@ -73,9 +73,12 @@ menu:
 - Every open creates a **new** window, placed beside the app and cascaded, so
   several attachments of one policy can be read side by side. Leaving the form
   (Back, Save) closes them, like the certificate window.
-- A **picture** uses the shared zoom/pan page: toolbar (−, 100 %, +, fit, print),
-  wheel zoom around the pointer, drag to pan, `+` `-` `0` keys. The window's
-  print button reprints the same file without reopening it.
+- A **picture** uses the shared zoom/pan/rotate page: toolbar (−, 100 %, +,
+  fit, ⟲, ⟳, print), wheel zoom around the pointer, drag to pan, `+` `-` `0`
+  keys. Rotations are always drawn from the original picture, so repeated
+  quarter turns never degrade it; the window refits the turned picture. The
+  window's print button reprints the file without reopening it — and when the
+  picture was rotated, it prints the turned picture the worker sees.
 - A **PDF** in the attachment list is delivered to the card as its rendered
   first page, so it behaves exactly like a picture: click = the picture viewer,
   right-click = this menu on that picture, Print = that picture. (A PDF the

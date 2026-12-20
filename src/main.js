@@ -2705,6 +2705,8 @@ function ScanWindowLabels() {
     zoomOut: "Намали / Zoom out",
     resetZoom: "Нулирай мащаба / Reset zoom",
     fit: "Побери / Fit",
+    rotateLeft: "Завърти наляво / Rotate left",
+    rotateRight: "Завърти надясно / Rotate right",
     print: "Принтирай / Print",
   };
 }
@@ -3869,10 +3871,12 @@ const EscapeImageWindowHtml = (text) =>
     .replace(/"/g, "&quot;");
 
 /**
- * The page a picture window shows: a toolbar (zoom / fit / print) and a
- * scrollable stage whose picture is sized in real pixels, so zooming grows the
- * scrollable area and the picture can be dragged with the mouse. Shared by the
- * certificate window and by the attachment windows, so both behave the same.
+ * The page a picture window shows: a toolbar (zoom / fit / rotate / print) and
+ * a scrollable stage whose picture is sized in real pixels, so zooming grows
+ * the scrollable area and the picture can be dragged with the mouse. Shared by
+ * the certificate window and by the attachment windows, so both behave the
+ * same. Rotations are always rendered from the original picture, so repeated
+ * quarter turns never degrade its quality.
  * PDFs are loaded as themselves and keep Chromium's own viewer.
  */
 function ImageWindowHtml(payload) {
@@ -3929,6 +3933,8 @@ function ImageWindowHtml(payload) {
     <button id="pct" type="button" title="${label("resetZoom", "Reset zoom")}">100%</button>
     <button id="in" type="button" title="${label("zoomIn", "Zoom in")}">+</button>
     <button id="fit" type="button" title="${label("fit", "Fit")}">⤢</button>
+    <button id="rotL" type="button" title="${label("rotateLeft", "Rotate left")}">⟲</button>
+    <button id="rotR" type="button" title="${label("rotateRight", "Rotate right")}">⟳</button>
     ${printButton}
     <span id="name">${title}</span>
   </div>
@@ -3939,6 +3945,11 @@ function ImageWindowHtml(payload) {
     var pct = document.getElementById("pct");
     var printBtn = document.getElementById("print");
     var scale = 1, fit = 1, naturalW = 0, naturalH = 0, drag = null;
+    // The picture as it was opened (rotations always start from it) and the
+    // quarter turn currently shown (0 / 90 / 180 / 270). The token ignores a
+    // slow, stale rotation when the button is clicked rapidly.
+    var originalSrc = pic.getAttribute("src") || "";
+    var rotation = 0, rotateToken = 0;
 
     var stageBox = function () {
       var style = window.getComputedStyle(stage);
@@ -3994,6 +4005,56 @@ function ImageWindowHtml(payload) {
       fit = computeFit();
       apply(center());
     };
+    var loadImage = function (src) {
+      return new Promise(function (resolve, reject) {
+        var img = new Image();
+        img.onload = function () { resolve(img); };
+        img.onerror = function () { reject(new Error("Failed to load image for rotation.")); };
+        img.src = src;
+      });
+    };
+    // Produce a data URL of the source rotated clockwise by degrees (0/90/180/270).
+    // Keeps JPEG/WebP (high quality) to avoid huge PNG re-encodes of photos.
+    var rotateSource = function (src, degrees) {
+      return loadImage(src).then(function (img) {
+        var w = img.naturalWidth, h = img.naturalHeight;
+        var quarter = degrees === 90 || degrees === 270;
+        var canvas = document.createElement("canvas");
+        canvas.width = quarter ? h : w;
+        canvas.height = quarter ? w : h;
+        var ctx = canvas.getContext("2d");
+        ctx.translate(canvas.width / 2, canvas.height / 2);
+        ctx.rotate((degrees * Math.PI) / 180);
+        ctx.drawImage(img, -w / 2, -h / 2);
+        var match = /^data:([^;,]+)/.exec(src);
+        var mime = match ? match[1].toLowerCase() : "";
+        if (mime === "image/jpeg" || mime === "image/jpg") {
+          return canvas.toDataURL("image/jpeg", 0.95);
+        }
+        if (mime === "image/webp") {
+          return canvas.toDataURL("image/webp", 0.95);
+        }
+        return canvas.toDataURL("image/png");
+      });
+    };
+    // Turn the picture by delta degrees (+90 = right, -90 = left). Back at 0
+    // the untouched original is shown again. The picture's load event measures
+    // the new width/height and refits it to whatever orientation it ended in.
+    var rotate = function (delta) {
+      if (!originalSrc) return;
+      rotation = (((rotation + delta) % 360) + 360) % 360;
+      var token = ++rotateToken;
+      if (rotation === 0) {
+        pic.src = originalSrc;
+        return;
+      }
+      rotateSource(originalSrc, rotation)
+        .then(function (turned) {
+          if (token !== rotateToken) return;
+          pic.src = turned;
+        })
+        .catch(function () {});
+    };
     pic.addEventListener("load", function () {
       naturalW = pic.naturalWidth || 0;
       naturalH = pic.naturalHeight || 0;
@@ -4015,6 +4076,10 @@ function ImageWindowHtml(payload) {
     if (pct) pct.addEventListener("click", refit);
     var fitBtn = document.getElementById("fit");
     if (fitBtn) fitBtn.addEventListener("click", refit);
+    var rotL = document.getElementById("rotL");
+    if (rotL) rotL.addEventListener("click", function () { rotate(-90); });
+    var rotR = document.getElementById("rotR");
+    if (rotR) rotR.addEventListener("click", function () { rotate(90); });
     // The wheel zooms around the pointer, like an ordinary picture viewer.
     stage.addEventListener("wheel", function (event) {
       event.preventDefault();
@@ -4079,7 +4144,13 @@ function ImageWindowHtml(payload) {
           return;
         }
         printBtn.disabled = true;
-        Promise.resolve(window.attachmentView.print())
+        // A rotated picture prints the way the worker sees it; an untouched
+        // picture (or a PDF) goes through the original file.
+        Promise.resolve(
+          rotation
+            ? window.attachmentView.print(pic.src)
+            : window.attachmentView.print()
+        )
           .catch(function () {})
           .finally(function () {
             printBtn.disabled = false;
@@ -4836,18 +4907,40 @@ ipcMain.handle("ShowAttachmentMenu", async (event, payload) => {
   }
 });
 
+/** The file an attachment window prints. A picture rotated in the window
+ *  arrives as its turned data URL and prints the way the worker sees it; an
+ *  untouched picture or a PDF keeps the payload the window was opened with. */
+function AttachmentWindowTurnedFile(payload, turnedSrc) {
+  if (typeof turnedSrc === "string" && turnedSrc.startsWith("data:")) {
+    const comma = turnedSrc.indexOf(",");
+    const header = comma > 0 ? turnedSrc.slice(0, comma) : "";
+    const typeMatch = /^data:([^;,]+)/.exec(header);
+    const mimeType = typeMatch ? typeMatch[1].toLowerCase() : "";
+    if (comma > 0 && mimeType.startsWith("image/")) {
+      return {
+        filename: payload.filename,
+        mimeType,
+        base64: turnedSrc.slice(comma + 1),
+      };
+    }
+  }
+  return {
+    filename: payload.filename,
+    mimeType: payload.mimeType,
+    base64: payload.base64,
+  };
+}
+
 // The Print button inside an attachment window: print the file that window
 // was opened with, without having to go back to the form.
-ipcMain.handle("PrintAttachmentWindow", async (event) => {
+ipcMain.handle("PrintAttachmentWindow", async (event, turnedSrc) => {
   const entry = attachmentWindows.get(event.sender.id);
   if (!entry) {
     return { ok: false, error: "Unknown attachment window." };
   }
-  return PrintAttachmentFile({
-    filename: entry.payload.filename,
-    mimeType: entry.payload.mimeType,
-    base64: entry.payload.base64,
-  });
+  return PrintAttachmentFile(
+    AttachmentWindowTurnedFile(entry.payload, turnedSrc)
+  );
 });
 
 // A normal window that stayed behind would keep the app alive on its own.

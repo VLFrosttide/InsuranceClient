@@ -208,6 +208,81 @@ check("the picture window zooms, pans and can print again", () => {
   ok(printWindow.includes("PrintAttachmentFile("), "through the shared print path");
 });
 
+check("the picture window rotates from the original and prints the turned picture", () => {
+  const html = fnBody(MAIN, "ImageWindowHtml");
+  ok(html.includes('id="rotL"'), "there is a rotate-left button");
+  ok(html.includes('id="rotR"'), "and a rotate-right button");
+  ok(html.includes('rotate(-90)'), "left turns a quarter counter-clockwise");
+  ok(html.includes('rotate(90)'), "right turns a quarter clockwise");
+  ok(
+    html.includes('label("rotateLeft", "Rotate left")') &&
+      html.includes('label("rotateRight", "Rotate right")'),
+    "the buttons are localised"
+  );
+  ok(
+    html.includes('pic.getAttribute("src")') && html.includes("var rotation = 0"),
+    "the untouched original is kept for every turn"
+  );
+  ok(
+    html.includes("rotateSource(originalSrc, rotation)"),
+    "every turn is drawn from the original, never a previous turn"
+  );
+  ok(html.includes('canvas.toDataURL("image/jpeg", 0.95)'), "JPEG stays JPEG");
+  ok(html.includes('canvas.toDataURL("image/webp", 0.95)'), "WebP stays WebP");
+  ok(html.includes('canvas.toDataURL("image/png")'), "anything else is PNG");
+  ok(html.includes("if (rotation === 0)") && html.includes("pic.src = originalSrc;"),
+    "a full turn shows the untouched original again");
+  ok(
+    html.includes("window.attachmentView.print(pic.src)") &&
+      html.includes("window.attachmentView.print()"),
+    "printing sends the turned picture, or nothing when untouched"
+  );
+
+  // The window's words come from the app's language table.
+  ok(
+    COMMON.includes('"viewer.rotateLeft": "Rotate left"') &&
+      COMMON.includes('"viewer.rotateRight": "Rotate right"'),
+    "English viewer rotate labels"
+  );
+  ok(
+    COMMON.includes('"viewer.rotateLeft": "Завърти наляво"') &&
+      COMMON.includes('"viewer.rotateRight": "Завърти надясно"'),
+    "Bulgarian viewer rotate labels"
+  );
+  const words = fnBody(COMMON, "attachmentViewerLabels");
+  ok(
+    words.includes('rotateLeft: t("viewer.rotateLeft")') &&
+      words.includes('rotateRight: t("viewer.rotateRight")'),
+    "the attachment window receives them"
+  );
+  const scanLabels = fnBody(MAIN, "ScanWindowLabels");
+  ok(
+    scanLabels.includes("rotateLeft") && scanLabels.includes("rotateRight"),
+    "the scan window has its bilingual rotate labels too"
+  );
+
+  // The preload passes the turned picture through, and main prints it.
+  ok(
+    VIEW_PRELOAD.includes('ipcRenderer.invoke("PrintAttachmentWindow", turnedSrc)'),
+    "the preload passes the turned picture"
+  );
+  const handlerAt = MAIN.indexOf('ipcMain.handle("PrintAttachmentWindow"');
+  ok(handlerAt >= 0, "the print handler exists");
+  const handler = MAIN.slice(handlerAt, handlerAt + 500);
+  ok(
+    handler.includes("AttachmentWindowTurnedFile(entry.payload, turnedSrc)"),
+    "the handler uses the turned picture"
+  );
+  const turned = fnBody(MAIN, "AttachmentWindowTurnedFile");
+  ok(turned.includes('turnedSrc.startsWith("data:")'), "only a data URL counts");
+  ok(turned.includes('mimeType.startsWith("image/")'), "and only a picture");
+  ok(turned.includes("turnedSrc.slice(comma + 1)"), "its bytes are printed");
+  ok(
+    turned.includes("base64: payload.base64"),
+    "an untouched picture or PDF keeps its own bytes"
+  );
+});
+
 check("the certificate window shares the zoom page but prints nothing", () => {
   const write = fnBody(MAIN, "WriteCertificateContent");
   ok(write.includes("ImageWindowHtml({"), "it uses the shared page");
