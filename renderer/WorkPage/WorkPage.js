@@ -7575,7 +7575,16 @@ async function currentCashView(overrideBranch, overrideDate) {
       });
     }
     spec.push(
-      { key: "amount", label: t("amount"), type: "number", value: "" },
+      {
+        key: "amount",
+        label: t("amount"),
+        type: "number",
+        // Cents must be allowed: a number input without a step defaults to
+        // whole numbers and the browser refuses "12.50" as invalid, so a
+        // hand-over (and an increase / expense) could not carry decimals.
+        step: "0.01",
+        value: "",
+      },
       {
         key: "currency",
         label: t("currency"),
@@ -7708,7 +7717,16 @@ async function currentCashView(overrideBranch, overrideDate) {
       });
     }
     spec.push(
-      { key: "amount", label: t("amount"), type: "number", value: tx.Amount },
+      {
+        key: "amount",
+        label: t("amount"),
+        type: "number",
+        // Cents must be allowed, exactly as in cashForm: without a step the
+        // browser refuses a decimal amount, so a corrected hand-over could not
+        // keep the cents it was recorded with.
+        step: "0.01",
+        value: tx.Amount,
+      },
       {
         key: "currency",
         label: t("currency"),
@@ -10286,7 +10304,16 @@ function brokerAdjust(broker, kind) {
   const canBackdate =
     (kind === "increase" || kind === "handover") && userRole === "1";
   const spec = [
-    { key: "amount", label: t("amount"), type: "number", value: "" },
+    {
+      key: "amount",
+      label: t("amount"),
+      type: "number",
+      // Cents must be allowed: a number input without a step defaults to whole
+      // numbers and the browser refuses "12.50" as invalid, so a hand-over to
+      // the owner (and a top-up) could not carry decimals.
+      step: "0.01",
+      value: "",
+    },
     {
       key: "currency",
       label: t("currency"),
