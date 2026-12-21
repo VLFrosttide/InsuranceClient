@@ -256,6 +256,52 @@ console.log("Broker bill payments -> PaymentsApplied and the automatic cut-off")
     eq(netted.state.bills[0].PaymentsApplied, 0, "not taken off a period-end-debt bill");
     eq(bills.outstandingOf(netted.state.bills.map(bills.serializeBill)).total, 480, "the 480 is still owed");
   });
+
+  await check("a connected payment from the bill's own period is already inside a period-end bill", async () => {
+    // A period-end-debt bill (480 = the 980 charges less 500 paid on 5 Dec):
+    // connecting that same 500 to it must not take it off a second time, nor
+    // spill it onto another bill.
+    const inside = fakeDb({
+      bills: [
+        { BrokerId: 7, PeriodStart: "2026-12-01", PeriodEnd: "2026-12-14", Amount: 480, Charges: 980 },
+        { id: 2, BrokerId: 7, PeriodStart: "2026-11-15", PeriodEnd: "2026-11-30", Amount: 400, Charges: 400 },
+      ],
+      payments: [
+        { BrokerId: 7, Amount: 500, CreatedAt: "2026-12-05 10:00:00", BillId: 1 },
+      ],
+    });
+    await bills.reconcilePayments(inside, 7);
+    eq(inside.state.bills[0].PaymentsApplied, 0, "already inside the bill's amount");
+    eq(inside.state.bills[1].PaymentsApplied, 0, "and nothing spills onto the older bill");
+    eq(bills.outstandingOf(inside.state.bills.map(bills.serializeBill)).total, 880, "480 + 400 still owed");
+
+    // A payment from before the period was also already in the balance the bill
+    // was struck for.
+    const earlier = fakeDb({
+      bills: [
+        { BrokerId: 7, PeriodStart: "2026-12-01", PeriodEnd: "2026-12-14", Amount: 480, Charges: 980 },
+      ],
+      payments: [
+        { BrokerId: 7, Amount: 500, CreatedAt: "2026-11-20 10:00:00", BillId: 1 },
+      ],
+    });
+    await bills.reconcilePayments(earlier, 7);
+    eq(earlier.state.bills[0].PaymentsApplied, 0, "not taken off twice either");
+
+    // A payment made AFTER the period closed is money the amount never saw: it
+    // counts for the bill it is connected to.
+    const after = fakeDb({
+      bills: [
+        { BrokerId: 7, PeriodStart: "2026-12-01", PeriodEnd: "2026-12-14", Amount: 480, Charges: 980 },
+      ],
+      payments: [
+        { BrokerId: 7, Amount: 300, CreatedAt: "2026-12-17 10:00:00", BillId: 1 },
+      ],
+    });
+    await bills.reconcilePayments(after, 7);
+    eq(after.state.bills[0].PaymentsApplied, 300, "the late payment is taken off");
+    eq(bills.outstandingOf(after.state.bills.map(bills.serializeBill)).total, 180, "480 - 300 still owed");
+  });
   await check("disconnecting a payment gives the money back", async () => {
     const db = fakeDb({
       bills: [

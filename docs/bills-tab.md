@@ -35,12 +35,17 @@ way as the website's bills table (`InsuranceWebsite/dashboard.js` `billFigures`)
   debt-negative: a positive figure (`+28.00`, very light green) is credit
   overflowing into the next bill, a negative figure (`-159.00`, red) is still
   owed, and `0.00` is settled (very light green).
-- **Payments during the period** (`paid`) — movements of type `increase` or
-  `handover` whose local `CreatedAt` day falls inside `[periodStart, periodEnd]`,
-  read from every page of `GET /brokers/:id/history`, **plus the handover credit
-  applied to the bill** (`creditApplied`). A hand-over already counted in the
-  period is not counted twice; the carried balance still uses only the period's
-  own movements.
+- **Payments during the period** (`paid`) — the money counting for the bill: a
+  payment **connected** to it (`BillId`) whatever its day, an **unconnected**
+  one whose local `CreatedAt` day falls inside `[periodStart, periodEnd]`, a
+  leftover of another payment that spilled onto it (the oldest bill still owing
+  first), and, for a bill struck for the period-end debt, all of the period's
+  own payments — those are already inside the bill's `amount`, so the allocator
+  leaves them out (they can neither fill its need a second time nor spill onto
+  another bill) and the figures add them back. Read from every page of
+  `GET /brokers/:id/history`, **plus the handover credit applied to the bill**
+  (`creditApplied`). A hand-over already counted in the period is not counted
+  twice; the carried balance still uses only the period's own movements.
 - **Left to pay** (`payable`) — closed bill: 0. Open, not adjusted:
   `max(0, total − paid)` where `paid` is the deduplicated payments figure
   above (the period's payments plus the handover credit applied, a hand-over
@@ -217,7 +222,10 @@ sub-broker's bill goes to its main broker.
   admin, offers **Connect to bill**; clicking it opens the picker (or
   **No bill**). Everyone else only reads the label. In the Bills tab a payment
   connected to a bill counts for **that bill only**, whatever its day — never
-  for another bill by its date. A payment bigger than the bill it is connected
+  for another bill by its date. A payment from on or before the last day of a
+  period-end-debt bill is already inside that bill's `Amount` (it is the balance
+  of that day), so connecting it there is counted once, not twice — the server
+  (`reconcilePayments`) and both clients skip it the same way. A payment bigger than the bill it is connected
   to leaves a leftover, and the leftover spills like handover credit: it covers
   the **oldest bill still owing** first, then the next one, until the money is
   used up (it may spill backwards to an older bill or forwards to a newer one).

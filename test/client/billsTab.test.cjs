@@ -1298,6 +1298,68 @@ check("the bill figures take the spillover into account", () => {
   eq(olderFigs.state, "partial", "partly covered");
 });
 
+check("a period-end-debt bill keeps its own period's money - no cap, no spill", () => {
+  // Charges 1,000, paid 700 on 20 Nov: the balance of the period's last day
+  // (the bill's amount) is 300, and the 700 is already inside it. Capping the
+  // payment at the bill's 300 would leave 700 to pay and spill the other 400
+  // onto an older bill.
+  const bill = {
+    id: 20,
+    status: "open",
+    periodStart: "2026-11-15",
+    periodEnd: "2026-11-30",
+    charges: 1000,
+    refund: 0,
+    carriedOver: 0,
+    amount: 300,
+    creditApplied: 0,
+  };
+  const older = {
+    id: 19,
+    status: "open",
+    periodStart: "2026-11-01",
+    periodEnd: "2026-11-14",
+    charges: 400,
+    refund: 0,
+    carriedOver: 0,
+    amount: 400,
+    creditApplied: 0,
+  };
+  eq(billNetsPeriodPayments(bill), true, "the bill already nets the period's payments");
+  const payments = [
+    { id: 1, Type: "increase", Amount: 700, CreatedAt: "2026-11-20 10:00:00" },
+  ];
+  eq(billsPeriodPayments(payments, bill, undefined, [bill, older]), 0, "no new money for it");
+  const figs = billsFigures(bill, {
+    payments,
+    ledger: { opening: 0, closing: 300 },
+    bills: [bill, older],
+  });
+  eq(figs.paid, 700, "the period's payment is shown in full");
+  eq(figs.total, 1000, "total");
+  eq(figs.payable, 300, "left to pay is the period-end debt");
+  eq(figs.state, "partial", "partly covered");
+  const olderFigs = billsFigures(older, {
+    payments,
+    ledger: { opening: 0, closing: 400 },
+    bills: [bill, older],
+  });
+  eq(olderFigs.paid, 0, "nothing spilled onto the older bill");
+  eq(olderFigs.payable, 400, "the older bill is untouched");
+
+  // Connected to the bill it was paid for, on a day the bill already nets:
+  // counted once, not twice.
+  const connected = [{ ...payments[0], BillId: 20 }];
+  eq(billsPeriodPayments(connected, bill, undefined, [bill, older]), 0, "already inside the amount");
+  const connectedFigs = billsFigures(bill, {
+    payments: connected,
+    ledger: { opening: 0, closing: 300 },
+    bills: [bill, older],
+  });
+  eq(connectedFigs.paid, 700, "counted once");
+  eq(connectedFigs.payable, 300, "left to pay stays the period-end debt");
+});
+
 check("the Bills tab has an admin-only Unpaid / Paid switch reading the paid bills", () => {
   ok(
     source.includes('api("/brokers/bills?status=paid")'),

@@ -19046,6 +19046,12 @@ function billsDatePayments(payments, bill, types) {
 //     outside the bill's period still pays the bill it was linked to
 //     (PUT /brokers/:id/payments/:paymentId/bill);
 //   - a payment with no bill belongs to the bill whose period contains its day.
+// A bill struck for the period-end debt already has every payment made up to
+// its last day inside its amount (that is the balance it was struck for), so a
+// payment from those days - connected to it or not - is never new money for it:
+// the bill's figures add its own period back instead, and it can never spill
+// onto another bill. The server skips them the same way
+// (InsuranceServer/db/brokerBills.js - reconcilePayments).
 // A bill keeps what it still needs (its amount less the handover credit already
 // applied to it); whatever is left over of a payment whose bill is covered is
 // pooled. The pool covers the OLDEST bill still owing first, then the next one,
@@ -19074,6 +19080,11 @@ function billsPeriodPayments(payments, bill, types, bills) {
     );
     const entry = {
       id,
+      // A bill struck for the period-end debt already has every payment made up
+      // to its last day inside its amount (it asks for the balance of that
+      // day), so such a payment is never new money for it - the server skips it
+      // the same way (InsuranceServer/db/brokerBills.js - reconcilePayments).
+      nets: billNetsPeriodPayments(b),
       periodStart: String((b && b.periodStart) || "").slice(0, 10),
       periodEnd: String((b && b.periodEnd) || "").slice(0, 10),
       need,
@@ -19098,10 +19109,16 @@ function billsPeriodPayments(payments, bill, types, bills) {
     const amount = Number(m.Amount) || 0;
     if (amount <= 0) continue;
     const linked = Number(m.BillId) || 0;
+    const day = String(m.CreatedAt || "").slice(0, 10);
+    const dated = /^\d{4}-\d{2}-\d{2}$/.test(day);
     let target = linked ? byId.get(linked) || null : null;
-    if (!linked) {
-      const day = String(m.CreatedAt || "").slice(0, 10);
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
+    if (linked) {
+      // Connected to a bill: it settles that bill whatever its day - unless
+      // the bill already nets its period-end debt, where money paid on or
+      // before the period's last day is already inside its amount.
+      if (target && target.nets && dated && day <= target.periodEnd) continue;
+    } else {
+      if (!dated) continue;
       target =
         order.find(
           (b) =>
@@ -19110,6 +19127,9 @@ function billsPeriodPayments(payments, bill, types, bills) {
             day >= b.periodStart &&
             day <= b.periodEnd
         ) || null;
+      // An unconnected payment belongs to the bill of its own day; a bill that
+      // already nets the period's payments does not take it a second time.
+      if (target && target.nets) continue;
     }
     if (target) target.direct = billsRound(target.direct + amount);
   }
@@ -19168,30 +19188,45 @@ function billsFigures(bill, context) {
   const applied = billCreditApplied(bill);
   const status = String((bill && bill.status) || "open");
   const open = status === "open";
+  // Whether the bill's amount already nets the payments of its own period (the
+  // server's period-end-debt bill: amount = the balance of the period's last
+  // day, every payment made up to then included).
+  const nets = billNetsPeriodPayments(bill);
   // Payments dated inside the period (whatever bill they belong to) are the
   // money the period's ledger balance saw: the carried balance is derived from
   // them.
   const walkPaid = billsDatePayments(ctx.payments, bill);
-  // The payments counting for THIS bill: its own (dated in the period, or
-  // connected to it whatever the day) plus the leftover of other payments that
-  // spilled over onto it (the oldest bill still owing first, until the money is
-  // used up). The displayed "Payments during the period" also takes in the
-  // handover credit applied to the bill, except the part a hand-over already
-  // counts.
-  const periodPaid = billsPeriodPayments(
+  const walkHandover = billsDatePayments(ctx.payments, bill, ["handover"]);
+  // The money counting for THIS bill beyond what its own amount already nets:
+  // the payments connected to it from outside the period's ledger, plus the
+  // leftover of other payments that spilled over onto it (the oldest bill still
+  // owing first, until the money is used up). A hand-over paid inside the
+  // period and its credit applied to the bill are the same money.
+  const coveredPaid = billsPeriodPayments(
     ctx.payments,
     bill,
     undefined,
     ctx.bills
   );
-  const handoverPaid = billsPeriodHandoverPayments(ctx.payments, bill, ctx.bills);
+  const coveredHandover = billsPeriodHandoverPayments(
+    ctx.payments,
+    bill,
+    ctx.bills
+  );
+  // A bill struck for the period-end debt already has the period's own payments
+  // inside its amount, and the total shows them (grossed up): the allocator
+  // leaves them out - so they can neither fill the bill's need a second time
+  // nor spill onto the other bills - and they are added back here.
+  const periodPaid = billsRound(coveredPaid + (nets ? walkPaid : 0));
+  const handoverPaid = billsRound(
+    coveredHandover + (nets ? walkHandover : 0)
+  );
   const paid = billsRound(periodPaid + Math.max(0, applied - handoverPaid));
   const ledger = ctx.ledger || null;
   const adjusted =
     Boolean(bill) &&
     bill.originalAmount !== null &&
     bill.originalAmount !== undefined;
-  const nets = billNetsPeriodPayments(bill);
 
   let carried = 0;
   let total = amount;
