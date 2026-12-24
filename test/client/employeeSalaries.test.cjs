@@ -1088,6 +1088,101 @@ const renderView = async (ctx, today, payroll) => {
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
 
+  await checkAsync("the 'to pay' figure goes down when part of the month is paid", async () => {
+    const ctx = renderContext();
+    const card = run(ctx, "salaryCardNode(__employee, '2026-11', {}, 0)", {
+      __employee: {
+        ...PAYROLL.employees[0],
+        paid: 700,
+        remaining: 1070,
+        payments: [
+          {
+            id: 42,
+            amount: 700,
+            currency: "EUR",
+            paidAt: "2026-11-15 10:00:00",
+            paidBy: "admin1",
+          },
+        ],
+      },
+    });
+    eq(
+      findClass(card, "salary-net-value")[0].text,
+      "1070.00 EUR",
+      "what is still owed, not the month's untouched net"
+    );
+    eq(
+      findClass(card, "salary-bar-fill")[0].style.width,
+      "53.5%",
+      "the bar shows what is left of the base salary too"
+    );
+    ok(
+      !renderText(card).includes("1770.00 EUR"),
+      "the untouched net is no longer called the 'to pay' figure"
+    );
+  });
+
+  await checkAsync("the client works the rest out of the payments when the server sent no figure", async () => {
+    const ctx = renderContext();
+    const card = run(ctx, "salaryCardNode(__employee, '2026-11', {}, 0)", {
+      __employee: {
+        ...PAYROLL.employees[0],
+        payments: [
+          {
+            id: 42,
+            amount: 500,
+            currency: "EUR",
+            paidAt: "2026-11-15 10:00:00",
+            paidBy: "admin1",
+          },
+          {
+            id: 43,
+            amount: 200,
+            currency: "EUR",
+            paidAt: "2026-11-20 10:00:00",
+            paidBy: "admin1",
+          },
+        ],
+      },
+    });
+    eq(
+      findClass(card, "salary-net-value")[0].text,
+      "1070.00 EUR",
+      "net 1770 less the 700 already paid"
+    );
+  });
+
+  await checkAsync("the 'to pay' total above the cards is what is still owed after the payments", async () => {
+    const ctx = renderContext();
+    const totalsOf = (grid) =>
+      collect(grid, "div")
+        .filter((node) => node.classes.includes("salary-stat"))
+        .map((node) => renderText(node));
+    const grid = run(ctx, "salarySummaryNodes(__employees)", {
+      __employees: [
+        { ...PAYROLL.employees[0], paid: 700, remaining: 1070 },
+        PAYROLL.employees[1],
+      ],
+    });
+    const toPay = totalsOf(grid).find((text) => text.includes("salary.toPay"));
+    ok(toPay, "the to-pay total is drawn");
+    ok(toPay.includes("2770.00 EUR"), "1070 + 1700 is what is still to pay");
+    ok(!toPay.includes("3470.00 EUR"), "not the untouched net of the month");
+
+    const done = run(ctx, "salarySummaryNodes(__employees)", {
+      __employees: [
+        { ...PAYROLL.employees[0], paid: 1770, remaining: 0 },
+        PAYROLL.employees[1],
+      ],
+    });
+    ok(
+      totalsOf(done)
+        .find((text) => text.includes("salary.toPay"))
+        .includes("1700.00 EUR"),
+      "a month paid in full owes nothing more"
+    );
+  });
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exitCode = failed === 0 ? 0 : 1;
 })();

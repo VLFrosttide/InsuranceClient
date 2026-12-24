@@ -16945,13 +16945,26 @@ function salaryGo(periodKey) {
 }
 
 // The four totals above the cards. They add up the figures the server sent, so
-// the strip can never disagree with the cards under it.
+// the strip can never disagree with the cards under it: the "to pay" total is
+// what the cards still owe, i.e. every month's net less the parts already paid.
 function salarySummaryNodes(employees) {
   let base = 0;
   let total = 0;
+  let toPay = 0;
   for (const employee of employees || []) {
     base += Number(employee.base) || 0;
     total += Number(employee.total) || 0;
+    const net =
+      employee &&
+      employee.net !== undefined &&
+      employee.net !== null &&
+      Number.isFinite(Number(employee.net))
+        ? Number(employee.net)
+        : salaryRound(
+            (Number(employee && employee.base) || 0) -
+              (Number(employee && employee.total) || 0)
+          );
+    toPay += salaryRemainingOf(employee, net, salaryPaidOf(employee));
   }
   const grid = el("div", null, { class: "stat-grid salary-summary" });
   const card = (label, value, hint, modifier) => {
@@ -16977,7 +16990,7 @@ function salarySummaryNodes(employees) {
   );
   card(
     t("salary.toPay"),
-    salaryAmount(salaryRound(base - total)),
+    salaryAmount(salaryRound(toPay)),
     t("salary.toPayHint"),
     "salary-stat-net"
   );
@@ -17130,6 +17143,15 @@ function salaryCardNode(employee, periodKey, handlers, index) {
   head.appendChild(removeBtn);
   card.appendChild(head);
 
+  // What is still owed for the month: the month's net (base salary minus its
+  // mistakes) less every part that was already paid. A month may be paid in
+  // PARTS, so the "to pay" figure drops as the money is handed over
+  // (salaryRemainingOf reads the server's own `remaining` when it sent one).
+  const payments = salaryPaymentsOf(employee);
+  const monthNet = Number(employee.net) || 0;
+  const monthPaid = salaryPaidOf(employee, payments);
+  const monthRemaining = salaryRemainingOf(employee, monthNet, monthPaid);
+
   // ---- what is left to pay. Clicking it edits the base salary.
   const net = el("div", null, { class: "salary-net" });
   const netButton = el("button", null, {
@@ -17139,7 +17161,7 @@ function salaryCardNode(employee, periodKey, handlers, index) {
   });
   netButton.appendChild(el("span", t("salary.toPay"), { class: "salary-net-label" }));
   netButton.appendChild(
-    el("strong", salaryAmount(employee.net), { class: "salary-net-value" })
+    el("strong", salaryAmount(monthRemaining), { class: "salary-net-value" })
   );
   netButton.addEventListener("click", (event) => {
     // The card would record a mistake; this button edits the salary instead.
@@ -17151,12 +17173,15 @@ function salaryCardNode(employee, periodKey, handlers, index) {
 
   const share =
     Number(employee.base) > 0
-      ? Math.max(0, Math.min(100, (Number(employee.net) / Number(employee.base)) * 100))
+      ? Math.max(
+          0,
+          Math.min(100, (monthRemaining / Number(employee.base)) * 100)
+        )
       : 0;
   const bar = el("div", null, {
     class: "salary-bar",
     title: fmt(t("salary.barTitle"), {
-      net: salaryAmount(employee.net),
+      net: salaryAmount(monthRemaining),
       base: salaryAmount(employee.base),
     }),
   });
@@ -17171,10 +17196,6 @@ function salaryCardNode(employee, periodKey, handlers, index) {
   // salaryPaymentForm). Its own buttons, so a click never reaches the card's
   // mistake handler. A month may be paid in parts, so the card can still have
   // something left to pay while it already shows what was paid.
-  const payments = salaryPaymentsOf(employee);
-  const monthNet = Number(employee.net) || 0;
-  const monthPaid = salaryPaidOf(employee, payments);
-  const monthRemaining = salaryRemainingOf(employee, monthNet, monthPaid);
   const paymentBox = el("div", null, { class: "salary-payment" });
   if (payments.length) {
     card.classList.add(monthRemaining > 0 ? "salary-card-partly" : "salary-card-paid");
@@ -17999,12 +18020,19 @@ function salaryOwnCardNode(employee, periodKey) {
   );
   card.appendChild(head);
 
+  // What is still owed for the month: the month's net less the parts already
+  // paid (the worker sees the same figure as the admin's card).
+  const payments = salaryPaymentsOf(employee);
+  const monthNet = Number(employee.net) || 0;
+  const monthPaid = salaryPaidOf(employee, payments);
+  const monthRemaining = salaryRemainingOf(employee, monthNet, monthPaid);
+
   const net = el("div", null, { class: "salary-own-net" });
   net.appendChild(
     el("span", t("salary.ownBalance"), { class: "salary-net-label" })
   );
   net.appendChild(
-    el("strong", salaryAmount(employee.net), { class: "salary-net-value" })
+    el("strong", salaryAmount(monthRemaining), { class: "salary-net-value" })
   );
   net.appendChild(
     el("span", t("salary.ownNetHint"), { class: "salary-own-net-hint" })
@@ -18015,13 +18043,13 @@ function salaryOwnCardNode(employee, periodKey) {
     Number(employee.base) > 0
       ? Math.max(
           0,
-          Math.min(100, (Number(employee.net) / Number(employee.base)) * 100)
+          Math.min(100, (monthRemaining / Number(employee.base)) * 100)
         )
       : 0;
   const bar = el("div", null, {
     class: "salary-bar",
     title: fmt(t("salary.barTitle"), {
-      net: salaryAmount(employee.net),
+      net: salaryAmount(monthRemaining),
       base: salaryAmount(employee.base),
     }),
   });
@@ -18045,18 +18073,17 @@ function salaryOwnCardNode(employee, periodKey) {
     docked ? `− ${salaryAmount(employee.total)}` : "—",
     docked ? "salary-figure-negative" : ""
   );
-  figure(t("salary.toPay"), salaryAmount(employee.net), "salary-figure-net");
+  figure(t("salary.toPay"), salaryAmount(monthRemaining), "salary-figure-net");
   card.appendChild(figures);
   // A confirmed payment is the worker's own good news too: say since when, and
   // how much of the month has been paid when it was paid in parts.
   if (employee.payment) {
-    const left = employee.remaining === undefined ? 0 : Number(employee.remaining);
     card.appendChild(
       el(
         "p",
-        left > 0
+        monthRemaining > 0
           ? fmt(t("salary.ownPaidPartly"), {
-              paid: salaryAmount(employee.paid || 0),
+              paid: salaryAmount(monthPaid),
               net: salaryAmount(employee.net),
             })
           : fmt(t("salary.ownPaid"), {

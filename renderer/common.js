@@ -510,7 +510,8 @@ const I18N = {
     "salary.mistakeTotal": "Mistakes",
     "salary.mistakeTotalHint": "What the mistakes of the month take away.",
     "salary.toPay": "To pay",
-    "salary.toPayHint": "Base salaries minus the mistakes of the month.",
+    "salary.toPayHint":
+      "Base salaries minus the mistakes of the month and what has already been paid.",
     "salary.baseSalary": "Base salary",
     "salary.mistakes": "Mistakes",
     "salary.deductions": "Taken away",
@@ -590,7 +591,8 @@ const I18N = {
     "salary.ownHint":
       "Your salary for the month that is running. An annulment tax charged to you appears here as a mistake, described by the blanc number of its insurance.",
     "salary.ownBalance": "Your balance this month",
-    "salary.ownNetHint": "Base salary minus the mistakes of the month.",
+    "salary.ownNetHint":
+      "Base salary minus the mistakes of the month and what has already been paid.",
     "salary.ownBase": "Base salary",
     "salary.ownMistakes": "Mistakes",
     "salary.ownList": "This month's mistakes",
@@ -2507,7 +2509,8 @@ const I18N = {
     "salary.mistakeTotal": "Грешки",
     "salary.mistakeTotalHint": "Колко отнемат грешките за месеца.",
     "salary.toPay": "За плащане",
-    "salary.toPayHint": "Основни заплати минус грешките за месеца.",
+    "salary.toPayHint":
+      "Основни заплати минус грешките за месеца и вече платеното.",
     "salary.baseSalary": "Основна заплата",
     "salary.mistakes": "Грешки",
     "salary.deductions": "Отнети",
@@ -2586,7 +2589,8 @@ const I18N = {
     "salary.ownHint":
       "Заплатата ви за текущия месец. Такса за анулирана застраховка, начислена на вас, се появява тук като грешка, описана с номера на бланката.",
     "salary.ownBalance": "Балансът ви за този месец",
-    "salary.ownNetHint": "Основна заплата минус грешките за месеца.",
+    "salary.ownNetHint":
+      "Основна заплата минус грешките за месеца и вече платеното.",
     "salary.ownBase": "Основна заплата",
     "salary.ownMistakes": "Грешки",
     "salary.ownList": "Грешките за този месец",

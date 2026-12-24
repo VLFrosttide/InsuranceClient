@@ -760,6 +760,43 @@ const PENDING = {
     );
   });
 
+  await check("a partly paid month shows the worker only what is still owed", async () => {
+    const ctx = renderContext();
+    const seen = [];
+    run(
+      ctx,
+      "fmt = (text, vars) => { __seen.push([text, vars || {}]); return String(text); };",
+      { __seen: seen }
+    );
+    const partly = {
+      ...OWN,
+      employee: {
+        ...OWN.employee,
+        paid: 700,
+        remaining: 1291,
+        payment: {
+          id: 42,
+          amount: 700,
+          currency: "EUR",
+          paidAt: "2026-11-15 10:00:00",
+        },
+      },
+    };
+    ctx.__api = () => partly;
+    run(ctx, 'userRole = "2";');
+    await run(ctx, "employeesView()");
+    const host = { tag: "main", text: "", children: run(ctx, "Content.children") };
+    const balance = findClass(host, "salary-net-value")[0];
+    ok(balance, "the balance is drawn");
+    eq(balance.text, "1291.00 EUR", "the month's 1991 less the 700 already paid");
+    const paid = findClass(host, "salary-own-paid");
+    eq(paid.length, 1, "the part that was paid is said too");
+    const line = seen.find((entry) => entry[0] === "salary.ownPaidPartly");
+    ok(line, "with the partly-paid wording");
+    eq(line[1].paid, "700.00 EUR", "what was paid");
+    eq(line[1].net, "1991.00 EUR", "of the month's own figure");
+  });
+
   await check("the admin view is untouched for an admin account", async () => {
     const ctx = renderContext();
     const requested = [];
