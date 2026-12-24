@@ -59,6 +59,10 @@ const {
   reconShowDuration,
   reconShowPrice,
   reconHintRows,
+  reconCreatedVia,
+  reconCreatedViaLabel,
+  reconShowCreatedAt,
+  reconCreatedAtKey,
 } = CTX;
 
 // Top-level `const`s are not properties of the vm's global object, so the
@@ -792,6 +796,144 @@ const SHIFT_LOG_ROWS = [
     );
   });
 
+  check("the border portal's daily report prices are read (ЗАСТРАХОВАТЕЛНА ПРЕМИЯ)", () => {
+    // A real "REPORT dd.mm.yyyy.xlsx" from the border portal: the amount sits
+    // under [ЗАСТРАХОВАТЕЛНА ПРЕМИЯ] (insurance premium), wrapped in square
+    // brackets, and is written with a decimal comma. Before this spelling was
+    // accepted the column was not recognised at all, so every price of the
+    // report showed empty.
+    const rows = [
+      [
+        "[НОМЕР НА ПОЛИЦА]",
+        "[НОМЕР НА СТИКЕР]",
+        "SERIES",
+        "DATE_CREATED",
+        "[ВАЛИДЕН ОТ]",
+        "[ВАЛИДЕН ДО]",
+        "[ЗАСТРАХОВАТЕЛНА ПРЕМИЯ]",
+        "[ДКН]",
+        "GF_VEHICLE_TYPE",
+      ],
+      [
+        "BG/02/FI26204116",
+        "207512",
+        "FA",
+        "21.12.2026 г. 00:01:16",
+        "21.12.2026 г. 00:00:00",
+        "20.3.2027 г. 00:00:00",
+        "35,79",
+        "59ZY003",
+        "A",
+      ],
+    ];
+    const cols = reconFindColumns(rows);
+    eq(cols.missing, [], "the portal report reconciles");
+    eq(cols.index.price, 6, "the premium column is the price");
+    const parsed = reconParseFileRows(rows, cols.headerRow, cols.index);
+    eq(parsed.length, 1);
+    eq(parsed[0].price, 35.79, "the decimal comma is read as the amount");
+    eq(parsed[0].priceRaw, "35,79", "the cell text is kept for the table");
+    ok(
+      reconFileFields(cols.index).includes("price"),
+      "the price field counts as present in this file"
+    );
+    const ins = {
+      PolicyNumber: "26204116",
+      BlancNumber: "207512",
+      CarNumber: "59ZY003",
+      Otomobil: "Automobile",
+      StartDate: "2026-12-21",
+      Duration: 90,
+      Price: "35.79",
+    };
+    const cmp = reconCompareRow(parsed[0], ins);
+    eq(cmp.fields.price.mismatch, false, "the matching premium is not a difference");
+    eq(cmp.fields.price.file, "35.79", "shown as the amount");
+    eq(cmp.count, 0, "the portal report agrees with the policy");
+    const off = reconCompareRow(parsed[0], { ...ins, Price: "30" });
+    eq(off.fields.price.mismatch, true, "a different premium is still caught");
+  });
+
+  // --- how a database policy was created -------------------------------------
+  check("the creation channel is read from the policy's requester", () => {
+    // insurance.RequestedBy is what the server stores when the policy is made:
+    // the e-mail sender, the BrokerClient account, or the API key prefix.
+    const broker = { PaymentType: "Broker", BrokerId: 5 };
+    eq(reconCreatedVia({ ...broker, RequestedBy: "broker@example.com" }), "email");
+    eq(reconCreatedVia({ ...broker, RequestedBy: "brapi_abc123def4" }), "api");
+    eq(reconCreatedVia({ ...broker, RequestedBy: "Gursel" }), "request");
+  });
+
+  check("cash and card walk-ins are the desk, not a broker channel", () => {
+    eq(
+      reconCreatedVia({ PaymentType: "Cash", BrokerId: null, RequestedBy: null }),
+      "walkin"
+    );
+    eq(
+      reconCreatedVia({ PaymentType: "Card", BrokerId: null, RequestedBy: "" }),
+      "walkin"
+    );
+    // A walk-in carries the branch as its Broker name, never a BrokerId - only
+    // the id makes a policy broker-paid.
+    eq(
+      reconCreatedVia({ PaymentType: "Cash", Broker: "71 Харманли", BrokerId: null }),
+      "walkin"
+    );
+  });
+
+  check("a broker policy with no requester recorded counts as an e-mail one", () => {
+    eq(reconCreatedVia({ PaymentType: "Broker", BrokerId: 5, RequestedBy: null }), "email");
+    eq(reconCreatedVia({ PaymentType: "Broker", RequestedBy: null }), "email");
+    // A legacy broker-paid row stored as Cash still carries the BrokerId.
+    eq(reconCreatedVia({ PaymentType: "Cash", BrokerId: 5 }), "email");
+    // Nothing to read at all.
+    eq(reconCreatedVia(null), "");
+    eq(reconCreatedVia(undefined), "");
+  });
+
+  check("every channel has its own translation key", () => {
+    eq(
+      ["email", "api", "request", "walkin"].map((via) =>
+        reconCreatedViaLabel(via)
+      ),
+      [
+        "reconcile.via.email",
+        "reconcile.via.api",
+        "reconcile.via.request",
+        "reconcile.via.walkin",
+      ]
+    );
+    eq(reconCreatedViaLabel(""), "", "no channel, no label");
+    eq(reconCreatedViaLabel("something-else"), "", "an unknown channel has none");
+  });
+
+  // --- the creation date the tables show --------------------------------------
+  check("the creation timestamp shows the stored clock and sorts by it", () => {
+    eq(reconShowCreatedAt("2026-10-06 09:12:00"), "06-10-2026 09:12");
+    eq(reconShowCreatedAt("2026-10-06 09:12"), "06-10-2026 09:12");
+    // A value without a clock keeps just the day.
+    eq(reconShowCreatedAt("2026-10-06"), "06-10-2026");
+    // Nothing real to show (MySQL's zero date included).
+    eq(reconShowCreatedAt("0000-00-00 00:00:00"), "");
+    eq(reconShowCreatedAt(""), "");
+    eq(reconShowCreatedAt(null), "");
+    // The sort key keeps the seconds in a fixed-width, sortable order, and two
+    // entries of the same day stay in clock order.
+    eq(reconCreatedAtKey("2026-10-06 09:12:30"), "2026-10-06 09:12:30");
+    eq(reconCreatedAtKey("2026-10-06"), "2026-10-06 00:00:00");
+    eq(reconCreatedAtKey(""), "");
+    ok(
+      reconCreatedAtKey("2026-10-06 09:12:00") <
+        reconCreatedAtKey("2026-10-06 10:00:00"),
+      "the clock orders the same day"
+    );
+    ok(
+      reconCreatedAtKey("2026-10-06 23:59:00") <
+        reconCreatedAtKey("2026-10-07 00:00:00"),
+      "and the day still comes first"
+    );
+  });
+
   // --- switching a field off -------------------------------------------------
   check("every field is compared by default", () => {
     eq(reconParseCompareFields(null), RECON_COMPARE_FIELDS);
@@ -1173,7 +1315,16 @@ const SHIFT_LOG_ROWS = [
     }
     eq(duration.source, "Duration");
     const price = rows.find((r) => r.key === "price");
-    for (const header of ["ЦЕНА", "PRICE", "ТАРИФА", "TARIFA", "TARIFF"]) {
+    for (const header of [
+      "ЦЕНА",
+      "PRICE",
+      "ТАРИФА",
+      "TARIFA",
+      "TARIFF",
+      // The border portal's own daily report.
+      "ЗАСТРАХОВАТЕЛНА ПРЕМИЯ",
+      "PREMIUM",
+    ]) {
       ok(price.headers.includes(header), `price misses ${header}`);
     }
     eq(price.source, "Price");

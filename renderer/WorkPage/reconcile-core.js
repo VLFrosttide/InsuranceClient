@@ -19,6 +19,17 @@
 // "ДКН" / "Car number" / "Рег. номер" / "Plaka". The total and the per-price
 // breakdown it appends below the list are skipped (see reconParseFileRows).
 //
+// The border portal's own daily report ("REPORT dd.mm.yyyy.xlsx": НОМЕР НА
+// ПОЛИЦА, НОМЕР НА СТИКЕР, ВАЛИДЕН ОТ, ВАЛИДЕН ДО, ЗАСТРАХОВАТЕЛНА ПРЕМИЯ,
+// ДКН, GF_VEHICLE_TYPE, … - the labels are printed inside square brackets) is
+// read the same way; its premium column is what the price compare reads.
+//
+// The results screen also shows, for the DATABASE rows only, who entered the
+// policy (Author), when (CreationDate) and how it was created (reconCreatedVia:
+// a broker's e-mail, a broker request, the broker's API, or a walk-in). Those
+// three are there to be READ: they are not part of RECON_COLUMNS, are never
+// compared and cannot be ticked or unticked.
+//
 // The policy, sticker, car, duration and price columns also accept English
 // headers ("Policy number", "Blanc Number", "Car number", "Duration", "Price",
 // "Tarifa", … - the full list is RECON_COLUMNS), because some exports use the
@@ -354,8 +365,25 @@ const RECON_COLUMNS = [
     // file without a price column still reconciles everything else. Only the
     // amount is compared - the currency type (the sheet's ЕВРО/ЛЕВА/… columns
     // or a "лв"/"EUR" suffix) never is.
+    //
+    // The border portal's own daily report ("REPORT dd.mm.yyyy.xlsx") prints
+    // the amount under ЗАСТРАХОВАТЕЛНА ПРЕМИЯ - inside square brackets in the
+    // file ("[ЗАСТРАХОВАТЕЛНА ПРЕМИЯ]"), which reconHeaderKey drops, so the
+    // bare spelling is enough. Without it the whole column was missed and
+    // every price showed empty.
     optional: true,
-    headers: ["ЦЕНА", "PRICE", "ТАРИФА", "TARIFA", "TARIFF", "Fiyat"],
+    headers: [
+      "ЦЕНА",
+      "PRICE",
+      "ТАРИФА",
+      "TARIFA",
+      "TARIFF",
+      "Fiyat",
+      "ЗАСТРАХОВАТЕЛНА ПРЕМИЯ",
+      "ПРЕМИЯ",
+      "INSURANCE PREMIUM",
+      "PREMIUM",
+    ],
   },
 ];
 
@@ -597,6 +625,55 @@ function reconInsuranceInRange(ins, range) {
   return reconDateInRange(reconInsuranceDay(ins), range);
 }
 
+// ---------------------------------------------------------------------------
+// How a database insurance was created
+// ---------------------------------------------------------------------------
+// The channels the office speaks of: a broker's E-MAIL (a worker entered the
+// policy from the unread-email card), a broker REQUEST sent from the
+// BrokerClient, and the broker's own machine API (a request card created with
+// an API key). A walk-in at the border desk is the fourth: cash or card, no
+// broker behind it.
+//
+// The durable marker is the policy's requester (insurance.RequestedBy, written
+// by the server when the policy is created): the e-mail sender for an e-mail
+// policy, the BrokerClient account for a request and the API key PREFIX for an
+// API card. Those are told apart by their shape - a key prefix starts with
+// "brapi_", an e-mail address holds "@" - which is the same rule the server's
+// own accounting history uses (Requests/BrokerHistory.js). Rows written before
+// that column existed carry no requester: a broker-paid policy then counts as
+// an e-mail one (the channel the office works from) and a cash / card walk-in
+// stays a walk-in. The result is one of "email", "api", "request", "walkin",
+// or "" when there is nothing to read (no insurance at all).
+function reconCreatedVia(ins) {
+  if (!ins) return "";
+  const requester = reconCellText(ins.RequestedBy);
+  if (/^brapi_/i.test(requester)) return "api";
+  if (requester.includes("@")) return "email";
+  if (requester) return "request";
+  // Nobody requested it: a broker-paid policy (a broker's balance is behind it,
+  // so its BrokerId is set) is an e-mail one; anything else was sold at the
+  // desk. A legacy broker-paid row stored as "Cash" still carries the BrokerId,
+  // which is what the server's effectivePayment() reads as well.
+  const payment = reconCellText(ins.PaymentType).toLowerCase();
+  const brokerId = Number(ins.BrokerId);
+  const brokerLinked = Number.isFinite(brokerId) && brokerId > 0;
+  if (payment === "broker" || brokerLinked) return "email";
+  return "walkin";
+}
+
+// Translation key of a channel (see reconCreatedVia), or "" for a row that has
+// no channel at all.
+const RECON_CREATED_VIA_LABELS = {
+  email: "reconcile.via.email",
+  api: "reconcile.via.api",
+  request: "reconcile.via.request",
+  walkin: "reconcile.via.walkin",
+};
+
+function reconCreatedViaLabel(via) {
+  return RECON_CREATED_VIA_LABELS[via] || "";
+}
+
 function reconAddDays(ymd, days) {
   const m = ymd.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!m || !Number.isFinite(days)) return "";
@@ -619,6 +696,32 @@ function reconShowDate(ymd) {
   const m = (ymd || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
   // Every date in the app is shown as dd-mm-yyyy.
   return m ? `${m[3]}-${m[2]}-${m[1]}` : "";
+}
+
+// A database creation timestamp as the tables show it: dd-mm-yyyy HH:mm, the
+// same order formatDateTime uses, and the day alone when the stored value
+// carries no time. The clock is read from the string itself (the server sends
+// DATETIME columns as strings), so no timezone shift can move the moment the
+// worker saw.
+function reconShowCreatedAt(value) {
+  const day = reconRealDay(value);
+  if (!day) return "";
+  const m = String(value ?? "")
+    .trim()
+    .match(/^\d{4}-\d{2}-\d{2}[ T](\d{2}):(\d{2})/);
+  return m ? `${reconShowDate(day)} ${m[1]}:${m[2]}` : reconShowDate(day);
+}
+
+// What the creation-date columns sort by: the stored timestamp written as one
+// sortable "YYYY-MM-DD HH:MM:SS" text, so two entries of the same day keep
+// their clock order. "" when there is no readable date.
+function reconCreatedAtKey(value) {
+  const day = reconRealDay(value);
+  if (!day) return "";
+  const m = String(value ?? "")
+    .trim()
+    .match(/^\d{4}-\d{2}-\d{2}[ T](\d{2}):(\d{2})(?::(\d{2}))?/);
+  return m ? `${day} ${m[1]}:${m[2]}:${m[3] || "00"}` : `${day} 00:00:00`;
 }
 
 // How many days a term (or an end date) may be off before it counts as a

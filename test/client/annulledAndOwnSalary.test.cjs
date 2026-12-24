@@ -721,6 +721,45 @@ const PENDING = {
     eq(findClass(host, "salary-own-mistake").length, 1, "the mistake list");
   });
 
+  await check("a paid month tells the worker it was paid and when", async () => {
+    const ctx = renderContext();
+    const seen = [];
+    run(
+      ctx,
+      "fmt = (text, vars) => { __seen.push([text, vars || {}]); return String(text); };",
+      { __seen: seen }
+    );
+    const paid = {
+      ...OWN,
+      employee: {
+        ...OWN.employee,
+        payment: {
+          id: 42,
+          amount: 1991,
+          currency: "EUR",
+          paidAt: "2026-11-30 18:30:00",
+        },
+      },
+    };
+    const requested = [];
+    ctx.__api = (url) => {
+      requested.push(url);
+      return paid;
+    };
+    run(ctx, 'userRole = "2";');
+    await run(ctx, "employeesView()");
+    eq(requested, ["/payroll/me"], "still only the worker's own month");
+    const host = { tag: "main", text: "", children: run(ctx, "Content.children") };
+    eq(findClass(host, "salary-own-paid").length, 1, "the paid line is drawn");
+    const line = seen.find((entry) => entry[0] === "salary.ownPaid");
+    ok(line, "with its own label");
+    eq(line[1].d, "2026-11-30", "and the day the salary was paid");
+    ok(
+      !renderText(host).includes("salary.paidSummary"),
+      "the worker is not shown who confirmed it"
+    );
+  });
+
   await check("the admin view is untouched for an admin account", async () => {
     const ctx = renderContext();
     const requested = [];

@@ -2462,10 +2462,14 @@ input[type="file"].hidden {
 }
 
 /* ---------------------------------------------------------------------------
-   Employee statistics (admin). The tab reuses the Profits heading/period
-   classes above (same controls, same place on screen); the only thing it needs
-   of its own is the spacing of the report's section headings.
+   Employee statistics (admin). The report opens from a button in the Employees
+   tab and reuses the Profits heading/period classes above (same controls, same
+   place on screen). It needs its own spacing for the back button row and for
+   the report's section headings.
    --------------------------------------------------------------------------- */
+.employee-stats-back {
+  margin-bottom: 12px;
+}
 .employee-report h3 {
   margin: 22px 0 8px;
 }
@@ -2761,6 +2765,28 @@ input[type="file"].hidden {
   color: #e0b466;
   animation: salary-chip-in 260ms ease-out both;
 }
+/* "Remove from payroll": a small × next to the mistake chip. Its click is its
+   own (the card itself records a mistake), so it stops the card's handler; a
+   worker's account is never touched, only the payroll tracking. */
+.salary-card-remove {
+  flex: 0 0 auto;
+  margin-left: -2px;
+  padding: 0 4px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+.salary-card-remove:hover {
+  background: rgba(229, 83, 75, 0.18);
+  color: var(--danger);
+}
+.salary-card-remove:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
 
 /* The "to pay" amount is its own button: it edits the base salary. */
 .salary-net {
@@ -2827,6 +2853,104 @@ input[type="file"].hidden {
     hsl(var(--salary-hue) 50% 44%)
   );
   transition: width 260ms ease;
+}
+
+/* The payment line of the card: "Confirm payment" until the month is confirmed
+   paid, then the confirmation (amount, day, admin) and the way to undo it. The
+   buttons have their own clicks - the card itself records a mistake - and a
+   paid card keeps the person's tint with a quiet green edge. */
+.salary-payment {
+  margin-top: 12px;
+}
+.salary-pay-button {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid rgba(63, 185, 80, 0.4);
+  border-radius: 8px;
+  background: rgba(63, 185, 80, 0.1);
+  color: #8fd69a;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+.salary-pay-button:hover:not(:disabled) {
+  background: rgba(63, 185, 80, 0.18);
+  border-color: rgba(63, 185, 80, 0.65);
+}
+.salary-pay-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.salary-pay-button:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+.salary-paid {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid rgba(63, 185, 80, 0.4);
+  border-radius: 8px;
+  background: rgba(63, 185, 80, 0.1);
+  font-size: 12px;
+  animation: salary-chip-in 260ms ease-out both;
+}
+.salary-paid-check {
+  flex: 0 0 auto;
+  color: #7fcf8a;
+  font-weight: 700;
+}
+.salary-paid-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: #9bd8a4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.salary-paid-undo {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.salary-paid-undo:hover {
+  border-color: rgba(229, 83, 75, 0.4);
+  background: rgba(229, 83, 75, 0.14);
+  color: var(--danger);
+}
+.salary-paid-undo:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+.salary-card-paid {
+  border-color: rgba(63, 185, 80, 0.45);
+}
+/* Paid in parts: the paid rows keep the green edge while the card still shows
+   what is left to pay, so a partly paid month never looks finished. */
+.salary-card-partly {
+  border-color: rgba(63, 185, 80, 0.28);
+}
+.salary-paid-sofar {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.salary-pay-info {
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+.salary-pay-hint {
+  margin: 0 0 12px;
+  max-width: 520px;
+  font-size: 12px;
 }
 
 /* The mistakes: the total together with the last one recorded. The whole block
@@ -2957,6 +3081,17 @@ input[type="file"].hidden {
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
+/* A salary month that was confirmed paid. */
+.salary-month-paid {
+  padding: 1px 7px;
+  border: 1px solid rgba(63, 185, 80, 0.4);
+  border-radius: 999px;
+  color: #7fcf8a;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
 .salary-month-total {
   margin-left: auto;
   color: #e0b466;
@@ -3042,8 +3177,8 @@ input[type="file"].hidden {
 .tag-empty {
   font-size: 12px;
 }
-/* The history window's footer: the way out of the payroll for a person who has
-   no account to suspend. */
+/* The history window's footer: the way out of the payroll for any person - an
+   outside employee is removed, a worker is only untracked (the account stays). */
 .salary-history-actions {
   display: flex;
   justify-content: flex-end;
@@ -3599,6 +3734,13 @@ input[type="file"].hidden {
 .salary-own-range {
   margin: 12px 0 0;
   font-size: 11.5px;
+}
+/* The month was confirmed paid: the worker sees since when. */
+.salary-own-paid {
+  margin: 12px 0 0;
+  color: #7fcf8a;
+  font-size: 12.5px;
+  font-weight: 600;
 }
 .salary-own-mistakes {
   max-width: 620px;

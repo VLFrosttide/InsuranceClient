@@ -163,6 +163,14 @@ check("the payroll comes from the server, not from this computer", () => {
     "the history is read from the server"
   );
   ok(flat.includes('api("/admin/payroll/employees", {'), "an outside employee is added");
+  ok(
+    flat.includes("`/admin/payroll/employees/${employee.id}/payments`"),
+    "a confirmed salary payment is saved on the server"
+  );
+  ok(
+    flat.includes("`/admin/payroll/employees/${employee.id}/payments/${target.id}`"),
+    "and its undo too"
+  );
   ok(SALARY_UI.length > 0, "the salary section is found");
   ok(
     flatSalary.includes("localStorage") === false,
@@ -235,6 +243,14 @@ check("the cards are coloured, animated and not selectable", () => {
     ".salary-avatar",
     ".salary-bar-fill",
     ".salary-chip-docked",
+    ".salary-card-remove",
+    ".salary-payment",
+    ".salary-pay-button",
+    ".salary-paid",
+    ".salary-paid-undo",
+    ".salary-card-paid",
+    ".salary-month-paid",
+    ".salary-own-paid",
     ".salary-net-button",
     ".salary-history-button",
     ".salary-last-mistake",
@@ -339,6 +355,35 @@ const STUBS = `
   function toast() {}
   async function api(url, options) { return __api(url, options); }
   const Content = { children: [], replaceChildren(...kids) { this.children = kids; } };
+  // The payment confirmation's neighbours in WorkPage.js.
+  const CASH_CURRENCY_OPTIONS = [
+    { label: "EUR", value: "EUR" },
+    { label: "TRY", value: "TRY" },
+  ];
+  function getBranch() { return typeof __branch === "string" ? __branch : "Varna"; }
+  function localDateTimeInputNow() { return "2026-11-20T12:00"; }
+  function localDateTimeNow() { return "2026-11-20 12:00:00"; }
+  function brokerMovementCreatedAt(picked) {
+    const parts = String(picked || "").replace("T", " ").split(" ");
+    if (!parts[0] || parts[0].length !== 10) return "2026-11-20 12:00:00";
+    const time = parts[1] && parts[1].length === 5 ? parts[1] + ":00" : "12:00:00";
+    return parts[0] + " " + time;
+  }
+  function dateFieldParseDateTime(value) {
+    const parts = String(value || "").replace("T", " ").split(" ");
+    if (!parts[0] || parts[0].length !== 10 || !parts[1]) return { iso: "", time: "" };
+    return { iso: parts[0], time: parts[1].length === 5 ? parts[1] + ":00" : parts[1] };
+  }
+  let __modal = null;
+  function openModal(title, form) { __modal = { title, form }; }
+  function closeModal() { __modal = null; }
+  function appConfirm() { return Promise.resolve(true); }
+  function buildForm(spec, onSubmit, submitLabel) {
+    const form = el("form", submitLabel, { class: "built-form" });
+    form.spec = spec;
+    form.submit = async (values) => { await onSubmit(Object.assign({}, values)); };
+    return form;
+  }
 `;
 
 const renderContext = () => {
@@ -509,6 +554,202 @@ check("the three click targets are wired", () => {
   eq(calls, ["add"], "Enter records a mistake");
 });
 
+check("the card can take the person off the payroll", () => {
+  const ctx = renderContext();
+  const calls = [];
+  let stopped = 0;
+  const card = run(ctx, "salaryCardNode(__employee, '2026-11', __handlers, 0)", {
+    __employee: PAYROLL.employees[0],
+    __handlers: { onRemove: (e) => calls.push(e.name) },
+  });
+  const removeBtn = findClass(card, "salary-card-remove")[0];
+  ok(removeBtn, "the remove button is on the card");
+  eq(
+    removeBtn.attrs["aria-label"],
+    "salary.removeFromPayroll",
+    "and is labelled"
+  );
+  click(removeBtn, { stopPropagation() { stopped++; }, preventDefault() {} });
+  eq(calls, ["worker1"], "it asks to remove that person");
+  eq(stopped, 1, "and the card's own click (a mistake) is stopped");
+});
+
+check("the history window offers the way out of the payroll to anyone", () => {
+  ok(
+    flatSalary.includes('el("div", null, { class: "salary-history-actions" })'),
+    "the footer is drawn for every person"
+  );
+  ok(
+    !flatSalary.includes('if (employee.kind === "employee") {'),
+    "not only an outside employee any more"
+  );
+  ok(
+    flatSalary.includes('t("salary.removeFromPayroll")'),
+    "the button says what it does"
+  );
+  ok(
+    flatSalary.includes("salaryEmployeeRemoveAsk(employee)"),
+    "and asks the same question as the card's ×"
+  );
+  ok(
+    flatSalary.includes("onRemove: (employee) =>") &&
+      flatSalary.includes("salaryEmployeeRemoveAsk(employee).catch"),
+    "the card's × opens the confirmation"
+  );
+});
+
+
+check("the payment confirmation is wired to the card and the server", () => {
+  ok(
+    flat.includes("onPay: (employee) => salaryPaymentForm(employee, periodKey)"),
+    "the card's confirm button opens the payment form"
+  );
+  ok(
+    flat.includes("onUndoPayment: (employee, payment) =>") &&
+      flatSalary.includes("salaryPaymentUndoAsk(employee, periodKey, payment).catch"),
+    "the undo button asks before deleting, for the payment that was clicked"
+  );
+  ok(
+    flatSalary.includes('t("salary.confirmPayment")'),
+    "the confirm button is labelled"
+  );
+  ok(
+    flatSalary.includes('"salary.paidSummary"') &&
+      flatSalary.includes('"salary.paidSummaryBank"'),
+    "a paid card names the payment (and says so when the bank paid it)"
+  );
+  ok(flatSalary.includes('t("salary.undoPayment")'), "and offers the undo");
+  ok(
+    flatSalary.includes("month.payment"),
+    "a paid month is marked in the history"
+  );
+  ok(
+    flat.includes("salaryPaymentForm") &&
+      flat.includes("salaryPaymentUndoAsk"),
+    "both sides of the payment live in the salary tab"
+  );
+});
+
+check("an unpaid month offers the payment confirmation", () => {
+  const ctx = renderContext();
+  const calls = [];
+  let stopped = 0;
+  const card = run(ctx, "salaryCardNode(__employee, '2026-11', __handlers, 0)", {
+    __employee: PAYROLL.employees[0],
+    __handlers: { onPay: (e) => calls.push(e.name) },
+  });
+  const payBtn = findClass(card, "salary-pay-button")[0];
+  ok(payBtn, "the confirm button is on the card");
+  eq(payBtn.text, "salary.confirmPayment", "and labelled");
+  eq(payBtn.disabled, false, "nothing is paid yet, so it is clickable");
+  click(payBtn, { stopPropagation() { stopped++; }, preventDefault() {} });
+  eq(calls, ["worker1"], "it asks to pay that person");
+  eq(stopped, 1, "and stops the card's own click (a mistake)");
+  eq(findClass(card, "salary-paid").length, 0, "no paid row yet");
+  ok(!card.classes.includes("salary-card-paid"), "the card is not marked paid");
+});
+
+check("a paid month shows the payment and the way to undo it", () => {
+  const ctx = renderContext();
+  const seen = [];
+  const calls = [];
+  let stopped = 0;
+  run(
+    ctx,
+    "fmt = (text, vars) => { __seen.push([text, vars || {}]); return String(text); };",
+    { __seen: seen }
+  );
+  const paid = {
+    ...PAYROLL.employees[0],
+    payment: {
+      id: 42,
+      amount: 1770,
+      currency: "EUR",
+      branch: "Varna",
+      paidAt: "2026-11-30 18:30:00",
+      paidBy: "admin1",
+      cashTransactionId: 900,
+    },
+  };
+  const card = run(ctx, "salaryCardNode(__employee, '2026-11', __handlers, 0)", {
+    __employee: paid,
+    __handlers: { onUndoPayment: (e) => calls.push(e.name) },
+  });
+  ok(card.classes.includes("salary-card-paid"), "the card is marked paid");
+  ok(findClass(card, "salary-paid").length === 1, "the paid row is drawn");
+  eq(findClass(card, "salary-pay-button").length, 0, "the confirm button is gone");
+  const summary = seen.find((entry) => entry[0] === "salary.paidSummary");
+  ok(summary, "the paid summary is filled in");
+  eq(summary[1].amount, "1770.00 EUR", "with the amount paid");
+  ok(String(summary[1].d).includes("2026-11-30"), "the day it was paid");
+  eq(summary[1].u, "admin1", "and the admin who confirmed it");
+
+  const undoBtn = findClass(card, "salary-paid-undo")[0];
+  ok(undoBtn, "the undo button is on the paid row");
+  eq(undoBtn.text, "salary.undoPayment", "labelled");
+  click(undoBtn, { stopPropagation() { stopped++; }, preventDefault() {} });
+  eq(calls, ["worker1"], "it asks to undo that payment");
+  eq(stopped, 1, "and stops the card's own click");
+});
+
+check("nothing left to pay cannot be confirmed", () => {
+  const ctx = renderContext();
+  const card = run(ctx, "salaryCardNode(__employee, '2026-11', {}, 0)", {
+    __employee: { ...PAYROLL.employees[0], base: 230, total: 230, net: 0 },
+  });
+  const payBtn = findClass(card, "salary-pay-button")[0];
+  ok(payBtn, "the button is still shown");
+  eq(payBtn.disabled, true, "but it cannot book an expense of nothing");
+});
+
+check("the payment payload carries the month, the branch and the picked moment", () => {
+  const ctx = renderContext();
+  const payload = json(ctx, "salaryPaymentPayload(__o)", {
+    __o: {
+      period: "2026-11",
+      branch: "Varna",
+      currency: "try",
+      createdAt: "2026-11-19 18:30:00",
+      date: "2026-11-19",
+      time: "18:30:00",
+      tzOffset: 120,
+    },
+  });
+  eq(payload.period, "2026-11", "the salary month");
+  eq(payload.branch, "Varna", "the drawer the money leaves");
+  eq(payload.currency, "TRY", "the currency the admin picked");
+  eq(payload.CreatedAt, "2026-11-19 18:30:00", "the local moment");
+  eq(payload.date, "2026-11-19", "the picked day");
+  eq(payload.time, "18:30:00", "and its time");
+  eq(payload.TzOffset, 120, "the client's offset");
+  eq(payload.method, "cash", "the drawer is the default source");
+  ok(!("amount" in payload), "no amount: the server works out the month's own");
+
+  // A part, from the bank account.
+  const part = json(ctx, "salaryPaymentPayload(__o)", {
+    __o: {
+      period: "2026-11",
+      branch: "Varna",
+      currency: "EUR",
+      method: " BANK ",
+      amount: 500,
+    },
+  });
+  eq(part.method, "bank", "the bank can be named");
+  eq(part.amount, 500, "a part travels as its own amount");
+
+  const blank = json(ctx, "salaryPaymentPayload(__o)", {
+    __o: { period: "2026-11", branch: "Varna", currency: "EUR", amount: "" },
+  });
+  ok(!("amount" in blank), "an empty amount is no amount at all");
+
+  const fallback = json(ctx, "salaryPaymentPayload(__o)", {
+    __o: { period: "2026-11", branch: "Varna", currency: "usd" },
+  });
+  eq(fallback.currency, "EUR", "an unknown currency falls back to euros");
+  ok(!("date" in fallback), "no picked day travels as no date");
+});
+
 
 // The view itself: the fetch, the totals, the month that is followed.
 const renderView = async (ctx, today, payroll) => {
@@ -584,6 +825,267 @@ const renderView = async (ctx, today, payroll) => {
     // salaryGo repaints in the background; wait for it, then read the state.
     await new Promise((resolve) => setTimeout(resolve, 0));
     eq(run(ctx, "salaryPeriodState"), "2026-09", "the picked month is kept");
+  });
+
+  await checkAsync("removal confirms first and only then deletes the payroll row", async () => {
+    const ctx = renderContext();
+    const asked = [];
+    const calls = [];
+    ctx.__asked = asked;
+    ctx.__answer = true;
+    ctx.__api = (url, options) => {
+      if (options && options.method === "DELETE") calls.push(url);
+      if (url.startsWith("/admin/payroll?")) return EMPTY_PAYROLL;
+      return {};
+    };
+    run(
+      ctx,
+      "appConfirm = (prompt, opts) => { __asked.push([prompt, opts && opts.danger]); return Promise.resolve(__answer); }"
+    );
+
+    await run(ctx, "salaryEmployeeRemoveAsk(__employee)", {
+      __employee: PAYROLL.employees[0],
+    });
+    eq(calls, ["/admin/payroll/employees/1"], "the worker's payroll row is deleted");
+    eq(asked.length, 1, "the admin is asked first");
+    ok(
+      asked[0][0].includes("salary.untrackWorkerConfirm"),
+      "a worker's account is said to stay"
+    );
+    eq(asked[0][1], true, "as a dangerous action");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Refusing the question writes nothing.
+    ctx.__answer = false;
+    await run(ctx, "salaryEmployeeRemoveAsk(__employee)", {
+      __employee: PAYROLL.employees[0],
+    });
+    eq(calls.length, 1, "a refused removal sends nothing");
+
+    // An outside employee has no account: its own warning is used.
+    ctx.__answer = true;
+    await run(ctx, "salaryEmployeeRemoveAsk(__employee)", {
+      __employee: PAYROLL.employees[1],
+    });
+    eq(
+      calls,
+      ["/admin/payroll/employees/1", "/admin/payroll/employees/2"],
+      "the outside employee's row is deleted"
+    );
+    ok(
+      asked[asked.length - 1][0].includes("salary.removeEmployeeConfirm"),
+      "with the outside-employee wording"
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  await checkAsync("confirming the payment posts the month, the branch, the currency and the moment", async () => {
+    const ctx = renderContext();
+    const calls = [];
+    ctx.__api = (url, options) => {
+      calls.push({ url, options });
+      return {};
+    };
+    run(ctx, "salaryPaymentForm(__employee, '2026-11')", {
+      __employee: PAYROLL.employees[0],
+    });
+    const modal = run(ctx, "__modal");
+    ok(modal, "the payment window opens");
+    ok(modal.title.includes("salary.payTitle"), "titled as the payment");
+    const form = collect(modal.form, "form")[0];
+    ok(form, "the form is in the window");
+    const currency = form.spec.find((s) => s.key === "currency");
+    eq(currency.value, "EUR", "the payroll currency is the default");
+    eq(currency.options.length, 2, "both currencies can be picked");
+    const date = form.spec.find((s) => s.key === "date");
+    eq(date.type, "datetime-local", "the admin picks the moment");
+    eq(date.max, "2026-11-20", "a day that has not happened cannot be picked");
+    const info = renderText(modal.form);
+    ok(info.includes("salary.payInfo"), "the person, month and amount are named");
+    ok(info.includes("salary.payExpenseHint"), "the expense is explained");
+
+    await form.submit({ currency: "TRY", date: "2026-11-19T18:30" });
+    const posted = calls.filter((call) => call.options && call.options.method === "POST");
+    eq(posted.length, 1, "one confirmation request");
+    eq(posted[0].url, "/admin/payroll/employees/1/payments", "the payment endpoint");
+    const body = JSON.parse(posted[0].options.body);
+    eq(body.period, "2026-11", "the salary month");
+    eq(body.branch, "Varna", "the branch whose drawer pays it");
+    eq(body.currency, "TRY", "the picked currency");
+    eq(body.CreatedAt, "2026-11-19 18:30:00", "the local moment");
+    eq(body.date, "2026-11-19", "the picked day");
+    eq(body.time, "18:30:00", "and its time");
+    eq(body.TzOffset, -new Date().getTimezoneOffset(), "the client's offset");
+    ok(!("amount" in body), "the amount is the server's own figure");
+    eq(run(ctx, "__modal"), null, "the window closes after the payment");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  await checkAsync("undoing a payment confirms first and only then deletes it", async () => {
+    const ctx = renderContext();
+    const calls = [];
+    const asked = [];
+    ctx.__api = (url, options) => {
+      if (options && options.method === "DELETE") calls.push(url);
+      return {};
+    };
+    ctx.__confirmAnswer = true;
+    ctx.__asked = asked;
+    run(
+      ctx,
+      "appConfirm = (prompt, opts) => { __asked.push([prompt, opts && opts.danger]); return Promise.resolve(__confirmAnswer); }"
+    );
+    const paid = {
+      ...PAYROLL.employees[0],
+      payment: {
+        id: 42,
+        amount: 1770,
+        currency: "EUR",
+        paidAt: "2026-11-30 18:30:00",
+        paidBy: "admin1",
+      },
+    };
+
+    await run(ctx, "salaryPaymentUndoAsk(__employee, '2026-11')", {
+      __employee: paid,
+    });
+    eq(calls, ["/admin/payroll/employees/1/payments/42"], "the payment is deleted");
+    eq(asked.length, 1, "the admin is asked first");
+    ok(
+      asked[0][0].includes("salary.undoPaymentConfirm"),
+      "with the payment's own question"
+    );
+    eq(asked[0][1], true, "as a dangerous action");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Refusing the question writes nothing.
+    ctx.__confirmAnswer = false;
+    await run(ctx, "salaryPaymentUndoAsk(__employee, '2026-11')", {
+      __employee: paid,
+    });
+    eq(calls.length, 1, "a refused undo sends nothing");
+
+    // A month that was never paid has nothing to undo.
+    ctx.__confirmAnswer = true;
+    await run(ctx, "salaryPaymentUndoAsk(__employee, '2026-11')", {
+      __employee: PAYROLL.employees[0],
+    });
+    eq(calls.length, 1, "no payment, no request");
+    eq(asked.length, 2, "and no question either");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  await checkAsync("a partly paid month lists its parts and still offers the rest", async () => {
+    const ctx = renderContext();
+    const seen = [];
+    const calls = [];
+    run(
+      ctx,
+      "fmt = (text, vars) => { __seen.push([text, vars || {}]); return String(text); };",
+      { __seen: seen }
+    );
+    const paid = {
+      ...PAYROLL.employees[0],
+      paid: 700,
+      remaining: 1070,
+      payments: [
+        {
+          id: 42,
+          amount: 700,
+          currency: "EUR",
+          paidAt: "2026-11-15 10:00:00",
+          paidBy: "admin1",
+          method: "bank",
+        },
+      ],
+    };
+    const card = run(ctx, "salaryCardNode(__employee, '2026-11', __handlers, 0)", {
+      __employee: paid,
+      __handlers: {
+        onPay: () => calls.push("pay"),
+        onUndoPayment: (_employee, payment) => calls.push(`undo:${payment.id}`),
+      },
+    });
+    ok(card.classes.includes("salary-card-partly"), "the card is marked as partly paid");
+    ok(!card.classes.includes("salary-card-paid"), "and never as finished");
+    eq(findClass(card, "salary-paid").length, 1, "the part that was paid is listed");
+    const summary = seen.find((entry) => entry[0] === "salary.paidSummaryBank");
+    ok(summary, "a payment from the bank says so");
+    eq(summary[1].amount, "700.00 EUR", "with its own amount");
+    const sofar = seen.find((entry) => entry[0] === "salary.paidSoFar");
+    ok(sofar, "what is left is said next to it");
+    eq(sofar[1].paid, "700.00 EUR", "what was paid");
+    eq(sofar[1].remaining, "1070.00 EUR", "and what is still owed");
+    const payBtn = findClass(card, "salary-pay-button")[0];
+    ok(payBtn, "the rest can still be paid");
+    eq(payBtn.text, "salary.payRest", "labelled as the rest");
+    eq(payBtn.disabled, false, "and clickable");
+    click(payBtn, { stopPropagation() {}, preventDefault() {} });
+    click(findClass(card, "salary-paid-undo")[0], {
+      stopPropagation() {},
+      preventDefault() {},
+    });
+    eq(calls, ["pay", "undo:42"], "each button acts on the month or that payment");
+  });
+
+  await checkAsync("the payment form asks how much and from where", async () => {
+    const ctx = renderContext();
+    const calls = [];
+    ctx.__api = (url, options) => {
+      calls.push({ url, options });
+      return {};
+    };
+    run(ctx, "salaryPaymentForm(__employee, '2026-11')", {
+      __employee: {
+        ...PAYROLL.employees[0],
+        paid: 700,
+        remaining: 1070,
+        payments: [
+          {
+            id: 42,
+            amount: 700,
+            currency: "EUR",
+            paidAt: "2026-11-15 10:00:00",
+            paidBy: "admin1",
+          },
+        ],
+      },
+    });
+    const modal = run(ctx, "__modal");
+    const form = collect(modal.form, "form")[0];
+    const amount = form.spec.find((s) => s.key === "amount");
+    ok(amount, "the amount is asked for");
+    eq(amount.value, 1070, "starting at what is still owed");
+    eq(amount.max, "1070", "and capped at it");
+    eq(amount.min, "0.01", "a part is at least a cent");
+    eq(amount.step, "0.01", "cents are allowed");
+    const method = form.spec.find((s) => s.key === "method");
+    ok(method, "the source is asked for");
+    eq(method.value, "cash", "the drawer is the default");
+    eq(
+      method.options.map((option) => option.value),
+      ["cash", "bank"],
+      "the drawer or the bank account"
+    );
+    ok(typeof method.onChange === "function", "the hint follows the pick");
+    ok(
+      renderText(modal.form).includes("salary.payExpenseHint"),
+      "the drawer is explained first"
+    );
+
+    // A part from the bank: the amount and the source travel.
+    await form.submit({
+      amount: 500,
+      method: "bank",
+      currency: "EUR",
+      date: "2026-11-19T18:30",
+    });
+    const posted = calls.filter((call) => call.options && call.options.method === "POST");
+    eq(posted.length, 1, "one confirmation");
+    const body = JSON.parse(posted[0].options.body);
+    eq(body.amount, 500, "the part that is paid now");
+    eq(body.method, "bank", "and where it comes from");
+    await new Promise((resolve) => setTimeout(resolve, 0));
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);

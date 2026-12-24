@@ -2,10 +2,12 @@
 
 // Node test for the "edit an insurance" modal's price recalculation.
 //
-// Changing the duration or the vehicle type of a policy in the edit modal has
-// to recalculate its price from the tariffs (broker tariffs for email
-// policies, branch walk-in tariffs for walk-ins) plus the policy's stored
-// non-Turk fee (+5). The +2 card fee is visual-only and never added.
+// Changing the duration, the vehicle type or the currency of a policy in the
+// edit modal has to recalculate its price from the tariffs (broker tariffs for
+// email policies, branch walk-in tariffs for walk-ins) plus the policy's stored
+// non-Turk fee (+5 EUR / +200 TRY) - and a lira policy is priced from the
+// branch's Turkish-lira grid, so a currency switch never leaves the euro
+// amount on the row. The +2 card fee is visual-only and never added.
 //
 // Like insuranceEditorRefresh.test.cjs this cuts the REAL code out of
 // renderer/WorkPage/WorkPage.js - from the edit-price helpers down to the end
@@ -132,6 +134,9 @@ const BRANCH_PRICING = {
   Bus: { 30: 70 },
   Trailer: { 30: 20 },
 };
+// The Turkish-lira walk-in grid of the branch (Auto only, at the border
+// crossings); every other type has no lira tariff.
+const BRANCH_TRY_PRICING = { Auto: { 15: 1650, 30: 2000, 90: 2300 } };
 const BROKER_PRICING = { Auto: { 15: 20, 30: 40, 90: 100 }, Bus: { 30: 65 } };
 
 const walkIn = (extra) => ({
@@ -154,7 +159,13 @@ const walkIn = (extra) => ({
 function open(row) {
   apiCalls = [];
   toasts = [];
-  apiRoutes = { [BRANCH_URL]: { branch: BRANCH, pricing: BRANCH_PRICING } };
+  apiRoutes = {
+    [BRANCH_URL]: {
+      branch: BRANCH,
+      pricing: BRANCH_PRICING,
+      tryPricing: BRANCH_TRY_PRICING,
+    },
+  };
   CTX.openInsuranceEditor(row);
   const c = lastForm.controls;
   return {
@@ -342,6 +353,42 @@ function open(row) {
     e.c.NonTurk.checked = false;
     await e.c.NonTurk.fire("change");
     eq(e.c.Price.value, "45.00", "back to 45");
+  });
+
+  await check("switching the currency to lira re-prices from the lira tariff", async () => {
+    // A 15-day Auto sold in lira is 1650 TRY, not the 25 EUR of the euro grid.
+    const e = open(walkIn({ Price: "25.00", Duration: 15 }));
+    await e.set("CurrencyType", "TRY");
+    eq(e.c.Price.value, "1650.00", "lira Auto / 15");
+    await e.set("Duration", 90);
+    eq(e.c.Price.value, "2300.00", "lira Auto / 90");
+    eq(apiCalls, [BRANCH_URL], "tariffs fetched once per modal");
+  });
+
+  await check("switching back to euro returns the euro price", async () => {
+    const e = open(walkIn({ Duration: 30 }));
+    await e.set("CurrencyType", "TRY");
+    eq(e.c.Price.value, "2000.00", "lira Auto / 30");
+    await e.set("CurrencyType", "EUR");
+    eq(e.c.Price.value, "45.00", "euro Auto / 30");
+  });
+
+  await check("the lira non-Turk fee follows a currency switch", async () => {
+    // 45 EUR + 5 = 50 EUR; in lira the same policy is 2000 + 200 TRY.
+    const e = open(walkIn({ NonTurk: 1 }));
+    eq(e.c.Price.value, "45.00", "the stored price before any change");
+    await e.set("CurrencyType", "TRY");
+    eq(e.c.Price.value, "2200.00", "lira tariff + 200");
+    await e.set("CurrencyType", "EUR");
+    eq(e.c.Price.value, "50.00", "euro tariff + 5 again");
+  });
+
+  await check("a lira tariff missing for the combination keeps the price and warns", async () => {
+    // The lira grid has Auto only: a Motor policy has no lira price to use.
+    const e = open(walkIn({ Otomobil: "Motor", Price: "25.00" }));
+    await e.set("CurrencyType", "TRY");
+    eq(e.c.Price.value, "25.00", "unchanged, never half-converted");
+    eq(toasts, ["error: edit.priceUnavailable"], "warning toast");
   });
 
   await check("ticking the card fee does not change the price", async () => {

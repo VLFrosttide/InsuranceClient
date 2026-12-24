@@ -267,6 +267,12 @@ const report = {
       // The day it was entered: the field the report's date range is checked
       // against, so the table shows it next to the row.
       CreationDate: "2026-10-06 09:12:00",
+      // Who entered it and how it was created (a broker's e-mail address is
+      // recorded as the policy's requester).
+      Author: "Todor",
+      PaymentType: "Broker",
+      BrokerId: 5,
+      RequestedBy: "broker@example.com",
     },
   ],
   mismatches: [
@@ -280,6 +286,17 @@ const report = {
       vehicle: { file: "Automobile", db: "Automobile", mismatch: false },
       duration: { file: "3M", db: "3M", mismatch: false },
       price: { file: "45.5", db: "45.5", mismatch: false },
+      // The matched policy travels with the row (reconcileReport), so the
+      // mismatch table can show who entered it, when and how.
+      insurance: {
+        PolicyNumber: "26167686",
+        BlancNumber: "149990",
+        Author: "Anna",
+        CreationDate: "2026-10-05 22:15:00",
+        PaymentType: "Broker",
+        BrokerId: 5,
+        RequestedBy: "brapi_abc123def4",
+      },
     },
   ],
   creationFrom: "2026-10-05",
@@ -366,6 +383,10 @@ check("the missing-from-file table has no file row-number column", () => {
     // The day the insurance was created: the field the report's date range is
     // checked against, so every row says why it belongs to the period.
     "created",
+    // Who entered the policy and how it was created (e-mail / API / broker
+    // request / walk-in).
+    "reconcile.col.author",
+    "reconcile.col.via",
     "reconcile.col.policy",
     "reconcile.col.blank",
     "reconcile.col.from",
@@ -378,6 +399,49 @@ check("the missing-from-file table has no file row-number column", () => {
     // database, so each one can be corrected from here.
     "actions",
   ]);
+});
+
+check("the database tables name the author and the creation channel", () => {
+  // Who entered the policy (Author), when (CreationDate) and how it was
+  // created: the mismatch table reads them off the matched insurance, exactly
+  // like the "Missing from file" table does.
+  const fileSection = byId(view, "recon-missing-file");
+  ok(fileSection.textContent.includes("Todor"), "the author is shown");
+  ok(
+    fileSection.textContent.includes("reconcile.via.email"),
+    "an e-mail policy says so"
+  );
+  const mismatchSection = byId(view, "recon-mismatches");
+  const head = find(mismatchSection, (n) => n.tagName === "TH").map(
+    (n) => n.textContent
+  );
+  eq(head.slice(0, 4), [
+    "reconcile.row",
+    "created",
+    "reconcile.col.author",
+    "reconcile.col.via",
+  ]);
+  ok(mismatchSection.textContent.includes("Anna"), "the author is shown");
+  ok(
+    mismatchSection.textContent.includes("reconcile.via.api"),
+    "an API policy says so"
+  );
+  // The day and clock it was entered travel with the row as well.
+  const firstRow = find(mismatchSection, (n) => n.tagName === "TR").find((tr) =>
+    tr.children.some((c) => c.tagName === "TD")
+  );
+  eq(
+    firstRow.children.filter((c) => c.tagName === "TD")[1].textContent,
+    "05-10-2026 22:15",
+    "the creation date is shown as dd-mm-yyyy HH:mm"
+  );
+  // A file row missing from the database has no insurance of ours, so that
+  // table keeps its own columns only.
+  const dbHead = find(byId(view, "recon-missing-db"), (n) => n.tagName === "TH").map(
+    (n) => n.textContent
+  );
+  ok(!dbHead.includes("reconcile.col.author"), "no author on the file side");
+  ok(!dbHead.includes("created"), "no creation date on the file side");
 });
 
 check("the report says which days it was run for", () => {
@@ -541,15 +605,15 @@ check("the switched-off field is named under the summary", () => {
 check("the switched-off field is dimmed, not flagged", () => {
   const section = byId(partialView, "recon-mismatches");
   const rows = find(section, (n) => n.tagName === "TR");
-  // Row 0 is the header: rowNo, policy, blank, from, to, car, vehicle,
-  // duration, price.
+  // Row 0 is the header: rowNo, created, author, via, policy, blank, from, to,
+  // car, vehicle, duration, price.
   const cells = rows[1].children.filter((n) => n.tagName === "TD");
-  eq(cells.length, 9, "row number + eight fields");
-  eq(cells[5].className, "cell-ignored", "car number is dimmed");
-  eq(cells[6].className, "cell-ignored", "vehicle type is dimmed");
-  eq(cells[4].className, "cell-mismatch", "valid-until is still flagged");
-  eq(cells[5].textContent, "34PDP763", "the value is still shown");
-  eq(cells[6].textContent, "Automobile", "the ignored vehicle value is shown");
+  eq(cells.length, 12, "row number + created, author, via + eight fields");
+  eq(cells[8].className, "cell-ignored", "car number is dimmed");
+  eq(cells[9].className, "cell-ignored", "vehicle type is dimmed");
+  eq(cells[7].className, "cell-mismatch", "valid-until is still flagged");
+  eq(cells[8].textContent, "34PDP763", "the value is still shown");
+  eq(cells[9].textContent, "Automobile", "the ignored vehicle value is shown");
 });
 
 check("a column the file does not have is named as not compared", () => {
@@ -575,10 +639,12 @@ check("a column the file does not have is named as not compared", () => {
   );
   const section = byId(noPriceColumn, "recon-mismatches");
   const rows = find(section, (n) => n.tagName === "TR");
+  // rowNo, created, author, via, policy, blank, from, to, car, vehicle,
+  // duration, price.
   const cells = rows[1].children.filter((n) => n.tagName === "TD");
-  eq(cells[8].className, "cell-ignored", "price cell is dimmed");
-  eq(cells[5].className, "", "the columns the file has stay compared");
-  eq(cells[6].className, "", "vehicle type is in the file as well");
+  eq(cells[11].className, "cell-ignored", "price cell is dimmed");
+  eq(cells[8].className, "", "the columns the file has stay compared");
+  eq(cells[9].className, "", "vehicle type is in the file as well");
 });
 
 check("an empty compare set compares nothing at all", () => {
@@ -798,7 +864,8 @@ check("only duration, starting date, blanc and policy are sortable", () => {
     // The "missing from file" table also leads with the creation date, which
     // sorts by day like the starting date does.
     ["recon-missing-file", ["created", ...SORTABLE_LABELS]],
-    ["recon-mismatches", SORTABLE_LABELS],
+    // The mismatch table shows the same creation date beside its file row.
+    ["recon-mismatches", ["created", ...SORTABLE_LABELS]],
   ]) {
     const section = byId(view, id);
     const sortable = find(
@@ -806,13 +873,17 @@ check("only duration, starting date, blanc and policy are sortable", () => {
       (n) => n.tagName === "TH" && n.className.split(/\s+/).includes("sortable")
     ).map((n) => n.textContent);
     eq(sortable, expected, "sortable headers of " + id);
-    // The file row number, valid-until, car and price keep the report order.
+    // The file row number, valid-until, car and price keep the report order,
+    // and so do the author and the creation channel: they are there to be
+    // read, not compared or sorted.
     for (const plain of [
       "reconcile.row",
       "reconcile.col.to",
       "reconcile.col.car",
       "reconcile.col.vehicle",
       "reconcile.col.price",
+      "reconcile.col.author",
+      "reconcile.col.via",
     ]) {
       const th = thByLabel(section, plain);
       if (!th) continue;
@@ -863,39 +934,41 @@ check("the starting date sorts by date, not the dd-mm-yyyy text", () => {
 check("policy and blanc sort on the database side as well", () => {
   const view = freshSortView();
   const section = byId(view, "recon-missing-file");
-  // Column 0 is the creation date this table leads with, so policy is 1 and
-  // blanc is 2.
+  // Column 0 is the creation date this table leads with, then the author and
+  // the channel, so policy is 3 and blanc is 4.
   clickHeader(section, "reconcile.col.policy");
   eq(
-    cellTexts(section, 1),
+    cellTexts(section, 3),
     ["26168003", "26168002", "26168001"],
     "policy desc"
   );
   // Switching column starts descending again.
   clickHeader(section, "reconcile.col.blank");
-  eq(cellTexts(section, 2), ["200003", "200002", "200001"], "blanc desc");
+  eq(cellTexts(section, 4), ["200003", "200002", "200001"], "blanc desc");
   clickHeader(section, "reconcile.col.blank");
-  eq(cellTexts(section, 2), ["200001", "200002", "200003"], "blanc asc");
+  eq(cellTexts(section, 4), ["200001", "200002", "200003"], "blanc asc");
 });
 
 check("the creation date sorts as a day, not as dd-mm-yyyy text", () => {
   const view = freshSortView();
   const section = byId(view, "recon-missing-file");
+  // The stored clock is shown as well (dd-mm-yyyy HH:mm), so the same day's
+  // entries keep their order.
   clickHeader(section, "created");
   eq(
     cellTexts(section, 0),
-    ["07-10-2026", "06-10-2026", "05-10-2026"],
+    ["07-10-2026 18:40", "06-10-2026 11:30", "05-10-2026 08:05"],
     "newest first"
   );
   clickHeader(section, "created");
   eq(
     cellTexts(section, 0),
-    ["05-10-2026", "06-10-2026", "07-10-2026"],
+    ["05-10-2026 08:05", "06-10-2026 11:30", "07-10-2026 18:40"],
     "oldest first"
   );
   // The column the report keeps its order by is not disturbed by it.
   eq(
-    cellTexts(section, 1),
+    cellTexts(section, 3),
     ["26168001", "26168002", "26168003"],
     "policy follows the creation date"
   );
@@ -904,11 +977,13 @@ check("the creation date sorts as a day, not as dd-mm-yyyy text", () => {
 check("the mismatch table sorts by its file values", () => {
   const view = freshSortView();
   const section = byId(view, "recon-mismatches");
+  // rowNo, created, author, via, policy, blank, from, to, car, vehicle,
+  // duration, price.
   clickHeader(section, "reconcile.col.duration");
-  eq(cellTexts(section, 7), ["3M", "1M", "15D"], "mismatch durations");
+  eq(cellTexts(section, 10), ["3M", "1M", "15D"], "mismatch durations");
   clickHeader(section, "reconcile.col.from");
   eq(
-    cellTexts(section, 3),
+    cellTexts(section, 6),
     ["07-10-2026", "06-10-2026", "05-10-2026"],
     "mismatch dates"
   );

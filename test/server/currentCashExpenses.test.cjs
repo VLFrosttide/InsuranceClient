@@ -184,6 +184,29 @@ const row = (id, type, amount, currency, reason, recipient = null) => ({
     );
   });
 
+  check("a salary paid from the bank account is an expense that never touched the drawer", () => {
+    // The ledger row of a bank-paid salary: a reduction with Pool = 'bank'.
+    const bankRow = { ...row(2, "reduce", 1770, "EUR", "Salary 2026-11 - worker1 (bank)"), Pool: "bank" };
+    const split = CC.splitExpences([
+      row(1, "reduce", 20, "TRY", "Supplies"),
+      bankRow,
+    ]);
+    eq(
+      split.expences.map((r) => r.id),
+      [1, 2],
+      "it counts as money the branch spent"
+    );
+    eq(
+      split.totalExpences,
+      { EUR: 1770, TRY: 20 },
+      "and lands in the total of its own currency"
+    );
+    ok(CC.isBankExpense("bank"), "the pool is recognised, whatever its casing");
+    ok(CC.isBankExpense(" BANK "), "with spaces and capitals too");
+    ok(!CC.isBankExpense("drawer"), "a drawer row is drawer money");
+    ok(!CC.isBankExpense(undefined), "and a row from before the column existed is too");
+  });
+
   check("the expenses total is per currency", () => {
     const split = CC.splitExpences([
       row(1, "reduce", 20, "TRY", "Supplies"),

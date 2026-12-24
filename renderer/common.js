@@ -411,10 +411,12 @@ const I18N = {
     "profits.inflowOtherCurrency":
       "{n} payments of the period are in another currency and are not included.",
 
-    // Admin > Employee statistics: how many insurances each employee wrote per
-    // shift (day vs night) and the averages for each. The figures come from
+    // Admin > Employees > Employee statistics: how many insurances each employee
+    // wrote per shift (day vs night) and the averages for each. The report opens
+    // from a button inside the Employees tab; the figures come from
     // GET /reports/shifts, so every PC shows the same numbers.
     "nav.employeeStatistics": "Employee statistics",
+    "employeeStats.back": "Back to employees",
     "employeeStats.hint":
       "How many insurances each employee created per shift, with the day and the night shift kept apart. A shift is a streak of one employee's insurances: it ends at their last insurance before a longer pause, so the end is around 19:30 / 07:30 but never exactly.",
     "employeeStats.from": "From",
@@ -494,6 +496,9 @@ const I18N = {
     "salary.removeEmployeeConfirm":
       "Remove {n} from the payroll? The salary history is kept.",
     "salary.removeEmployee": "Remove employee",
+    "salary.removeFromPayroll": "Remove from payroll",
+    "salary.untrackWorkerConfirm":
+      "Remove {n} from the payroll? The account stays active and nothing is deleted - only the salary tracking stops.",
     "salary.previousPeriod": "Previous month",
     "salary.nextPeriod": "Next month",
     "salary.currentPeriod": "Current month",
@@ -536,6 +541,48 @@ const I18N = {
     "salary.errName": "Enter a name.",
     "salary.errPosition": "Enter the position.",
 
+    // Confirming the payment of a salary month: the money leaves the branch's
+    // cash drawer and IS an expense (POST /admin/payroll/employees/:id/payments).
+    // A month may be paid in PARTS and from the BANK ACCOUNT: a bank payment
+    // never touches a drawer, but it still counts as an expense of the day.
+    "salary.confirmPayment": "Confirm payment",
+    "salary.confirmPaymentHint":
+      "Confirm this month's salary was paid; it is recorded as an expense of the branch's cash drawer.",
+    "salary.payRest": "Pay the rest",
+    "salary.payTitle": "Confirm salary payment",
+    "salary.payInfo": "{name} - {period}: {amount} to pay.",
+    "salary.payAmount": "Amount to pay now",
+    "salary.payMethod": "Paid from",
+    "salary.methodCash": "Cash drawer",
+    "salary.methodBank": "Bank account",
+    "salary.payExpenseHint":
+      "The money leaves {branch}'s cash drawer and counts as an expense of the day. The month is marked paid and cannot be paid twice.",
+    "salary.payBankHint":
+      "No drawer is touched: the money is paid from the bank account and still counts as an expense of the day. The month is marked paid and cannot be paid twice.",
+    "salary.payDate": "Paid at",
+    "salary.paymentRecorded":
+      "{amount} paid to {name}, recorded as an expense of the drawer",
+    "salary.paymentRecordedBank":
+      "{amount} paid to {name} from the bank account, recorded as an expense",
+    "salary.paid": "Paid",
+    "salary.paidOn": "Paid on {d}",
+    "salary.partlyPaid": "Partly paid",
+    "salary.paidSoFar": "Paid {paid} - {remaining} left",
+    "salary.paidSummary": "Paid {amount} on {d} by {u}",
+    "salary.paidSummaryBank": "Paid {amount} on {d} by {u} from the bank",
+    "salary.undoPayment": "Undo payment",
+    "salary.undoPaymentConfirm":
+      "Undo the payment of {name} for {period}? The expense of {amount} is taken back from the drawer, or removed when the bank paid it.",
+    "salary.paymentRemoved": "The payment of {n} is undone",
+    "salary.alreadyPaid": "The salary of this month has already been paid",
+    "salary.nothingToPay": "There is nothing to pay for this month",
+    "salary.paymentNotFound": "The salary payment was not found",
+    "salary.badPeriod": "The salary month must be YYYY-MM",
+    "salary.overpay": "That is more than what is still left to pay for this month",
+    "salary.oneCurrency":
+      "This month is already being paid in another currency. Undo those payments first.",
+    "salary.badMethod": "Pick where the salary is paid from",
+
     // The same Employees tab seen by a WORKER (role 2): only their own balance
     // for the salary month, with the mistakes that made it up. Nothing about
     // anybody else is ever read for them (GET /payroll/me).
@@ -552,6 +599,8 @@ const I18N = {
     "salary.ownEmptyHint":
       "The branch sets your salary. As soon as it is, this month appears here.",
     "salary.ownPeriod": "Salary month",
+    "salary.ownPaid": "Paid on {d}",
+    "salary.ownPaidPartly": "Paid {paid} of {net} so far",
 
     // Admin > Annulled: the annulments employees sent, waiting for the tax and
     // the fault to be decided.
@@ -693,6 +742,12 @@ const I18N = {
     "reconcile.col.vehicle": "Vehicle type",
     "reconcile.col.duration": "Duration",
     "reconcile.col.price": "Price",
+    "reconcile.col.author": "Author",
+    "reconcile.col.via": "Created via",
+    "reconcile.via.email": "Email",
+    "reconcile.via.api": "API",
+    "reconcile.via.request": "Broker request",
+    "reconcile.via.walkin": "Walk-in",
     "reconcile.hintTitle": "Columns the daily report must have",
     "reconcile.hintIntro":
       "Only the first worksheet is read. The header row may sit anywhere in the first 50 rows, and header names are matched ignoring case, spaces and punctuation. Duration, Price and Vehicle type are optional: a report without those columns is still reconciled. A missing term column is no problem either - while the Duration field is ticked, its value is read from the days between ВАЛИДЕН ОТ and ВАЛИДЕН ДО, and one day either way is the same term.",
@@ -704,7 +759,7 @@ const I18N = {
     "reconcile.hintLayouts":
       "Two layouts are accepted - full: НОМЕР НА ПОЛИЦА, НОМЕР НА СТИКЕР, ВАЛИДЕН ОТ, ВАЛИДЕН ДО, ДКН; shift log: № ПОЛИЦА, № БЛАНКА, ДАТА, СРОК, ДКН.",
     "reconcile.hintTerms":
-      "Valid until is either the date in ВАЛИДЕН ДО or is calculated from СРОК: 15D = 15 days, 1M = 30, 3M = 90, 1Y = 365. The same СРОК column is compared with the policy's duration - and when the report has no СРОК column, the days from ВАЛИДЕН ОТ to ВАЛИДЕН ДО are compared instead (one day either way is allowed, because the reports print the last valid day). The ЦЕНА column is compared with the policy's price. Price is compared as a number only - the currency type is never compared. The GF_VEHICLE_TYPE column is compared with the policy's vehicle type: A = automobile (автомобил / otomobil), B = motor, C = bus / truck - the words themselves are accepted too.",
+      "Valid until is either the date in ВАЛИДЕН ДО or is calculated from СРОК: 15D = 15 days, 1M = 30, 3M = 90, 1Y = 365. The same СРОК column is compared with the policy's duration - and when the report has no СРОК column, the days from ВАЛИДЕН ОТ to ВАЛИДЕН ДО are compared instead (one day either way is allowed, because the reports print the last valid day). The price column (ЦЕНА, ЗАСТРАХОВАТЕЛНА ПРЕМИЯ, PRICE, …) is compared with the policy's price. Price is compared as a number only - the currency type is never compared. The GF_VEHICLE_TYPE column is compared with the policy's vehicle type: A = automobile (автомобил / otomobil), B = motor, C = bus / truck - the words themselves are accepted too.",
     "reconcile.hintDates":
       "Dates may be real Excel dates or text as 05.10.2026, 05/10/2026 or 2026-10-05. A \"BG/02/FI\" prefix in front of the policy number is ignored.",
     "reconcile.compareFields": "Compare:",
@@ -2354,9 +2409,11 @@ const I18N = {
     "profits.inflowOtherCurrency":
       "{n} плащания на периода са в друга валута и не са включени.",
 
-    // Админ > Статистика на служителите: колко застраховки е създал всеки
-    // служител на смяна (дневна/нощна) и средните стойности за всяка.
+    // Админ > Служители > Статистика на служителите: колко застраховки е
+    // създал всеки служител на смяна (дневна/нощна) и средните стойности за
+    // всяка. Отчетът се отваря с бутон в раздела Служители.
     "nav.employeeStatistics": "Статистика на служителите",
+    "employeeStats.back": "Обратно към служителите",
     "employeeStats.hint":
       "Колко застраховки е създал всеки служител на смяна, с отделени дневна и нощна смяна. Смяната е поредица от застраховки на един служител: тя свършва с последната му застраховка преди по-дълга пауза, затова краят е около 19:30 / 07:30, но не точно.",
     "employeeStats.from": "От",
@@ -2436,6 +2493,9 @@ const I18N = {
     "salary.removeEmployeeConfirm":
       "Да се премахне ли {n} от ведомостта? Историята на заплатата се запазва.",
     "salary.removeEmployee": "Премахни служителя",
+    "salary.removeFromPayroll": "Премахни от ведомостта",
+    "salary.untrackWorkerConfirm":
+      "Да се премахне ли {n} от ведомостта? Акаунтът остава активен и нищо не се изтрива - спира само проследяването на заплатата.",
     "salary.previousPeriod": "Предишен месец",
     "salary.nextPeriod": "Следващ месец",
     "salary.currentPeriod": "Текущ месец",
@@ -2478,6 +2538,48 @@ const I18N = {
     "salary.errName": "Въведете име.",
     "salary.errPosition": "Въведете длъжност.",
 
+    // Потвърждаване на плащането на заплатен месец: парите излизат от касата
+    // на клона и СА разход (POST /admin/payroll/employees/:id/payments).
+    // Месецът може да се плаща на ЧАСТИ и от БАНКОВАТА СМЕТКА: плащане от банката
+    // не докосва касата, но пак се брои за разход на деня.
+    "salary.confirmPayment": "Потвърди плащането",
+    "salary.confirmPaymentHint":
+      "Потвърдете, че заплатата за месеца е платена; записва се като разход от касата на клона.",
+    "salary.payRest": "Плати остатъка",
+    "salary.payTitle": "Потвърждаване на заплата",
+    "salary.payInfo": "{name} - {period}: {amount} за плащане.",
+    "salary.payAmount": "Сума за плащане сега",
+    "salary.payMethod": "Платено от",
+    "salary.methodCash": "Каса (в брой)",
+    "salary.methodBank": "Банкова сметка",
+    "salary.payExpenseHint":
+      "Парите излизат от касата на {branch} и се броят за разход на деня. Месецът се отбелязва като платен и не може да се плати втори път.",
+    "salary.payBankHint":
+      "Не се докосва каса: парите се плащат от банковата сметка и пак се броят за разход на деня. Месецът се отбелязва като платен и не може да се плати втори път.",
+    "salary.payDate": "Платено на",
+    "salary.paymentRecorded":
+      "{amount} платени на {name}, записани като разход от касата",
+    "salary.paymentRecordedBank":
+      "{amount} платени на {name} от банковата сметка, записани като разход",
+    "salary.paid": "Платено",
+    "salary.paidOn": "Платено на {d}",
+    "salary.partlyPaid": "Платено частично",
+    "salary.paidSoFar": "Платени {paid} - остават {remaining}",
+    "salary.paidSummary": "Платено {amount} на {d} от {u}",
+    "salary.paidSummaryBank": "Платено {amount} на {d} от {u} през банката",
+    "salary.undoPayment": "Отмени плащането",
+    "salary.undoPaymentConfirm":
+      "Да се отмени ли плащането на {name} за {period}? Разходът от {amount} се връща в касата, или се премахва, ако банката го е платила.",
+    "salary.paymentRemoved": "Плащането на {n} е отменено",
+    "salary.alreadyPaid": "Заплатата за този месец вече е платена",
+    "salary.nothingToPay": "За този месец няма какво да се плати",
+    "salary.paymentNotFound": "Плащането на заплатата не е намерено",
+    "salary.badPeriod": "Заплатеният месец трябва да е ГГГГ-ММ",
+    "salary.overpay": "Сумата е повече от остатъка за плащане за този месец",
+    "salary.oneCurrency":
+      "Този месец вече се плаща в друга валута. Отменете тези плащания първо.",
+    "salary.badMethod": "Изберете откъде се плаща заплатата",
+
     // Същият раздел „Служители“, видян от СЛУЖИТЕЛ (роля 2): само собственият
     // му баланс за заплатения месец и грешките, които го оформят.
     "salary.ownTitle": "Моят месец",
@@ -2493,6 +2595,8 @@ const I18N = {
     "salary.ownEmptyHint":
       "Клонът задава заплатата ви. Щом бъде зададена, този месец ще се появи тук.",
     "salary.ownPeriod": "Заплатен месец",
+    "salary.ownPaid": "Платено на {d}",
+    "salary.ownPaidPartly": "Платени {paid} от {net} досега",
 
     // Админ > Анулирани: анулациите, изпратени от служители, чакащи решение за
     // таксата и вината.
@@ -2635,6 +2739,12 @@ const I18N = {
     "reconcile.col.vehicle": "Вид превозно средство",
     "reconcile.col.duration": "Срок",
     "reconcile.col.price": "Цена",
+    "reconcile.col.author": "Автор",
+    "reconcile.col.via": "Създадена чрез",
+    "reconcile.via.email": "Имейл",
+    "reconcile.via.api": "API",
+    "reconcile.via.request": "Брокерска заявка",
+    "reconcile.via.walkin": "На място",
     "reconcile.hintTitle": "Колони, които дневният отчет трябва да съдържа",
     "reconcile.hintIntro":
       "Чете се само първият лист. Редът със заглавията може да е навсякъде в първите 50 реда, а заглавията се сравняват без значение от главни и малки букви, интервали и пунктуация. Срок, Цена и Вид превозно средство са незадължителни: отчет без тези колони пак се сверява. Липсващата колона Срок също не е проблем - докато полето Срок е отметнато, стойността му се взема от дните между ВАЛИДЕН ОТ и ВАЛИДЕН ДО, като разлика от един ден се брои за същия срок.",
@@ -2646,7 +2756,7 @@ const I18N = {
     "reconcile.hintLayouts":
       "Приемат се два вида - пълен: НОМЕР НА ПОЛИЦА, НОМЕР НА СТИКЕР, ВАЛИДЕН ОТ, ВАЛИДЕН ДО, ДКН; дневник на смяна: № ПОЛИЦА, № БЛАНКА, ДАТА, СРОК, ДКН.",
     "reconcile.hintTerms":
-      "Валиден до се взема от ВАЛИДЕН ДО или се изчислява от СРОК: 15D = 15 дни, 1M = 30, 3M = 90, 1Y = 365. Същата колона СРОК се сравнява със срока на застраховката, а когато отчетът няма колона СРОК, се сравняват дните от ВАЛИДЕН ОТ до ВАЛИДЕН ДО (разлика от един ден се допуска, защото отчетите печатат последния валиден ден). Колоната ЦЕНА се сравнява с цената на застраховката. Цената се сравнява само като число - валутата никога не се сравнява. Колоната GF_VEHICLE_TYPE се сравнява с вида превозно средство на застраховката: A = автомобил (automobile / otomobil), B = мотор, C = бус / камион - приемат се и самите думи.",
+      "Валиден до се взема от ВАЛИДЕН ДО или се изчислява от СРОК: 15D = 15 дни, 1M = 30, 3M = 90, 1Y = 365. Същата колона СРОК се сравнява със срока на застраховката, а когато отчетът няма колона СРОК, се сравняват дните от ВАЛИДЕН ОТ до ВАЛИДЕН ДО (разлика от един ден се допуска, защото отчетите печатат последния валиден ден). Колоната за цена (ЦЕНА, ЗАСТРАХОВАТЕЛНА ПРЕМИЯ, PRICE, …) се сравнява с цената на застраховката. Цената се сравнява само като число - валутата никога не се сравнява. Колоната GF_VEHICLE_TYPE се сравнява с вида превозно средство на застраховката: A = автомобил (automobile / otomobil), B = мотор, C = бус / камион - приемат се и самите думи.",
     "reconcile.hintDates":
       "Датите може да са истински Excel дати или текст 05.10.2026, 05/10/2026 или 2026-10-05. Префиксът „BG/02/FI“ пред номера на полицата се пренебрегва.",
     "reconcile.compareFields": "Сравнявай:",
@@ -4110,6 +4220,14 @@ const SERVER_ERROR_TRANSLATIONS = {
   "No handover credit available": "err.billsNoCredit",
   "No unpaid bill for this broker": "err.billsNoUnpaid",
   "branch is required for a cash payment": "err.branchRequired",
+  "branch is required for a salary payment": "err.branchRequired",
+  "The salary of this month has already been paid": "salary.alreadyPaid",
+  "There is nothing to pay for this month": "salary.nothingToPay",
+  "Salary payment not found": "salary.paymentNotFound",
+  "period must be YYYY-MM": "salary.badPeriod",
+  "amount exceeds what is still to pay": "salary.overpay",
+  "a salary month is paid in one currency": "salary.oneCurrency",
+  "method must be 'cash' or 'bank'": "salary.badMethod",
   "Only an unpaid bill can skip the cut-off": "err.billSkipOnlyOpen",
   "destination must be 'drawer' or 'bank'": "err.destinationInvalid",
   "amount exceeds the money still handed over": "err.handoverReturnTooMuch",

@@ -4505,13 +4505,15 @@ function foldedCard(title, options = {}) {
 // ---------------------------------------------------------------------------
 // Edit-insurance price recalculation
 // ---------------------------------------------------------------------------
-// Changing the duration or the vehicle type of a policy in the edit modal
-// recalculates its price from the same tariffs the add-insurance form uses:
-// the broker's tariffs for email (broker-linked) policies - falling back to the
-// branch walk-in tariffs when the broker has none, like /tariffs/policy-pricing
-// does - and the branch walk-in tariffs for walk-ins. The stored non-Turk fee
-// (+5 EUR / +200 TRY) is added on top, like the add form (the +2 card fee is
-// visual-only and never added to the price or any balance).
+// Changing the duration, the vehicle type or the currency of a policy in the
+// edit modal recalculates its price from the same tariffs the add-insurance
+// form uses: the broker's tariffs for email (broker-linked) policies - falling
+// back to the branch walk-in tariffs when the broker has none, like
+// /tariffs/policy-pricing does - and the branch walk-in tariffs for walk-ins. A
+// lira policy is priced from the branch's Turkish-lira grid, so switching the
+// currency re-prices the policy instead of keeping the euro amount. The stored
+// non-Turk fee (+5 EUR / +200 TRY) is added on top, like the add form (the +2
+// card fee is visual-only and never added to the price or any balance).
 const EDIT_DURATION_OPTIONS = [15, 30, 90];
 const EDIT_VEHICLE_TYPES = ["Automobile", "Motor", "Bus", "Trailer"];
 // Branch dropdown options for the edit form. Mirrors the login page's branch
@@ -4735,27 +4737,34 @@ function editedPolicyPrice(pricing, otomobil, duration, fees, currency) {
 
 // Tariffs that apply to the edited policy. Responses are kept in `cache` for
 // as long as the modal is open, so each source is requested at most once.
+// Both currency grids are returned: `pricing` is the euro price list and
+// `tryPricing` the Turkish-lira one, so switching the policy's currency
+// re-prices it from the grid of the currency it is sold in instead of leaving
+// the other currency's amount on the row.
 async function loadEditPricing(insurance, branch, cache) {
   const brokerId = insurance.BrokerId;
   if (brokerId !== null && brokerId !== undefined && brokerId !== "") {
     const key = `broker:${brokerId}`;
     if (!(key in cache)) {
       const data = await api(`/tariffs/broker/${encodeURIComponent(brokerId)}`);
-      cache[key] = (data && data.pricing) || {};
+      cache[key] = { pricing: (data && data.pricing) || {}, tryPricing: {} };
     }
-    if (Object.keys(cache[key]).length > 0) return cache[key];
+    if (Object.keys(cache[key].pricing).length > 0) return cache[key];
   }
-  if (!branch) return {};
+  if (!branch) return { pricing: {}, tryPricing: {} };
   const key = `branch:${branch}`;
   if (!(key in cache)) {
     const data = await api(`/tariffs/branch/${encodeURIComponent(branch)}`);
-    cache[key] = (data && data.pricing) || {};
+    cache[key] = {
+      pricing: (data && data.pricing) || {},
+      tryPricing: (data && data.tryPricing) || {},
+    };
   }
   return cache[key];
 }
 
-// Hooks the duration / vehicle type dropdowns of the edit form up to the price
-// field. Tariffs are only fetched once one of them actually changes.
+// Hooks the duration / vehicle type / currency dropdowns of the edit form up to
+// the price field. Tariffs are only fetched once one of them actually changes.
 function wireEditPriceRecalc(form, insurance) {
   if (!form || typeof form.querySelector !== "function") return;
   const control = (key) => form.querySelector(`[data-key="${key}"]`);
@@ -4864,9 +4873,9 @@ function wireEditPriceRecalc(form, insurance) {
     const branch = String(
       branchInput ? branchInput.value : insurance.Branch ?? ""
     ).trim();
-    let pricing;
+    let tariffs;
     try {
-      pricing = await loadEditPricing(pricingRow(), branch, cache);
+      tariffs = await loadEditPricing(pricingRow(), branch, cache);
     } catch (err) {
       console.warn("Failed to load pricing for the edited policy:", err);
       if (request === latest) toast(t("edit.pricingLoadFailed"), "error");
@@ -4876,12 +4885,16 @@ function wireEditPriceRecalc(form, insurance) {
     if (request !== latest) return;
 
     const fees = selectedFees();
+    const currency = currencyValue();
+    // Lira policies are priced from the lira grid, euro ones from the euro
+    // grid: a currency switch must never leave the other currency's amount on
+    // the row.
     const price = editedPolicyPrice(
-      pricing,
+      currency === "TRY" ? tariffs.tryPricing : tariffs.pricing,
       vehicleInput.value,
       durationInput.value,
       fees,
-      currencyValue()
+      currency
     );
     if (price === null) {
       // Keep the current price; the worker can still correct it by hand.
@@ -4895,6 +4908,9 @@ function wireEditPriceRecalc(form, insurance) {
 
   durationInput.addEventListener("change", recalc);
   vehicleInput.addEventListener("change", recalc);
+  // Changing the currency re-prices the policy from that currency's tariff
+  // grid (and re-applies the currency's own non-Turk fee: 5 EUR / 200 TRY).
+  if (currencyInput) currencyInput.addEventListener("change", recalc);
   // Switching a policy back to border insurance prices it from the grid again;
   // switching it to medical / civil leaves the hand-typed price untouched.
   if (kindInput) kindInput.addEventListener("change", recalc);
@@ -5200,10 +5216,11 @@ function openInsuranceEditor(insurance, onDone) {
       ],
       value: insurance.CurrencyType || "EUR",
     },
-    // Duration and vehicle type are dropdowns: changing either one
-    // recalculates the price from the tariffs (see wireEditPriceRecalc). A hollow
-    // policy has no term, so its duration dropdown starts empty instead of
-    // offering a "0 days" row.
+    // Duration, vehicle type and currency are dropdowns: changing any of them
+    // recalculates the price from the tariffs (see wireEditPriceRecalc), and
+    // the currency also picks WHICH grid is used (euro or Turkish lira). A
+    // hollow policy has no term, so its duration dropdown starts empty instead
+    // of offering a "0 days" row.
     {
       key: "Duration",
       label: t("add.duration"),
@@ -11560,6 +11577,39 @@ async function brokerApiView(broker) {
   openModal(title, holder);
 }
 
+// ---------------------------------------------------------------------------
+// Broker pricing sheet
+// ---------------------------------------------------------------------------
+// Every broker prices the same vehicle types in 15, 30 or 90 day terms (the
+// same ones the add/edit policy forms price). The editor always shows that
+// whole sheet: a broker with no saved prices yet - a newly added broker, or a
+// sub-broker whose main broker has no list - still gets the grid so the admin
+// can set the broker's actual prices, instead of the editor ending at "No data.".
+const PRICING_VEHICLE_TYPES = ["Auto", "Motor", "Bus", "Trailer"];
+const PRICING_DURATIONS = [15, 30, 90];
+
+// Rows and columns of the pricing sheet for a broker: the standard vehicle
+// types and terms plus any extra type or duration already saved for it, so an
+// unusual legacy row is never hidden or dropped on save.
+function brokerPricingGrid(pricing) {
+  const saved = pricing && typeof pricing === "object" ? pricing : {};
+  const types = new Set(PRICING_VEHICLE_TYPES);
+  const durations = new Set(PRICING_DURATIONS);
+  for (const type of Object.keys(saved)) {
+    types.add(type);
+    const row = saved[type];
+    if (!row || typeof row !== "object") continue;
+    for (const raw of Object.keys(row)) {
+      const days = Number(raw);
+      if (Number.isFinite(days) && days > 0) durations.add(days);
+    }
+  }
+  return {
+    types: Array.from(types).sort(),
+    durations: Array.from(durations).sort((a, b) => a - b),
+  };
+}
+
 async function brokerPricingEditor(broker) {
   // Only admins may view/edit a broker's pricing; workers have no access.
   if (userRole !== "1") return;
@@ -11573,19 +11623,9 @@ async function brokerPricingEditor(broker) {
     // Build a table-like display for editing prices
     const container = el("div", null, { class: "pricing-editor" });
 
-    // Get all vehicle types and durations from the pricing data
-    const vehicleTypes = Object.keys(pricing).sort();
-    const durations = new Set();
-    for (const type of vehicleTypes) {
-      Object.keys(pricing[type] || {}).forEach((d) => durations.add(Number(d)));
-    }
-    const durationArray = Array.from(durations).sort((a, b) => a - b);
-
-    if (vehicleTypes.length === 0 || durationArray.length === 0) {
-      container.appendChild(el("p", t("noData"), { class: "muted" }));
-      openModal(modalTitle, container);
-      return;
-    }
+    // The whole sheet, even when the broker has no saved prices yet
+    const { types: vehicleTypes, durations: durationArray } =
+      brokerPricingGrid(pricing);
 
     // Create a form with input fields for each price
     const form = el("form");
@@ -11614,7 +11654,12 @@ async function brokerPricingEditor(broker) {
         const rawPrice = (pricing[vehicleType] || {})[duration];
         const cell = el("td", null, { class: "text-center" });
         if (canEdit) {
-          const inputField = input("number", rawPrice ?? 0, "0.00");
+          // A cell without a saved price stays empty (not 0) so a new broker's
+          // sheet is filled in by hand instead of looking like a list of free
+          // policies; a blank cell is not saved (see the submit handler).
+          const hasPrice =
+            rawPrice !== undefined && rawPrice !== null && rawPrice !== "";
+          const inputField = input("number", hasPrice ? rawPrice : "", "0.00");
           inputField.step = "0.01";
           inputField.min = "0";
           priceInputs[`${vehicleType}_${duration}`] = inputField;
@@ -11640,15 +11685,23 @@ async function brokerPricingEditor(broker) {
       submitBtn.disabled = true;
 
       try {
-        // Reconstruct pricing object from inputs
+        // Collect the prices that were actually filled in. A blank cell means
+        // "not offered" and is skipped, so saving a new broker's sheet never
+        // writes a row of zeros for every type the broker does not sell.
         const updatedPricing = {};
         for (const vehicleType of vehicleTypes) {
-          updatedPricing[vehicleType] = {};
+          const prices = {};
           durationArray.forEach((duration) => {
             const key = `${vehicleType}_${duration}`;
-            const inputValue = priceInputs[key].value;
-            updatedPricing[vehicleType][duration] = Number(inputValue) || 0;
+            const text = String(priceInputs[key].value ?? "").trim();
+            if (text === "") return;
+            const price = Number(text);
+            if (!Number.isFinite(price) || price < 0) return;
+            prices[duration] = price;
           });
+          if (Object.keys(prices).length > 0) {
+            updatedPricing[vehicleType] = prices;
+          }
         }
 
         // Send to server
@@ -12935,7 +12988,8 @@ function downloadInsurancesXlsx(rows, date, canSeePrice) {
 //   [ДКН] / [Car number] / [Plate number]           -> CarNumber
 //   [GF_VEHICLE_TYPE] / [Vehicle type]              -> Otomobil (A = automobile, B = motor, C = bus / truck)
 //   [СРОК] / [SROK] / [Duration]                    -> Duration (15D = 15 days, 3M = 3 months)
-//   [ЦЕНА] / [Price] / [ТАРИФА] / [Tarifa]          -> Price (amount only - the currency type is not compared)
+//   [ЦЕНА] / [Price] / [ТАРИФА] / [Tarifa] / [ЗАСТРАХОВАТЕЛНА ПРЕМИЯ]
+//                                                    -> Price (amount only - the currency type is not compared)
 // (English is accepted for the policy / sticker / car / duration / price
 // columns; see the full list in RECON_COLUMNS, reconcile-core.js. The broker
 // portal's "Export Excel" file - a real .xlsx with the same columns in en/bg/tr
@@ -13361,9 +13415,31 @@ function reconRenderResults(result, onInsuranceEdited) {
     label: t("created"),
     sortable: true,
     sortType: "text",
-    // Stored as the ISO day (that is what sorts); shown the way every other date
-    // in the app is (dd-mm-yyyy).
-    format: (v) => reconShowDate(v),
+    // Stored as the sortable timestamp (that is what sorts); shown the way the
+    // app shows a creation date everywhere else - dd-mm-yyyy HH:mm.
+    format: (v) => reconShowCreatedAt(v),
+  };
+  // Who entered the policy and how it was created (a broker's e-mail, a broker
+  // request, the broker's API, or a walk-in at the desk): the two database
+  // fields an operator asks for next to the creation date when a row has to be
+  // explained or corrected. Only the tables listing DATABASE insurances can
+  // show them - a file row that is missing from the database has no author and
+  // no creation date of ours.
+  const authorColumn = {
+    key: "author",
+    label: t("reconcile.col.author"),
+    sortable: false,
+    format: (v) => v || "—",
+  };
+  const viaColumn = {
+    key: "via",
+    label: t("reconcile.col.via"),
+    sortable: false,
+    format: (v) => v || "—",
+  };
+  const viaLabel = (ins) => {
+    const via = reconCreatedVia(ins);
+    return via ? t(reconCreatedViaLabel(via)) : "";
   };
   const missingFileRows = result.missingFromFile.map((ins) => {
     const db = reconDbValues(ins);
@@ -13371,7 +13447,9 @@ function reconRenderResults(result, onInsuranceEdited) {
       // The policy itself travels with the row, so its hover Edit opens THIS
       // insurance (see resultActions).
       insurance: ins,
-      created: reconInsuranceDay(ins),
+      created: reconCreatedAtKey(ins.CreationDate),
+      author: reconCellText(ins.Author),
+      via: viaLabel(ins),
       policy: db.policy,
       blank: db.blank,
       from: reconShowDate(db.fromKey),
@@ -13386,7 +13464,7 @@ function reconRenderResults(result, onInsuranceEdited) {
     missingFileSection,
     t("reconcile.missingFromFile"),
     missingFileRows,
-    [createdColumn, ...reconResultColumns()],
+    [createdColumn, authorColumn, viaColumn, ...reconResultColumns()],
     () => "row-missing",
     reconTableSort.missingFile,
     actionsFor(missingFileRows),
@@ -13429,9 +13507,20 @@ function reconRenderResults(result, onInsuranceEdited) {
   buildSection(
     mismatchSection,
     t("reconcile.mismatches"),
-    result.mismatches,
+    // Each mismatch already carries the matched policy in `insurance` (see
+    // reconcileReport), so its creation date, author and channel come straight
+    // off it - the same three columns the "Missing from file" table shows.
+    result.mismatches.map((m) => ({
+      ...m,
+      created: reconCreatedAtKey(m.insurance && m.insurance.CreationDate),
+      author: reconCellText(m.insurance && m.insurance.Author),
+      via: viaLabel(m.insurance),
+    })),
     [
       { key: "rowNo", label: t("reconcile.row"), sortable: false },
+      createdColumn,
+      authorColumn,
+      viaColumn,
       ...RECON_COLUMNS.map(mismatchCol),
     ],
     undefined,
@@ -16376,6 +16465,23 @@ async function employeeStatisticsView() {
     return employeeStatisticsView().catch((err) => toast(err.message, "error"));
   };
 
+  // The report sits inside the Employees tab, so the back button returns to the
+  // salary cards (a page-walk step back, like the mouse back button).
+  const backBtn = el("button", `‹ ${t("employeeStats.back")}`, {
+    type: "button",
+    class: "secondary small",
+  });
+  backBtn.addEventListener("click", () => {
+    const step = currentPageStep();
+    if (step && step.kind === "employeeStats" && pageWalk.index > 0) {
+      walkPagesBack();
+    } else {
+      runLoader(employeesView);
+    }
+  });
+  const backRow = el("div", null, { class: "employee-stats-back" });
+  backRow.appendChild(backBtn);
+
   const titleBox = el("div", null, { class: "profit-heading-title" });
   titleBox.appendChild(el("h2", t("nav.employeeStatistics")));
   titleBox.appendChild(el("p", t("employeeStats.hint"), { class: "muted" }));
@@ -16532,7 +16638,7 @@ async function employeeStatisticsView() {
     );
   }
 
-  Content.replaceChildren(headingRow, hoursCard, reportHost);
+  Content.replaceChildren(backRow, headingRow, hoursCard, reportHost);
 }
 
 // The report body: totals and averages for each shift, the per-shift tables,
@@ -16782,8 +16888,51 @@ function salaryName(employee) {
   ).trim();
 }
 
+// The payments a salary month already has. A month may be paid in PARTS, so
+// the server sends every payment in `payments`; `payment` (the last one) is
+// still read as a fallback, for an answer that predates partial payments.
+function salaryPaymentsOf(employee) {
+  if (!employee) return [];
+  if (Array.isArray(employee.payments)) return employee.payments;
+  return employee.payment ? [employee.payment] : [];
+}
+
+// What has been paid of the month so far: the server's own figure when it sent
+// one, otherwise the payments added up.
+function salaryPaidOf(employee, payments) {
+  const list = Array.isArray(payments) ? payments : salaryPaymentsOf(employee);
+  if (employee && Number.isFinite(Number(employee.paid)) && employee.paid !== undefined && employee.paid !== null) {
+    return Number(employee.paid);
+  }
+  return list.reduce((sum, payment) => sum + (Number(payment && payment.amount) || 0), 0);
+}
+
+// What is still owed for the month: the server's own figure when it sent one,
+// otherwise the month's net minus what was paid (never below zero).
+function salaryRemainingOf(employee, net, paid) {
+  if (employee && Number.isFinite(Number(employee.remaining)) && employee.remaining !== undefined && employee.remaining !== null) {
+    return Number(employee.remaining);
+  }
+  return Math.max(0, salaryRound((Number(net) || 0) - (Number(paid) || 0)));
+}
+
+// Where a salary payment comes from: the branch's cash drawer or the bank
+// account (the drawer stays untouched, the money is still an expense).
+function salaryMethodOf(value) {
+  return String(value || "").trim().toLowerCase() === "bank" ? "bank" : "cash";
+}
+
 function refreshEmployeesView() {
   employeesView().catch((err) => toast(err.message, "error"));
+}
+
+// Open the Employee statistics report from the button in the Employees tab's
+// heading. The report is a page on top of the salary cards (a page-walk step,
+// like the broker balance history), so the Employees nav entry stays lit and
+// the back button / mouse back button returns to the cards.
+function openEmployeeStatistics() {
+  pushPageStep({ kind: "employeeStats" });
+  runLoader(employeeStatisticsView);
 }
 
 // Open another salary month (the arrows, "this month", or a form's aftermath).
@@ -16874,6 +17023,14 @@ function salaryHeadingNodes(periodKey, currentPeriodKey) {
   currentBtn.disabled = periodKey === currentPeriodKey;
   currentBtn.addEventListener("click", () => salaryGo(currentPeriodKey));
   periodBox.appendChild(currentBtn);
+  // Employee statistics is no longer a tab of its own: the report lives behind
+  // this button, inside the Employees tab (see openEmployeeStatistics).
+  const statsBtn = el("button", t("nav.employeeStatistics"), {
+    class: "secondary",
+    type: "button",
+  });
+  statsBtn.addEventListener("click", () => openEmployeeStatistics());
+  periodBox.appendChild(statsBtn);
   const addBtn = el("button", t("salary.addEmployee"), { type: "button" });
   addBtn.addEventListener("click", () => salaryEmployeeForm());
   periodBox.appendChild(addBtn);
@@ -16953,6 +17110,24 @@ function salaryCardNode(employee, periodKey, handlers, index) {
       }
     )
   );
+  // Taking the person off the payroll is its own small button, so it never
+  // collides with the card's own click (a mistake). A worker's account is left
+  // alone: only the salary tracking stops (see salaryEmployeeRemoveAsk).
+  const removeBtn = el("button", "×", {
+    class: "salary-card-remove",
+    type: "button",
+    title: t("salary.removeFromPayroll"),
+    "aria-label": t("salary.removeFromPayroll"),
+  });
+  removeBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (actions.onRemove) actions.onRemove(employee);
+  });
+  // The card records a mistake on Enter/Space; this button must not trigger it.
+  removeBtn.addEventListener("keydown", (event) => {
+    event.stopPropagation();
+  });
+  head.appendChild(removeBtn);
   card.appendChild(head);
 
   // ---- what is left to pay. Clicking it edits the base salary.
@@ -16989,6 +17164,92 @@ function salaryCardNode(employee, periodKey, handlers, index) {
   fill.style.width = `${share.toFixed(1)}%`;
   bar.appendChild(fill);
   card.appendChild(bar);
+
+  // ---- the payments: every part of the month that was paid, in the order it
+  // was paid - out of the branch's cash drawer or from the bank account (the
+  // drawer stays untouched then, the money is still an expense; see
+  // salaryPaymentForm). Its own buttons, so a click never reaches the card's
+  // mistake handler. A month may be paid in parts, so the card can still have
+  // something left to pay while it already shows what was paid.
+  const payments = salaryPaymentsOf(employee);
+  const monthNet = Number(employee.net) || 0;
+  const monthPaid = salaryPaidOf(employee, payments);
+  const monthRemaining = salaryRemainingOf(employee, monthNet, monthPaid);
+  const paymentBox = el("div", null, { class: "salary-payment" });
+  if (payments.length) {
+    card.classList.add(monthRemaining > 0 ? "salary-card-partly" : "salary-card-paid");
+    for (const payment of payments) {
+      const paidRow = el("div", null, { class: "salary-paid" });
+      paidRow.appendChild(
+        el("span", "✓", { class: "salary-paid-check", "aria-hidden": "true" })
+      );
+      paidRow.appendChild(
+        el(
+          "span",
+          fmt(
+            t(
+              salaryMethodOf(payment && payment.method) === "bank"
+                ? "salary.paidSummaryBank"
+                : "salary.paidSummary"
+            ),
+            {
+              amount: salaryAmount(payment && payment.amount),
+              d: formatDateOnly(payment && payment.paidAt),
+              u: (payment && payment.paidBy) || "—",
+            }
+          ),
+          { class: "salary-paid-summary" }
+        )
+      );
+      const undoBtn = el("button", t("salary.undoPayment"), {
+        class: "salary-paid-undo",
+        type: "button",
+        title: t("salary.undoPayment"),
+      });
+      undoBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        if (actions.onUndoPayment) actions.onUndoPayment(employee, payment);
+      });
+      undoBtn.addEventListener("keydown", (event) => event.stopPropagation());
+      paidRow.appendChild(undoBtn);
+      paymentBox.appendChild(paidRow);
+    }
+    // Partly paid: say what is still owed, so the "pay the rest" button has
+    // its figure next to it.
+    if (monthRemaining > 0) {
+      paymentBox.appendChild(
+        el(
+          "p",
+          fmt(t("salary.paidSoFar"), {
+            paid: salaryAmount(monthPaid),
+            remaining: salaryAmount(monthRemaining),
+          }),
+          { class: "salary-paid-sofar" }
+        )
+      );
+    }
+  }
+  if (monthRemaining > 0 || !payments.length) {
+    const payBtn = el(
+      "button",
+      t(payments.length ? "salary.payRest" : "salary.confirmPayment"),
+      {
+        class: "salary-pay-button",
+        type: "button",
+        title: t("salary.confirmPaymentHint"),
+      }
+    );
+    // Nothing left to pay (the mistakes ate the salary): there is no expense to
+    // record, and the server refuses it too.
+    if (!(monthRemaining > 0)) payBtn.disabled = true;
+    payBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (actions.onPay) actions.onPay(employee);
+    });
+    payBtn.addEventListener("keydown", (event) => event.stopPropagation());
+    paymentBox.appendChild(payBtn);
+  }
+  card.appendChild(paymentBox);
 
   // ---- the mistakes: the total, and the last one as a reminder. The whole
   // block opens the month-by-month history.
@@ -17160,21 +17421,20 @@ function salaryHistoryModal(employee) {
   body.appendChild(el("p", t("salary.historyHint"), { class: "muted" }));
   const host = el("div", null, { class: "salary-months" });
   body.appendChild(host);
-  // Somebody hired from outside has no account to suspend, so this is the only
-  // way to take them off the payroll again.
-  if (employee.kind === "employee") {
-    const footer = el("div", null, { class: "salary-history-actions" });
-    const removeBtn = el("button", t("salary.removeEmployee"), {
-      class: "danger small",
-      type: "button",
-    });
-    removeBtn.addEventListener("click", () => {
-      closeModal();
-      salaryEmployeeRemoveAsk(employee).catch((err) => toast(err.message, "error"));
-    });
-    footer.appendChild(removeBtn);
-    body.appendChild(footer);
-  }
+  // The way out of the payroll for ANY person. An outside employee's row is
+  // removed; a worker is only taken off the payroll tracking, so the role-2
+  // account stays active and keeps working (see salaryEmployeeRemoveAsk).
+  const footer = el("div", null, { class: "salary-history-actions" });
+  const removeBtn = el("button", t("salary.removeFromPayroll"), {
+    class: "danger small",
+    type: "button",
+  });
+  removeBtn.addEventListener("click", () => {
+    closeModal();
+    salaryEmployeeRemoveAsk(employee).catch((err) => toast(err.message, "error"));
+  });
+  footer.appendChild(removeBtn);
+  body.appendChild(footer);
 
   openModal(`${t("salary.history")} · ${name}`, body);
 
@@ -17211,6 +17471,22 @@ function salaryHistoryModal(employee) {
       summary.appendChild(el("span", t("salary.currentShort"), {
         class: "salary-month-current",
       }));
+    }
+    if (month.payment) {
+      // A month paid in parts says so; one paid in full names the day its last
+      // payment was made.
+      const left = month.remaining === undefined ? 0 : Number(month.remaining);
+      summary.appendChild(
+        el(
+          "span",
+          left > 0
+            ? t("salary.partlyPaid")
+            : fmt(t("salary.paidOn"), {
+                d: formatDateOnly(month.payment.paidAt),
+              }),
+          { class: "salary-month-paid" }
+        )
+      );
     }
     summary.appendChild(
       el("span", `− ${salaryAmount(month.total)}`, { class: "salary-month-total" })
@@ -17319,17 +17595,213 @@ function salaryEmployeeForm() {
   openModal(t("salary.addEmployee"), form);
 }
 
-// Remove an outside employee. A worker cannot be removed here: their payroll
-// follows the account, so the account is what gets suspended.
+// Take a person off the payroll. An outside employee (no account) is removed
+// from the payroll altogether; a worker is only untracked - the server switches
+// the payroll row off (Active = 0) and the role-2 account is not suspended,
+// changed or deleted, so the person keeps working and keeps their login.
 async function salaryEmployeeRemoveAsk(employee) {
   const name = salaryName(employee);
+  const worker = employee.kind === "worker";
   const confirmed = await appConfirm(
-    fmt(t("salary.removeEmployeeConfirm"), { n: name }),
+    fmt(t(worker ? "salary.untrackWorkerConfirm" : "salary.removeEmployeeConfirm"), {
+      n: name,
+    }),
     { danger: true, confirmLabel: t("delete") }
   );
   if (!confirmed) return;
   await api(`/admin/payroll/employees/${employee.id}`, { method: "DELETE" });
   toast(fmt(t("salary.employeeRemoved"), { n: name }), "success");
+  refreshEmployeesView();
+}
+
+// The body of a salary payment confirmation. The period and the branch say
+// which salary month and which drawer; `method` says where the money comes from
+// (the drawer, or the bank account) and `amount` is only sent when the admin
+// pays LESS than the whole rest of the month - without it the server pays
+// everything that is still owed. The month's own figure stays the server's, so a
+// tampered request can never book a different expense. An admin's picked day and
+// time travel as `date` and `time` next to CreatedAt, so the expense is booked
+// at the moment the money really changed hands.
+function salaryPaymentPayload(options) {
+  const o = options || {};
+  const payload = {
+    period: String(o.period || ""),
+    branch: String(o.branch || ""),
+    currency:
+      String(o.currency || "EUR").toUpperCase() === "TRY" ? "TRY" : "EUR",
+    method: salaryMethodOf(o.method),
+    CreatedAt: o.createdAt || "",
+    TzOffset: Number.isFinite(Number(o.tzOffset))
+      ? Number(o.tzOffset)
+      : -new Date().getTimezoneOffset(),
+  };
+  // A part of the month: only a real positive figure travels.
+  if (o.amount !== undefined && o.amount !== null && o.amount !== "") {
+    const amount = Number(o.amount);
+    if (Number.isFinite(amount) && amount > 0) payload.amount = amount;
+  }
+  if (o.date) {
+    payload.date = String(o.date);
+    if (o.time) payload.time = String(o.time);
+  }
+  return payload;
+}
+
+// Confirm that a salary month was PAID - in full or in part, from the branch's
+// cash drawer or from the bank account. Either way the money is counted as an
+// expense: from the drawer the money leaves it (and the Total cash ledger), from
+// the bank account no drawer is touched but the expense of the day still grows.
+// A month may be paid in parts, so the form starts at what is still owed and the
+// admin can lower it. The currency and the moment are picked here too.
+function salaryPaymentForm(employee, periodKey) {
+  const name = salaryName(employee);
+  const branch = typeof getBranch === "function" ? getBranch() : "";
+  const payments = salaryPaymentsOf(employee);
+  const monthNet = Number(employee.net) || 0;
+  const monthPaid = salaryPaidOf(employee, payments);
+  const remaining = salaryRemainingOf(employee, monthNet, monthPaid);
+  const body = el("div", null, { class: "salary-pay-body" });
+  body.appendChild(
+    el(
+      "p",
+      fmt(t("salary.payInfo"), {
+        name,
+        period: salaryPeriodText(periodKey),
+        amount: salaryAmount(remaining),
+      }),
+      { class: "salary-pay-info" }
+    )
+  );
+  // What the payment does to the money, said for the source that is picked.
+  const hintFor = (method) =>
+    fmt(
+      t(
+        salaryMethodOf(method) === "bank"
+          ? "salary.payBankHint"
+          : "salary.payExpenseHint"
+      ),
+      { branch: branch || "—" }
+    );
+  const hint = el("p", hintFor("cash"), {
+    class: "muted salary-pay-hint",
+  });
+  body.appendChild(hint);
+  // The two places a salary can be paid from, named in the office's language.
+  const methodOptions = [
+    { label: t("salary.methodCash"), value: "cash" },
+    { label: t("salary.methodBank"), value: "bank" },
+  ];
+  const form = buildForm(
+    [
+      {
+        key: "amount",
+        label: t("salary.payAmount"),
+        type: "number",
+        step: "0.01",
+        min: "0.01",
+        max: String(remaining),
+        value: remaining,
+      },
+      {
+        key: "method",
+        label: t("salary.payMethod"),
+        type: "select",
+        options: methodOptions,
+        value: "cash",
+        onChange: (values) => {
+          // The hint follows the picked source: the drawer, or the bank
+          // account (no drawer is touched, the money is still an expense).
+          hint.textContent = hintFor(
+            values && values.method ? values.method.value : "cash"
+          );
+        },
+      },
+      {
+        key: "currency",
+        label: t("currency"),
+        type: "select",
+        options: CASH_CURRENCY_OPTIONS,
+        value: salaryCurrency(),
+      },
+      {
+        key: "date",
+        label: t("salary.payDate"),
+        type: "datetime-local",
+        value: localDateTimeInputNow(),
+        max: localDateString(),
+      },
+    ],
+    async (payload) => {
+      const typed = Number(payload.amount);
+      // The whole rest (or nothing typed) travels without an amount: the server
+      // pays what is still owed itself.
+      const whole =
+        !Number.isFinite(typed) || Math.abs(typed - remaining) < 0.005;
+      const picked = payload.date || "";
+      const parts = picked ? dateFieldParseDateTime(picked) : null;
+      const request = salaryPaymentPayload({
+        period: periodKey,
+        branch: getBranch(),
+        currency: payload.currency,
+        method: payload.method,
+        amount: whole ? undefined : typed,
+        createdAt: brokerMovementCreatedAt(picked),
+        date: parts ? parts.iso : "",
+        time: parts ? parts.time : "",
+        tzOffset: -new Date().getTimezoneOffset(),
+      });
+      await api(`/admin/payroll/employees/${employee.id}/payments`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(request),
+      });
+      const paidNow = whole ? remaining : typed;
+      toast(
+        fmt(
+          t(
+            salaryMethodOf(payload.method) === "bank"
+              ? "salary.paymentRecordedBank"
+              : "salary.paymentRecorded"
+          ),
+          {
+            name,
+            amount: salaryAmount(paidNow),
+          }
+        ),
+        "success"
+      );
+      closeModal();
+      refreshEmployeesView();
+    },
+    t("salary.confirmPayment")
+  );
+  body.appendChild(form);
+  openModal(`${t("salary.payTitle")} - ${name}`, body);
+}
+
+// Take one confirmed payment back. The server reverses its expense and marks
+// that part of the month unpaid, so the card can be paid again - in full or in
+// part. A month may have several payments, so the one clicked travels along; the
+// month's last payment is undone when none is named.
+async function salaryPaymentUndoAsk(employee, periodKey, payment) {
+  const target = payment || (employee && employee.payment);
+  if (!target) return;
+  const name = salaryName(employee);
+  const confirmed = await appConfirm(
+    fmt(t("salary.undoPaymentConfirm"), {
+      name,
+      period: salaryPeriodText(periodKey),
+      amount: salaryAmount(target.amount),
+    }),
+    { danger: true, confirmLabel: t("salary.undoPayment") }
+  );
+  if (!confirmed) return;
+  await api(`/admin/payroll/employees/${employee.id}/payments/${target.id}`, {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ CreatedAt: localDateTimeNow() }),
+  });
+  toast(fmt(t("salary.paymentRemoved"), { n: name }), "success");
   refreshEmployeesView();
 }
 
@@ -17397,6 +17869,15 @@ async function employeesView() {
   const handlers = {
     onEditBase: (employee) => salaryBaseForm(employee),
     onAddMistake: (employee) => salaryMistakeForm(employee, periodKey),
+    onPay: (employee) => salaryPaymentForm(employee, periodKey),
+    onUndoPayment: (employee, payment) => {
+      salaryPaymentUndoAsk(employee, periodKey, payment).catch((err) =>
+        toast(err.message, "error")
+      );
+    },
+    onRemove: (employee) => {
+      salaryEmployeeRemoveAsk(employee).catch((err) => toast(err.message, "error"));
+    },
     onRemoveMistake: (employee, mistake) => {
       salaryRemoveMistakeAsk(employee, mistake).catch((err) =>
         toast(err.message, "error")
@@ -17566,6 +18047,25 @@ function salaryOwnCardNode(employee, periodKey) {
   );
   figure(t("salary.toPay"), salaryAmount(employee.net), "salary-figure-net");
   card.appendChild(figures);
+  // A confirmed payment is the worker's own good news too: say since when, and
+  // how much of the month has been paid when it was paid in parts.
+  if (employee.payment) {
+    const left = employee.remaining === undefined ? 0 : Number(employee.remaining);
+    card.appendChild(
+      el(
+        "p",
+        left > 0
+          ? fmt(t("salary.ownPaidPartly"), {
+              paid: salaryAmount(employee.paid || 0),
+              net: salaryAmount(employee.net),
+            })
+          : fmt(t("salary.ownPaid"), {
+              d: formatDateOnly(employee.payment.paidAt),
+            }),
+        { class: "salary-own-paid" }
+      )
+    );
+  }
   card.appendChild(
     el("p", salaryPeriodText(periodKey), { class: "salary-own-range muted" })
   );
@@ -20778,6 +21278,9 @@ function currentPageStep() {
 function samePageStep(a, b) {
   if (!a || !b || a.kind !== b.kind) return false;
   if (a.kind === "tab") return a.load === b.load;
+  // The Employee statistics report has no parameters of its own: every such
+  // step is the same page (the report keeps its period in its own state).
+  if (a.kind === "employeeStats") return true;
   if (a.kind === "brokerHistory") {
     return (
       Number(a.broker && a.broker.id) === Number(b.broker && b.broker.id) &&
@@ -20815,6 +21318,13 @@ function showPageStep(step) {
   if (!step) return;
   pageWalkRestoring = true;
   try {
+    if (step.kind === "employeeStats") {
+      // The Employee statistics report is a page inside the Employees tab;
+      // keep the Employees nav entry lit.
+      activateNav(employeesView);
+      runLoader(employeeStatisticsView);
+      return;
+    }
     if (step.kind === "brokerHistory") {
       // The history page lives on the Brokers tab; keep its nav entry lit.
       activateNav(brokersView);
@@ -20942,9 +21452,9 @@ const NAV_DEFS = {
     // this computer only (see profitsView); the tab is admin-only because it
     // reads /admin/insurances.
     { key: "nav.profits", load: profitsView },
-    // Employee statistics: the per-shift, per-employee report of
-    // GET /reports/shifts. Admin-only, like Profits: it covers every employee.
-    { key: "nav.employeeStatistics", load: employeeStatisticsView },
+    // Employee statistics is not a tab of its own: the per-shift, per-employee
+    // report of GET /reports/shifts opens from the button in the Employees
+    // tab's heading (openEmployeeStatistics). Admin-only, like Profits.
     // No separate Card tab: the branch's card balance, its reset history and
     // the walk-in card insurances behind it are all on the Current cash screen.
     { key: "nav.brokers", load: brokersView },

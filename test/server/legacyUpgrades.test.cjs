@@ -83,11 +83,11 @@ function fakeConn(handlers = {}) {
   // ---------------------------------------------------------------- TRY prices
 
   await check("only the known old TRY prices are raised", () => {
-    eq(nextTryPrice(30, 2000), 2050, "1 month: 2 000 -> 2 050");
+    eq(nextTryPrice(15, 1600), 1650, "15 days: 1 600 -> 1 650");
     eq(nextTryPrice(90, "2200.00"), 2300, "3 months: 2 200 -> 2 300");
-    eq(nextTryPrice(15, 1600), null, "15 days did not change");
-    eq(nextTryPrice(30, 2050), null, "an already raised row is left alone");
-    eq(nextTryPrice(30, 1700), null, "a price an admin set is never reverted");
+    eq(nextTryPrice(30, 2000), null, "1 month is already 2 000 TRY");
+    eq(nextTryPrice(90, 2300), null, "an already raised row is left alone");
+    eq(nextTryPrice(15, 1700), null, "a price an admin set is never reverted");
     eq(nextTryPrice(45, 2000), null, "only the three Auto durations are involved");
   });
 
@@ -95,15 +95,15 @@ function fakeConn(handlers = {}) {
     const conn = fakeConn({
       "FROM branch_tariffs": () => [
         [
-          { id: 1, Branch: "Lesovo", Duration: 30, Price: "2000.00" },
-          { id: 2, Branch: "Kapitan Andreevo", Duration: 30, Price: "1700.00" },
+          { id: 1, Branch: "Lesovo", Duration: 15, Price: "1600.00" },
+          { id: 2, Branch: "Kapitan Andreevo", Duration: 30, Price: "2000.00" },
         ],
       ],
     });
     const raised = await raiseTurkishLiraTariffs(conn, { apply: false });
     eq(
       raised.map((r) => [r.Branch, r.from, r.to]),
-      [["Lesovo", 2000, 2050]],
+      [["Lesovo", 1600, 1650]],
       "only the old price is reported"
     );
     ok(!conn.wrote("UPDATE branch_tariffs"), "no price was written");

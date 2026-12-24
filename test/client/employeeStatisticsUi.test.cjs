@@ -5,10 +5,11 @@
 // WorkPage.html + WorkPage.css).
 //
 // The numbers themselves are the server's (GET /reports/shifts) and are tested
-// there; here the wiring is checked: the tab exists for admins only, it asks the
-// right endpoint, it keeps the day and the night shift apart, it shows the
-// averages for each, and every label it prints has a translation in both
-// languages.
+// there; here the wiring is checked: the report opens from a button inside the
+// admin's Employees tab (not a tab of its own), it has a way back to the salary
+// cards, it asks the right endpoint, it keeps the day and the night shift apart,
+// it shows the averages for each, and every label it prints has a translation in
+// both languages.
 //
 // Run with:  node test/client/employeeStatisticsUi.test.cjs   (or: npm test)
 
@@ -48,6 +49,15 @@ const COMMON = fs.readFileSync(path.join(ROOT, "renderer", "common.js"), "utf8")
 const flat = WORKPAGE.replace(/\s+/g, " ");
 const flatCore = CORE.replace(/\s+/g, " ");
 
+// A block of WorkPage.js between two markers (the tests below pin the exact
+// place a control sits in).
+const slice = (from, to) => {
+  const start = WORKPAGE.indexOf(from);
+  const end = WORKPAGE.indexOf(to, start + from.length);
+  ok(start > 0 && end > start, `section found: ${from}`);
+  return WORKPAGE.slice(start, end);
+};
+
 // The two language blocks of the I18N dictionary.
 const enStart = COMMON.indexOf("  en: {");
 const bgStart = COMMON.indexOf("  bg: {");
@@ -57,19 +67,82 @@ const BG = COMMON.slice(bgStart, dictEnd);
 
 console.log("Employee statistics tab");
 
-check("only the admin navigation has the tab", () => {
+check("the report is a button in the Employees tab, not a tab of its own", () => {
   const defs = WORKPAGE.slice(WORKPAGE.indexOf("const NAV_DEFS = {"));
   const role1 = defs.slice(0, defs.indexOf("  2: ["));
   const role2 = defs.slice(defs.indexOf("  2: ["), defs.indexOf("  3: ["));
   const role3 = defs.slice(defs.indexOf("  3: ["));
+  ok(!role1.includes("nav.employeeStatistics"), "admins get no tab of their own");
   ok(
-    role1.includes(
-      '{ key: "nav.employeeStatistics", load: employeeStatisticsView }'
-    ),
-    "the admin tab is registered"
+    !role1.includes("employeeStatisticsView"),
+    "the report is not registered as a nav loader"
   );
   ok(!role2.includes("employeeStatistics"), "workers do not see it");
   ok(!role3.includes("employeeStatistics"), "clients do not see it");
+
+  // The button sits in the admin Employees tab heading next to "Add employee".
+  const heading = slice("function salaryHeadingNodes(", "\n// One person's card");
+  ok(
+    heading.includes('t("nav.employeeStatistics")'),
+    "the Employees heading carries the button"
+  );
+  ok(
+    heading.includes("openEmployeeStatistics()"),
+    "the button opens the report"
+  );
+  ok(heading.includes("periodBox.appendChild(statsBtn)"), "beside the salary month");
+
+  // The opener loads the report as a step over the salary cards.
+  const opener = slice(
+    "function openEmployeeStatistics(",
+    "\n// Open another salary month"
+  );
+  ok(opener.includes("employeeStatisticsView"), "it loads the report");
+  ok(
+    opener.includes('pushPageStep({ kind: "employeeStats" })'),
+    "as a page step over the Employees list"
+  );
+
+  // A worker's Employees tab is the own-salary card only: no statistics button.
+  const ownTitle = slice(
+    "function salaryOwnTitleNode(",
+    "\n// The salary month on the right"
+  );
+  ok(!ownTitle.includes("employeeStatistics"), "workers get no button");
+});
+
+check("the report has a way back to the salary cards", () => {
+  const view = slice(
+    "async function employeeStatisticsView()",
+    "\n// The report body:"
+  );
+  ok(view.includes('t("employeeStats.back")'), "a back button");
+  ok(view.includes("walkPagesBack()"), "it walks back to the Employees list");
+  ok(
+    view.includes("Content.replaceChildren(backRow, headingRow"),
+    "the back row is rendered"
+  );
+  const walk = slice(
+    "function showPageStep(",
+    "\n// The broker balance history is a page"
+  );
+  ok(
+    walk.includes('step.kind === "employeeStats"'),
+    "the page walk restores the report"
+  );
+  ok(
+    walk.includes("activateNav(employeesView)"),
+    "the Employees nav entry stays lit"
+  );
+  const same = slice(
+    "function samePageStep(",
+    "\n// Start the walk at the role's first tab"
+  );
+  ok(
+    same.includes('a.kind === "employeeStats"'),
+    "re-showing the report is not a new step"
+  );
+  ok(CSS.includes(".employee-stats-back"), "the back row is spaced");
 });
 
 check("the tab reads GET /reports/shifts with the picked period", () => {
