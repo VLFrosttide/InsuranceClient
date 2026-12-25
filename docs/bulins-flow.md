@@ -318,6 +318,7 @@ form.
   Bulins numbers a policy in the series of the year it starts in: `26 xxxxxx` for
   a policy starting in 2026, `27 000xxx` for one starting in 2027. The policy PDF
   prints that number (a 24.12.2026 sale for a 2027 start came down as
+  `BG_02_FI27000435.pdf`, printing `BG/02/FI27000435`), but the visit also opens
   the portal's own **"Регистър на полиците" / "Списък на застраховки"**
   (`/ims/Reports/Insurances/index.isc`) - a search form with a "Номер на полица:"
   box that carries a *26-series* number (the number the portal is about to hand
