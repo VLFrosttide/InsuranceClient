@@ -134,6 +134,7 @@ const CLIENT_PAGE = {
     mergeRememberedInputs,
     recordKeyForControlName,
     isPolicyPdfName,
+    isPortalReportUrl,
     durationFromPeriod,
   } = await import(pathToFileURL(path.join(ROOT, "src", "bulinsScrape.js")).href);
 
@@ -252,6 +253,56 @@ const CLIENT_PAGE = {
 
 
 
+
+  await check("the portal's report/list page never becomes the visit record", () => {
+    // "Регистър на полиците" (/ims/Reports/Insurances/index.isc) is a search
+    // form: its "Номер на полица:" box carries a 26-series number (the number
+    // the portal is about to hand out), and it also has a plate and a date
+    // range. Read as the policy it replaced the 27-series number printed on the
+    // issued PDF, which is what the Reconcile tab flagged for every advance sale.
+    const reportPage = {
+      url: "https://online.bulins.bg/ims/Reports/Insurances/index.isc",
+      title: "IMS - Регистър на полиците",
+      inputs: [
+        {
+          tag: "input",
+          label: "Номер на полица:",
+          name: "policyNumber",
+          id: "policyNumber",
+          value: "26205614",
+        },
+        {
+          tag: "input",
+          label: "Номер на автомобил:",
+          name: "vehicleDKN",
+          id: "vehicleDKN",
+          value: "34NYD925",
+        },
+        {
+          tag: "input",
+          label: "Начална дата:",
+          name: "startDate",
+          id: "startDate",
+          value: "24.12.2026 г.",
+        },
+      ],
+      tables: [],
+    };
+    eq(extractInsuranceRecord(reportPage), {}, "nothing at all is read from it");
+    ok(isPortalReportUrl(reportPage.url), "the page is recognised as a report");
+    ok(
+      !isPortalReportUrl("https://online.bulins.bg/ims/tpl/BorderStep.isc"),
+      "a policy page is not a report"
+    );
+    // ... so a visit with the report page still carries the policy's own plate
+    // and dates, never the filter's.
+    const merged = mergeVisitRecords([
+      extractInsuranceRecord(CONTRACT_PAGE),
+      extractInsuranceRecord(reportPage),
+    ]);
+    eq(merged.StartDate, "19.11.2026", "the contract dates survive");
+    ok(!("PolicyNumber" in merged), "no policy number comes from the report");
+  });
 
   await check("the client page carries the country, the name and the address", () => {
     const record = extractInsuranceRecord(CLIENT_PAGE);

@@ -219,14 +219,19 @@ function fakePage() {
   };
   const windowListeners = {};
   const remembered = [];
+  // The page the script thinks it is on: the portal's report/list pages are
+  // skipped (see reportPage in src/bulinsFields.js).
+  const location = { pathname: "/ims/tpl/BorderStep.isc" };
 
   return {
     document,
     inputNodes,
     navNodes,
     remembered,
+    location,
     sandbox: {
       document,
+      location,
       window: {
         getComputedStyle: () => ({}),
         innerHeight: 800,
@@ -1085,6 +1090,45 @@ function fakePage() {
       )
     );
     eq(plate.value, "", "the form's older value did not come back");
+  });
+
+  await check("the portal's report/list page is neither filled nor remembered", async () => {
+    // "Регистър на полиците" is a search form: its "Номер на полица:" box holds
+    // the portal's next 26-series number (not this policy's), so the app must
+    // not type into it and must not take what the worker searched for as an
+    // answer about the policy.
+    const page = fakePage();
+    page.location.pathname = "/ims/Reports/Insurances/index.isc";
+    page.sandbox.window.bulinsBridge = {
+      remember: (list) => page.remembered.push(...list),
+    };
+    const search = page.makeInput("Номер на полица:", { name: "policyNumber" });
+    search.value = "26205614";
+    runOverlay(
+      page,
+      overlayPayload(
+        { fields: { PolicyNumber: "27000435", CarNumber: "34NYD925" } },
+        { fill: true, ready: true }
+      )
+    );
+    eq(search.value, "26205614", "the search box keeps what it had");
+
+    const plateFilter = page.makeInput("Номер на автомобил:", { name: "vehicleDKN" });
+    plateFilter.value = "34NYD925";
+    page.document.dispatch("input", plateFilter, true); // the worker types in it
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    eq(page.remembered.length, 0, "nothing from the report page is remembered");
+  });
+
+  await check("a search box on the report page is not filled from the form", async () => {
+    const page = fakePage();
+    page.location.pathname = "/ims/Reports/Insurances/index.isc";
+    const empty = page.makeInput("Номер на полица:", { name: "policyNumber" });
+    runOverlay(
+      page,
+      overlayPayload({ fields: { PolicyNumber: "27000435" } }, { fill: true, ready: true })
+    );
+    eq(empty.value, "", "the box stays empty");
   });
 
   await check("only the worker's own edits are reported, never our fill", async () => {

@@ -44,10 +44,11 @@ const EXACT_NAMES = {
   "border.Series": "BlancSeries",
 };
 
-// The two numbers the portal only shows as generated values on its result
-// pages. The policy number is also read out of the policy PDF's file name and
-// the blank number out of the sticker PDF, so these are a first guess that the
-// PDFs then confirm or correct.
+// The two numbers on the portal's own pages. A policy number is also read out of
+// the policy PDF (the printed "BG/02/FI…", with the download's file name as the
+// fallback - see pdfFields.js) and the blank number out of the sticker PDF, so
+// these are first guesses that the PDFs then confirm or correct. The portal's
+// report/list pages never feed them (see isPortalReportUrl below).
 //
 // The labels can name BOTH numbers at once (one cell saying "Полица / Бланка
 // №", the same hint over both inputs), and the matched text is only a set of
@@ -148,11 +149,29 @@ function inputValue(input) {
   return text;
 }
 
+// The portal's own reports and lists ("Регистър на полиците" /
+// "/ims/Reports/Insurances/index.isc") are SEARCH forms, not the policy that is
+// being issued. Their filter boxes ("Номер на полица:", "Номер на автомобил:",
+// "Начална дата:") hold whatever was searched last - or the number the portal
+// is about to hand out - and never this policy's number. They were being read
+// into the visit record like the policy's own pages, and the number sitting in
+// the "Номер на полица:" box then REPLACED the number printed on the issued
+// policy: a policy that starts in 2027 is registered in the 27 series while that
+// box carries a 26-series number, so every advance sale was saved in our
+// database with a number Bulins' own daily report does not have.
+//
+// The same pages are skipped by the injected script (no fill, no remembered
+// edit) - see ./bulinsFields.js.
+export function isPortalReportUrl(url) {
+  return /\/ims\/reports\//i.test(String(url || ""));
+}
+
 // One snapshot -> { PolicyNumber, BlancNumber, CarNumber, ContractBegin,
 // ContractEnd, ValidityMonths, VehicleKind, Country, ClientName, ClientAddress,
 // StartDate, Duration, Otomobil, CurrencyType } (only the keys that carry a
 // value).
 export function extractInsuranceRecord(snapshot) {
+  if (snapshot && isPortalReportUrl(snapshot.url)) return {};
   const inputs = (snapshot && snapshot.inputs) || [];
   const record = {};
 

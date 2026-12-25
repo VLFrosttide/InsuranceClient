@@ -426,7 +426,18 @@ export const OVERLAY_SCRIPT = String.raw`
       return norm(parts.join(" "));
     };
 
+    // The portal's own reports and lists are search forms, not the policy being
+    // issued: their filter boxes ("Номер на полица:", "Номер на автомобил:",
+    // the date range) hold whatever was searched last, so nothing on them is
+    // filled from our form or remembered as the worker's answer. The scrape
+    // skips the same pages (isPortalReportUrl in ./bulinsScrape.js).
+    var reportPage = false;
+    try {
+      reportPage = /\/ims\/reports\//i.test(String(location.pathname || ""));
+    } catch (e) {}
+
     var fillable = function (el) {
+      if (reportPage) return false;
       if (!el || el.disabled || el.readOnly) return false;
       var tag = el.tagName;
       if (tag === "SELECT") return true;
@@ -665,6 +676,9 @@ export const OVERLAY_SCRIPT = String.raw`
     };
 
     var rememberable = function (el) {
+      // A report/list page is a search form: what the worker types there is a
+      // filter, never an answer about this policy (see reportPage above).
+      if (reportPage) return false;
       if (!el || el.disabled || el.readOnly) return false;
       var tag = String(el.tagName || "").toUpperCase();
       if (tag !== "INPUT" && tag !== "SELECT" && tag !== "TEXTAREA") return false;

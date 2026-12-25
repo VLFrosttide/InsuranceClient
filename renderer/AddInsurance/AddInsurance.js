@@ -1560,6 +1560,13 @@ function restoreFormDraft() {
 // anything the worker has typed is never overwritten.
 const autoFilledNumbers = new Map();
 
+// Set once the policy number came out of the issued policy PDFs. That number is
+// what Bulins registered the policy under, so a value scraped off a portal page
+// is never allowed to replace it (the portal's own "Номер на полица" box on the
+// reports/list page is a search filter - see isPortalReportUrl in
+// src/bulinsScrape.js).
+let policyNumberFromPdf = false;
+
 // Write one number into a field unless the field already holds something the
 // worker typed. The whole value is written: only whitespace is removed, never
 // part of the number ("54 ZS 584" lands as "54ZS584"). Returns true when the
@@ -3291,14 +3298,17 @@ function prefillNumbersFromFilename(filename) {
 }
 
 // Fill the form from the values the main process read out of the two policy
-// PDFs (see pdfFields.js): the policy number from the policy PDF's file name,
-// the car number from whichever PDF prints it, and the blank number from the
-// sticker PDF. Each field arrives as soon as its PDF has been downloaded, in
-// email and walk-in mode alike. A value that does not fit its field is not
-// written at all: the worker types it instead of saving it in the wrong box.
+// PDFs (see pdfFields.js): the policy number printed on the policy document (its
+// file name is the fallback), the car number from whichever PDF prints it, and
+// the blank number from the sticker PDF. Each field arrives as soon as its PDF
+// has been downloaded, in email and walk-in mode alike. A value that does not
+// fit its field is not written at all: the worker types it instead of saving it
+// in the wrong box.
 function applyPdfFields(fields) {
   if (!fields) return;
-  autoFillNumberIfFits("PolicyNumberInput", fields.policyNumber);
+  if (autoFillNumberIfFits("PolicyNumberInput", fields.policyNumber)) {
+    policyNumberFromPdf = true;
+  }
   autoFillNumber("CarNumberInput", fields.carNumber);
   autoFillNumberIfFits("BlancNumberInput", fields.blancNumber);
   scheduleDraftSave();
@@ -4429,6 +4439,18 @@ function applyBulinsResult(record) {
     const input = document.getElementById(id);
     if (!input) continue;
     if (workerTypedInputs.has(id)) continue; // the worker's own value stays
+    // The policy number printed on the issued policy PDF is the one Bulins
+    // registered the policy under. A number read off a portal page is never
+    // better than it - the portal's "Номер на полица" box on its reports/list
+    // page is a search filter and has carried the next 26-series number for a
+    // policy registered in the 27 series - so a PDF's number is kept.
+    if (id === "PolicyNumberInput" && policyNumberFromPdf) {
+      logNumbers(
+        `${id} "${stripWhitespace(value)}" from the portal was not used; ` +
+          "the policy PDF's number stays"
+      );
+      continue;
+    }
     // A portal number that does not fit its field is a mis-read label, not a
     // correction: the value already there (a PDF's, or the worker's) is kept and
     // the mismatch is written to the log.

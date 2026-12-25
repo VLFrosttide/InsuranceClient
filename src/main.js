@@ -1732,15 +1732,21 @@ function SendDesktopPdfFields(watch, filename, bytes) {
     found[key] = value;
   }
 
+  const NUMBER_KEYS = ["policyNumber", "carNumber", "blancNumber"];
   const describe = (source) =>
-    Object.entries(source)
-      .filter(([, value]) => value !== null && value !== undefined && value !== "")
-      .map(([key, value]) => `${key}=${value}`)
+    NUMBER_KEYS.filter(
+      (key) => source[key] !== null && source[key] !== undefined && source[key] !== ""
+    )
+      .map((key) => `${key}=${source[key]}`)
       .join(", ");
+  const conflict = fields.policyNumberConflict || null;
   LogPrint(
     "[DesktopPdfWatch]",
     `"${filename}" -> ${describe(fields) || "no numbers"}` +
       (Object.keys(found).length ? `; kept ${describe(found)}` : "") +
+      (conflict
+        ? `; file name says policyNumber=${conflict.file} but the document prints ${conflict.printed} (the file name's number is kept)`
+        : "") +
       (rejected.length ? `; rejected ${rejected.join(", ")}` : "")
   );
   // A value that was read out of a PDF but does not fit its field is a number
@@ -1752,6 +1758,19 @@ function SendDesktopPdfFields(watch, filename, bytes) {
       "number",
       `The PDF "${filename}" carried a number that does not fit its field.`,
       rejected.join(", ")
+    );
+  }
+  // The file name is the default policy number; the document confirms it. When
+  // the two disagree the file name's number is kept (it is what the office works
+  // with) but the worker is told, because the printed policy then carries a
+  // different number than the one being saved.
+  if (conflict && bulins) {
+    bulins.noteError(
+      "policy-number-mismatch",
+      `The policy PDF "${filename}" does not match its own number: the file name ` +
+        `says ${conflict.file}, the document prints ${conflict.printed}. ` +
+        `The file name's number (${conflict.file}) was kept - check the policy on the Bulins site.`,
+      `file=${conflict.file} · printed=${conflict.printed}`
     );
   }
   if (!Object.keys(found).length) return;
@@ -1882,10 +1901,11 @@ async function ScanDesktopPdfsOnce({ final = false } = {}) {
     }
 
     // Pre-fill the add-insurance form from the PDF that just arrived, in both
-    // modes (an email policy and a walk-in carry the same two PDFs). The
-    // policy number comes from the policy PDF's file name, the car number from
-    // whichever PDF prints it (three times, see pdfFields.js) and the blank
-    // number from the other PDF's text.
+    // modes (an email policy and a walk-in carry the same two PDFs). The policy
+    // number is the file name's, confirmed by the number printed inside the
+    // document (a mismatch keeps the file name's and warns - see pdfFields.js),
+    // the car number comes from whichever PDF prints it (three times) and the
+    // blank number from the other PDF's text.
     SendDesktopPdfFields(watch, entry.name, bytes);
 
     if (isWalkIn) {

@@ -194,7 +194,7 @@ function pagePdf({ content, pageResources = "/Font << /F1 5 0 R >>", compressed 
     eq(policyNumberFromFilename(undefined), null, "undefined");
   });
 
-  await check("the printed BG/02/FI value is a fallback for the policy number", () => {
+  await check("the printed BG/02/FI value is read out of the text", () => {
     eq(policyNumberFromText("... BG/02/FI26192158 ..."), "26192158", "slash form");
     eq(policyNumberFromText("BG / 02 / FI 26192158"), "26192158", "spaced form");
     eq(policyNumberFromText("nothing here"), null, "absent");
@@ -389,6 +389,59 @@ function pagePdf({ content, pageResources = "/Font << /F1 5 0 R >>", compressed 
       pdfFields(bytes, "BG_02_ FI175973.pdf"),
       { policyNumber: null, carNumber: "34CGR718", blancNumber: "175973" },
       "6-digit policy-style name"
+    );
+  });
+
+  await check("the file name is the default and the document confirms it", () => {
+    // The policy PDF is named "BG_02_ FI<number>.pdf" while the page prints
+    // "BG/02/FI<number>" - the same number, written with underscores against
+    // slashes. Only the digits are compared, so that spelling is no mismatch and
+    // the ordinary result is still just the three numbers.
+    const bytes = pagePdf({
+      content: "BT /F1 9 Tf (BG/02/FI27000435) Tj (BG/02/FI27000435) Tj ET",
+    });
+    eq(
+      pdfFields(bytes, "BG_02_ FI27000435.pdf"),
+      { policyNumber: "27000435", carNumber: null, blancNumber: null },
+      "file name and print agree"
+    );
+    eq(
+      pdfFields(bytes, "BG_02_FI 27 000 435.pdf"),
+      { policyNumber: "27000435", carNumber: null, blancNumber: null },
+      "spaces in the name are not a mismatch either"
+    );
+  });
+
+  await check("a document that prints another number keeps the file name's and reports it", () => {
+    // The file name is the default value the office works with: when the page
+    // prints a different number the name's number is kept, and the mismatch
+    // travels with the fields so the worker can be warned.
+    const bytes = pagePdf({ content: "BT /F1 9 Tf (BG/02/FI26205706) Tj ET" });
+    eq(
+      pdfFields(bytes, "BG_02_ FI27000435.pdf"),
+      {
+        policyNumber: "27000435",
+        carNumber: null,
+        blancNumber: null,
+        policyNumberConflict: { file: "27000435", printed: "26205706" },
+      },
+      "file name kept, conflict reported"
+    );
+  });
+
+  await check("the printed number is the fallback for a nameless file", () => {
+    // A renamed PDF carries no number: the number printed on it is used and
+    // there is nothing to disagree with. The value printed most often wins, so a
+    // number quoted once (a note, an earlier policy) cannot win by coming first.
+    const bytes = pagePdf({
+      content:
+        "BT /F1 9 Tf (old BG/02/FI26111111) Tj (BG/02/FI26205706) Tj" +
+        " (BG/02/FI26205706) Tj (BG/02/FI26205706) Tj ET",
+    });
+    eq(
+      pdfFields(bytes, "policy.pdf"),
+      { policyNumber: "26205706", carNumber: null, blancNumber: null },
+      "printed value, no conflict"
     );
   });
 

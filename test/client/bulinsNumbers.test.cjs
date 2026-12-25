@@ -28,10 +28,14 @@ const ROOT = path.join(__dirname, "..", "..");
 const ADD_JS = path.join(ROOT, "renderer", "AddInsurance", "AddInsurance.js");
 const BOARD_JS = path.join(ROOT, "renderer", "WorkPage", "WorkPage.js");
 const MAIN_JS = path.join(ROOT, "src", "main.js");
+const SCRAPE_JS = path.join(ROOT, "src", "bulinsScrape.js");
+const FIELDS_JS = path.join(ROOT, "src", "bulinsFields.js");
 
 const FORM = fs.readFileSync(ADD_JS, "utf8");
 const BOARD = fs.readFileSync(BOARD_JS, "utf8");
 const MAIN = fs.readFileSync(MAIN_JS, "utf8");
+const SCRAPE = fs.readFileSync(SCRAPE_JS, "utf8");
+const FIELDS = fs.readFileSync(FIELDS_JS, "utf8");
 
 const START = "const BULINS_PREFILL_INPUTS = [";
 const END = "// Every field the worker has typed in since this page loaded.";
@@ -218,6 +222,51 @@ check("the PDF hand-off only keeps numbers that fit", () => {
   ok(send.includes("policyNumberLooksRight(value)"), "policy shape checked");
   ok(send.includes("blankNumberLooksRight(value)"), "blank shape checked");
   ok(send.includes("LogPrint("), "each file leaves a persisted line");
+});
+
+check("a file name that disagrees with the printed number is kept and reported", () => {
+  // The file name is the default policy number and the page inside the PDF
+  // confirms it. When they disagree the file name's number is kept and the
+  // worker is warned (the printed policy would carry another number).
+  const send = fnBody(MAIN, "SendDesktopPdfFields");
+  ok(send.includes("fields.policyNumberConflict"), "the mismatch is read off the fields");
+  ok(send.includes('"policy-number-mismatch"'), "the worker is warned");
+  ok(send.includes("was kept"), "naming the number that was kept");
+  ok(!send.includes("Object.entries(source)"), "the conflict is kept out of the log line");
+});
+
+check("a policy number read from the PDF is never replaced by a portal value", () => {
+  // The number printed on the issued policy is what Bulins registered the
+  // policy under. A number scraped off a portal page (the "Номер на полица"
+  // box on the reports/list page carries the portal's next 26-series number)
+  // must not replace it.
+  ok(FORM.includes("let policyNumberFromPdf = false;"), "the PDF flag exists");
+  ok(
+    fnBody(FORM, "applyPdfFields").includes("policyNumberFromPdf = true;"),
+    "a number read out of a PDF is marked"
+  );
+  const result = fnBody(FORM, "applyBulinsResult");
+  ok(
+    result.includes('id === "PolicyNumberInput" && policyNumberFromPdf'),
+    "and the portal record cannot replace it"
+  );
+  ok(
+    result.includes("the policy PDF's number stays"),
+    "the value that was left out is logged"
+  );
+});
+
+check("the portal's report/list pages are not scraped", () => {
+  ok(SCRAPE.includes("isPortalReportUrl"), "the scrape module names them");
+  ok(
+    fnBody(SCRAPE, "extractInsuranceRecord").includes("isPortalReportUrl(snapshot.url)"),
+    "a report page yields no record"
+  );
+  ok(
+    FIELDS.includes("var reportPage = false;") &&
+      FIELDS.includes("if (reportPage) return false;"),
+    "the injected script skips them for the fill and the remembered edits"
+  );
 });
 
 check("a new walk-in never inherits the previous walk-in's draft", () => {

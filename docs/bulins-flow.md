@@ -266,6 +266,14 @@ error, at most 40 per visit):
   policy number both show "The Bulins site saved the policy, but no policy
   number came from it. Check the policy on the site and enter the number." The
   warning clears itself as soon as a valid policy number is in the field.
+* a policy PDF whose **file name and printed number disagree**
+  (`policy-number-mismatch`): the file name's number is kept (it is the default),
+  and the worker is told — "The policy PDF "…" does not match its own number: the
+  file name says X, the document prints Y. The file name's number (X) was kept -
+  check the policy on the Bulins site." It stays until dismissed (or answered at
+  Save), because the printed policy then carries a number other than the one being
+  saved. The `_` / `/` spelling (`BG_02_ FI…` against `BG/02/FI…`) is the same
+  number and never a mismatch.
 
 **Saving with an unresolved error asks first.** Any unresolved error is a
 question on every Save: "There is an unresolved Bulins error: … Are you sure
@@ -295,10 +303,34 @@ form.
   `src/bulinsScrape.js`). The period is also matched by its visible "Период:"
   label (and "Süre"/"Period"/"Срок") because its control name has varied, and
   its option text ("1 AY", "15 GÜN") is understood as well as a number of
-  months. The policy number comes from the policy PDF's file
-  name and the blank number from the sticker PDF; each field arrives as soon as
-  its PDF has been downloaded. A broker request attaches its PDFs just like an
-  email card.
+  months. **The policy number is the one in the policy PDF's file name**
+  (`BG_02_ FI<number>.pdf`) - that is the default value the office works with.
+  The number printed inside the document (`BG/02/FI<number>`) is read as well and
+  **confirms** it: the two are the same number written two ways (underscores in
+  the file name, slashes on the page), so only the digits are compared. A
+  document that prints another number keeps the file name's number and warns the
+  worker (`policy-number-mismatch`, below); a file name with no usable number (a
+  renamed PDF, `BG_02_ FI26192158 (1).pdf`, or an unreadable document) falls back
+  to the printed value. The blank number comes from the sticker PDF; each field
+  arrives as soon as its PDF has been downloaded. A broker request attaches its
+  PDFs just like an email card.
+* **The portal's report/list page is never read as the policy (the 27 series).**
+  Bulins numbers a policy in the series of the year it starts in: `26 xxxxxx` for
+  a policy starting in 2026, `27 000xxx` for one starting in 2027. The policy PDF
+  prints that number (a 24.12.2026 sale for a 2027 start came down as
+  the portal's own **"Регистър на полиците" / "Списък на застраховки"**
+  (`/ims/Reports/Insurances/index.isc`) - a search form with a "Номер на полица:"
+  box that carries a *26-series* number (the number the portal is about to hand
+  out), plus a plate and a date-range box. That page was scraped like the
+  policy's own pages, so the box's number became the visit's `PolicyNumber` and
+  then **replaced** the number the PDFs gave (`applyBulinsResult` for an email or
+  a request, the pre-fill for a walk-in) - every advance sale in our database got
+  a 26-series number Bulins' daily report does not have, and the Reconcile tab
+  flagged them all. The report pages are now ignored: no scrape
+  (`isPortalReportUrl` in `src/bulinsScrape.js`), no fill and no remembered edit
+  (`reportPage` in `src/bulinsFields.js`), and a policy number that came out of
+  a PDF is never replaced by a portal value (`policyNumberFromPdf` in
+  `renderer/AddInsurance/AddInsurance.js`).
 * **A number is accepted only in its own shape, and only once.** A policy number
   is 8 digits and the blank number 6 (the numbers this office issues), and one
   control may feed only one of them. The portal's labels can name both numbers at

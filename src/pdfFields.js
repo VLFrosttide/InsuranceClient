@@ -6,8 +6,12 @@
 //   - the policy itself, named "BG_02_ FI<policy>.pdf",
 //   - the blank/sticker document, named after a random upload id.
 // The add-insurance form is pre-filled from them:
-//   - policy number: the "FI<policy>" part of the policy PDF's file name
-//     (no PDF reading needed - the name already carries it),
+//   - policy number: the "<policy>" of the policy PDF's file name
+//     ("BG_02_ FI<policy>.pdf") is the default value; the "BG/02/FI<policy>"
+//     printed inside the document confirms it (the same number, written with
+//     slashes instead of underscores). If the two disagree the file name's number
+//     is kept and the mismatch is reported to the worker; a file name with no
+//     number (a renamed PDF) falls back to the printed one,
 //   - car (registration) number: the 8-character token that mixes letters and
 //     digits and repeats, read from whichever of the two PDFs carries it,
 //   - blank number: "Стикер" in the other PDF followed by a 6-digit value.
@@ -557,8 +561,8 @@ export function pdfText(buffer) {
 // Fields
 // ---------------------------------------------------------------------------
 // The policy PDF is named "BG_02_ FI<policy>.pdf" by the insurer (the same
-// shape the Desktop watcher already uses to tell the two PDFs apart), so its
-// policy number needs no PDF reading at all.
+// shape the Desktop watcher already uses to tell the two PDFs apart), so the
+// name tells the two files apart without reading them.
 export function policyPdfName(filename) {
   return /^BG_02_\s*FI/i.test(String(filename || ""));
 }
@@ -572,13 +576,31 @@ export function policyNumberFromFilename(filename) {
 }
 
 // Both PDFs print the policy number in full ("BG/02/FI26192158"), so the text
-// is a fallback for when the policy PDF was renamed or is missing. The office
-// code is cut off and only the digits of the number are kept - the number this
-// office issues is numeric, and stopping at the first non-digit means a value
-// glued after it (a VIN printed right behind it, say) can never be swallowed.
+// says which number the document itself carries. The office code is cut off and
+// only the digits of the number are kept - the number this office issues is
+// numeric, and stopping at the first non-digit means a value glued after it (a
+// VIN printed right behind it, say) can never be swallowed.
+//
+// Every number the text prints, most frequent first: the policy number is
+// printed on each copy of the page (three times on a policy), so the value that
+// repeats is the document's own and a number quoted somewhere else (a note, a
+// previous policy) cannot win by coming first.
+const POLICY_TEXT_PATTERN = /BG\s*\/\s*02\s*\/\s*FI\s*([0-9]+)/gi;
+
+export function policyNumbersFromText(text) {
+  const counts = new Map();
+  for (const match of String(text || "").matchAll(POLICY_TEXT_PATTERN)) {
+    counts.set(match[1], (counts.get(match[1]) || 0) + 1);
+  }
+  // ">" keeps the first of two equally frequent values.
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([value]) => value);
+}
+
 export function policyNumberFromText(text) {
-  const match = String(text || "").match(/BG\s*\/\s*02\s*\/\s*FI\s*([0-9]+)/i);
-  return match ? match[1] : null;
+  const values = policyNumbersFromText(text);
+  return values.length ? values[0] : null;
 }
 
 // A VIN printed somewhere in the PDF, as one token or in groups ("WVW ZZZ 1JZ
@@ -765,9 +787,18 @@ export function blankNumberLooksRight(value) {
 }
 
 // Everything the form can be pre-filled with from one downloaded PDF. The
-// policy number comes from the policy PDF's file name (or the printed text),
-// the blank number from the sticker PDF, and the car number from whichever of
-// the two PDFs carries it: some products print it on the policy document, the
+// policy number is the one in the policy PDF's FILE NAME ("BG_02_ FI<policy>.pdf")
+// - that is the default value the office works with. The number the document
+// prints ("BG/02/FI<policy>") is read as well and CONFIRMS it; the two are the
+// same number written two ways (the underscore-separated file name against the
+// slash-separated print), so only the digits are compared. When they disagree
+// the file name's number is kept and the mismatch is reported back
+// (`policyNumberConflict`) so the worker can be warned - a name with no usable
+// number at all (a renamed PDF, "BG_02_ FI26192158 (1).pdf", or a document the
+// reader could not read) falls back to the printed value.
+//
+// The blank number comes from the sticker PDF, and the car number from whichever
+// of the two PDFs carries it: some products print it on the policy document, the
 // other file on others, so both are read. The sticker document only gives a car
 // number when the value repeats (the plate is printed three times), so a random
 // 8-character code on the payment slip cannot win over the real plate.
@@ -796,18 +827,29 @@ export function pdfFields(buffer, filename) {
 
   let policyNumber = null;
   let blancNumber = null;
+  let conflict = null;
   if (isPolicyPdf) {
     if (policyNumberLooksRight(fromName)) {
       policyNumber = fieldValue(fromName);
+      // The document confirms the name. Only the digits matter: the file name
+      // writes "BG_02_ FI<number>" and the page prints "BG/02/FI<number>".
+      if (
+        policyNumberLooksRight(fromText) &&
+        shapeText(fromText) !== shapeText(fromName)
+      ) {
+        conflict = {
+          file: fieldValue(fromName),
+          printed: fieldValue(fromText),
+        };
+      }
+    } else if (policyNumberLooksRight(fromText)) {
+      // The file name carries no number (a renamed or unreadable PDF): the
+      // printed one is the only number there is.
+      policyNumber = fieldValue(fromText);
     } else if (blankNumberLooksRight(fromName)) {
       // A policy-looking name carrying a 6-digit value is the sticker / slip
       // saved under the policy's name: the value belongs to the blank field.
       blancNumber = fieldValue(fromName);
-    }
-    // The name is authoritative, but a renamed policy PDF still prints its
-    // number in full, so the text is the fallback.
-    if (!policyNumber && policyNumberLooksRight(fromText)) {
-      policyNumber = fieldValue(fromText);
     }
   } else {
     if (policyNumberLooksRight(fromText)) policyNumber = fieldValue(fromText);
@@ -824,10 +866,14 @@ export function pdfFields(buffer, filename) {
     blancNumber = null;
   }
 
-  return {
+  const fields = {
     policyNumber,
     carNumber: fieldValue(carNumber),
     blancNumber,
   };
+  // Kept off the ordinary result so a document that agrees (or prints nothing)
+  // hands over exactly the three numbers.
+  if (conflict) fields.policyNumberConflict = conflict;
+  return fields;
 }
 
