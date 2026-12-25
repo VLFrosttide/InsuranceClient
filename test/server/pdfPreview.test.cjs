@@ -190,6 +190,63 @@ console.log("attachment rendering: PDF preview, compression, magic bytes");
     );
   });
 
+  await check("the 0..1 quality knob is converted to the 0-100 canvas scale", () => {
+    eq(render.jpegQualityPercent(0.8), 80, "0.8 -> 80");
+    eq(render.jpegQualityPercent(0.42), 42, "0.42 -> 42");
+    eq(render.jpegQualityPercent(0.01), 1, "0.01 -> 1 (the floor)");
+    eq(render.jpegQualityPercent(1), 100, "1 -> 100");
+    eq(render.jpegQualityPercent(2), 100, "out of range falls back to the best");
+  });
+
+  await check("a higher quality really produces a larger picture", async () => {
+    // A 0..1 fraction passed straight to the canvas used to be clamped to 1 %,
+    // so 0.42 and 0.9 produced the exact same bytes. They must differ now.
+    const pdf = await makePdf(1);
+    const low = await render.renderPdfPreviewInProcess(pdf, { quality: 0.42 });
+    const high = await render.renderPdfPreviewInProcess(pdf, { quality: 0.9 });
+    ok(low && high, "both previews rendered");
+    const lowBytes = Buffer.from(low.base64, "base64").length;
+    const highBytes = Buffer.from(high.base64, "base64").length;
+    ok(
+      highBytes > lowBytes,
+      `quality 0.9 (${highBytes} B) must be larger than 0.42 (${lowBytes} B)`
+    );
+    ok(
+      highBytes >= lowBytes * 1.15,
+      `expected a clear difference, got ${lowBytes} B vs ${highBytes} B`
+    );
+  });
+
+  await check("a stored picture is normalised: PNG becomes a capped JPEG, a phone JPEG is kept", async () => {
+    const big = canvasLib.createCanvas(3000, 1200);
+    const bctx = big.getContext("2d");
+    bctx.fillStyle = "#ffffff";
+    bctx.fillRect(0, 0, 3000, 1200);
+    bctx.fillStyle = "#cc2222";
+    bctx.fillRect(200, 200, 1500, 600);
+    const png = Buffer.from(await big.encode("png"));
+    const fromPng = await render.normalizePictureInProcess(png, { maxSide: 2400 });
+    ok(fromPng, "a PNG is readable");
+    eq(fromPng.mimeType, "image/jpeg", "PNG is stored as JPEG");
+    eq(fromPng.changed, true, "the PNG was re-encoded");
+    eq([fromPng.width, fromPng.height], [2400, 960], "longer side capped at 2400");
+    eq(fromPng.buffer.slice(0, 3).toString("hex"), "ffd8ff", "JPEG magic bytes");
+
+    const phone = canvasLib.createCanvas(1152, 2048);
+    phone.getContext("2d").fillRect(0, 0, 50, 50);
+    const phoneJpeg = Buffer.from(phone.toBuffer("image/jpeg", 80));
+    const kept = await render.normalizePictureInProcess(phoneJpeg);
+    ok(kept, "a phone JPEG is readable");
+    eq(kept.changed, false, "kept as it arrived (no second lossy pass)");
+    eq([kept.width, kept.height], [1152, 2048], "dimensions read");
+
+    eq(
+      await render.normalizePictureInProcess(Buffer.from("not a picture")),
+      null,
+      "text is not a picture"
+    );
+  });
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 })();

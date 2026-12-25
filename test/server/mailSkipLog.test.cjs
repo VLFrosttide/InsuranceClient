@@ -48,6 +48,8 @@ function loadProcessEmail(brokerModule) {
 
   const store = {
     has: (account, id) => local.stored.has(id),
+    // No card in this test is ever in a finished state (see Mail/mailStore.js).
+    isFinished: () => false,
     isIgnored: () => false,
     markIgnored: (account, id) => local.ignored.push(id),
     add: (email) => {

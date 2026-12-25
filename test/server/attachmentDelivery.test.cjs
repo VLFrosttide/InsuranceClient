@@ -302,6 +302,30 @@ console.log("attachment delivery: 10 MB soft target, 30 MB hard limit, PDF previ
     ok(forBroker.preview && forBroker.preview.base64, "with its page-1 preview");
   });
 
+  await check("a stored picture upload is normalised: a big PNG becomes a capped JPEG", async () => {
+    const canvasLib = require(
+      require.resolve("@napi-rs/canvas", { paths: [SERVER_DIR] })
+    );
+    const canvas = canvasLib.createCanvas(3000, 1200);
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, 3000, 1200);
+    ctx.fillStyle = "#123456";
+    ctx.fillRect(100, 100, 800, 400);
+    const png = Buffer.from(await canvas.encode("png"));
+
+    const prepared = await delivery.prepareDocumentPictures([
+      { filename: "scan.png", mimeType: "image/png", data: png },
+    ]);
+    eq(prepared.error, null, "no error");
+    eq(prepared.documents.length, 1, "one stored document");
+    const stored = prepared.documents[0];
+    eq(stored.mimeType, "image/jpeg", "stored as JPEG");
+    eq([stored.width, stored.height], [2400, 960], "longer side capped at 2400");
+    ok(stored.data.length < png.length, "smaller than the PNG it arrived as");
+    eq(stored.data.slice(0, 3).toString("hex"), "ffd8ff", "JPEG magic bytes");
+  });
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 })();

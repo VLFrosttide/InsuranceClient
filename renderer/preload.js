@@ -115,6 +115,16 @@ contextBridge.exposeInMainWorld("bridge", {
   OutboxAcknowledge: (id) => ipcRenderer.invoke("OutboxAcknowledge", id),
   OutboxUpdateToken: (username, token) =>
     ipcRenderer.invoke("OutboxUpdateToken", username, token),
+  // Daily document archive: after the worker ends his shift, the documents that
+  // left the 7-day window are downloaded to this PC and then removed from the
+  // database (main process: src/documentArchive.js). Resolves to
+  // { runs, files, bytes, folder } or { error } / { skipped, reason }.
+  DocumentArchive: (payload) => ipcRenderer.invoke("DocumentArchive", payload),
+  OnDocumentArchiveProgress: (callback) => {
+    const listener = (event, progress) => callback(progress);
+    ipcRenderer.on("DocumentArchiveProgress", listener);
+    return () => ipcRenderer.removeListener("DocumentArchiveProgress", listener);
+  },
   // Privileged raw WebSocket-upgrade probe (bypasses CORS + browser redirect
   // hiding) so the renderer can learn the status + Location a CDN returned.
   WsHandshakeProbe: () => ipcRenderer.invoke("WsHandshakeProbe"),

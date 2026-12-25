@@ -50,6 +50,7 @@ import {
   desktopPdfShouldPrint,
 } from "./desktopPdfWatch.js";
 import { API } from "./config.js";
+import { runDocumentArchive, defaultArchiveDir } from "./documentArchive.js";
 const { autoUpdater } = electronUpdater;
 let win;
 // True while the page on screen walks its own pages with the mouse side
@@ -3092,6 +3093,58 @@ ipcMain.handle("ScansShowWindow", (event, scan) => {
 });
 
 ipcMain.handle("DeleteScanFile", (event, file) => DeleteScanFile(file));
+
+// ---------------------------------------------------------------------------
+// Daily document archive (after a shift is closed).
+//
+// The documents older than the 7-day window are downloaded to THIS PC and only
+// then removed from the database (server: db/documentArchive.js). The download
+// runs in the main process — a day of files is hundreds of MB, which must not
+// travel through the renderer — and the files go to
+// `Documents\Insurance Archives\<day>\<blanc|req-<id>|unlinked>\...`, with a
+// manifest per run in `manifests\`. INSURANCE_ARCHIVE_DIR overrides the folder.
+// ---------------------------------------------------------------------------
+function ArchiveBaseDir() {
+  if (process.env.INSURANCE_ARCHIVE_DIR) return process.env.INSURANCE_ARCHIVE_DIR;
+  try {
+    return defaultArchiveDir(app.getPath("documents"), app.getPath("userData"));
+  } catch (err) {
+    return path.join(app.getPath("userData"), "archives");
+  }
+}
+
+ipcMain.handle("DocumentArchive", async (event, payload) => {
+  try {
+    const token = String((payload && payload.token) || "");
+    if (!token) return { skipped: true, reason: "no-token" };
+    const result = await runDocumentArchive({
+      apiBase: API.apiBase,
+      token,
+      baseDir: ArchiveBaseDir(),
+      pcName: os.hostname(),
+      log: (message) => console.log("[archive] " + message),
+      onProgress: (progress) => {
+        try {
+          if (!event.sender.isDestroyed()) {
+            event.sender.send("DocumentArchiveProgress", progress);
+          }
+        } catch (err) {
+          // The window is gone; the download goes on.
+        }
+      },
+    });
+    if (result && result.files > 0) {
+      console.log(
+        `[archive] ${result.files} file(s), ${result.bytes} bytes written to ${result.folder}`
+      );
+    }
+    return result;
+  } catch (err) {
+    console.error("[archive] the document archive failed:", err);
+    return { error: (err && err.message) || String(err) };
+  }
+});
+
 
 app.whenReady().then(() => {
   // A second launch quit above: it must not open a window of its own.

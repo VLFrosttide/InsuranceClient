@@ -43,6 +43,9 @@ const addedAttachmentCounts = [];
 
 const store = {
   has: (account, id) => stored.has(id),
+  // No card in this test is ever in a finished state: only the real store
+  // keeps the completed/dismissed history (Mail/mailStore.js isFinished).
+  isFinished: () => false,
   isIgnored: () => false,
   markIgnored: (account, id) => ignored.push(id),
   add: (email) => {

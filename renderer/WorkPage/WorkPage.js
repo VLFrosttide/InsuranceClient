@@ -7691,6 +7691,32 @@ async function currentCashView(overrideBranch, overrideDate) {
   handOverBtn.addEventListener("click", () =>
     cashForm("handover", t("handOverCash"))
   );
+  // After a shift is closed the documents that have left the 7-day window are
+  // downloaded to this PC and only then removed from the database
+  // (src/documentArchive.js, one batch per shift at most). Runs in the main
+  // process so a few hundred MB never cross the renderer and the dashboard
+  // keeps working while the files arrive.
+  function archiveExpiredDocuments() {
+    if (!window.bridge || typeof window.bridge.DocumentArchive !== "function") {
+      return;
+    }
+    const token = typeof getToken === "function" ? getToken() : "";
+    if (!token) return;
+    window.bridge
+      .DocumentArchive({ token })
+      .then((result) => {
+        if (!result || result.error || !result.files) return;
+        toast(
+          fmt(t("documentArchiveDone"), {
+            files: result.files,
+            folder: result.folder,
+          }),
+          "success"
+        );
+      })
+      .catch((err) => console.warn("Document archive failed:", err));
+  }
+
   resetBtn.addEventListener("click", async () => {
     const confirmed = await appConfirm(t("resetConfirm"), { danger: true });
     if (!confirmed) return;
@@ -7708,6 +7734,7 @@ async function currentCashView(overrideBranch, overrideDate) {
       });
       toast(t("currentCashReset"), "success");
       currentCashView(branch, date);
+      archiveExpiredDocuments();
     } catch (err) {
       toast(err.message, "error");
     }

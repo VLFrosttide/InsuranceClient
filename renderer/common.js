@@ -1285,6 +1285,7 @@ const I18N = {
     handoverReturnedToBank: "Returned to the company bank account",
     expenseRecorded: "Expense recorded",
     currentCashReset: "Current cash, card balance and cash from brokers reset",
+    documentArchiveDone: "Archived {files} document(s) to {folder}",
     transactionUpdated: "Transaction updated",
     editTransaction: "Edit transaction",
     deleteTransaction: "Delete transaction",
@@ -3279,6 +3280,7 @@ const I18N = {
     expenseRecorded: "Разходът е записан",
     currentCashReset:
       "Наличният кеш, балансът на картата и кешът от брокери бяха нулирани",
+    documentArchiveDone: "Архивирани {files} документа в {folder}",
     transactionUpdated: "Транзакцията е обновена",
     editTransaction: "Редактирай транзакция",
     deleteTransaction: "Изтрий транзакция",

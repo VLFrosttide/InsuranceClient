@@ -37,6 +37,8 @@ const stored = new Set(); // messages already on the dashboard
 const ignored = new Set(); // messages known never to become a card
 const store = {
   has: (account, id) => stored.has(id),
+  // No card in this test is ever in a finished state (see Mail/mailStore.js).
+  isFinished: () => false,
   isIgnored: (account, id) => ignored.has(id),
   markIgnored: (account, id) => ignored.add(id),
   // The sweep keeps its window at least as wide as this (Mail/mailStore.js), so
