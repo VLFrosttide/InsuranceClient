@@ -23,6 +23,12 @@ const quota = require(QUOTA_JS);
 // Pacing is read once, when Mail.js loads.
 process.env.GMAIL_MAX_NEW_PER_SWEEP = "2";
 
+// Gmail's `after:` counts from delivery while a skip starts on the first fetch,
+// so the sweep looks back the whole skip memory PLUS this retry headroom
+// (see retryWindowMs in Mail/Mail.js, and Test/mailBrokerRetry.test.cjs in the
+// server repo, which locks the same numbers).
+const HEADROOM_MS = 60 * 60 * 1000;
+
 // --- fakes -------------------------------------------------------------------
 const state = {
   unread: [], // ids `messages.list` returns
