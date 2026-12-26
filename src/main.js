@@ -2829,10 +2829,25 @@ function CloseAutonomousWindow() {
   // A visit the kiosk was hosting ends with it: the portal view closes and the
   // scan it was working on goes back to the waiting queue (not issued yet), so
   // the worker's normal scanned walk-in can pick it up.
+  EndAutonomousVisit("kiosk-closed");
+  if (kiosk && !kiosk.isDestroyed()) {
+    try {
+      kiosk.destroy();
+    } catch (err) {}
+  }
+}
+
+// End the visit the kiosk (or its destroyed window) was hosting: the portal
+// view closes and the scan it was working on goes back to the waiting queue.
+// The kiosk window being closed by hand ends a visit exactly like turning the
+// mode off: a visit left open kept `bulins.isOpen` true and its scan `active`,
+// so the claim of every later scan was refused and the kiosk showed its "ask an
+// employee" screen before returning to its landing page.
+function EndAutonomousVisit(reason = "kiosk-closed") {
   try {
     if (bulins && bulins.isOpen && bulins.context && bulins.context.autonomous === true) {
       const visitScanId = bulins.context.scanId;
-      void bulins.closeWithScrape("kiosk-closed");
+      void bulins.closeWithScrape(reason);
       if (visitScanId) {
         const entry = pendingScans.find((scan) => scan.id === visitScanId);
         if (entry && !entry.issued && !entry.saving) entry.active = false;
@@ -2840,11 +2855,6 @@ function CloseAutonomousWindow() {
     }
   } catch (err) {
     console.error("[Autonomous] could not end the kiosk's visit:", err);
-  }
-  if (kiosk && !kiosk.isDestroyed()) {
-    try {
-      kiosk.destroy();
-    } catch (err) {}
   }
 }
 
@@ -2931,6 +2941,11 @@ function EnsureAutonomousWindow() {
       }
       if (autonomousWindow !== kiosk) return;
       autonomousWindow = null;
+      // Closing the kiosk by hand is the documented way to stop it: the visit it
+      // was hosting must end with the window (its scan goes back to the waiting
+      // queue), or the next scan's claim is refused while the stale visit is
+      // still "open".
+      EndAutonomousVisit("kiosk-closed");
       // Closing the kiosk by hand turns the mode off; the Settings switch on the
       // dashboard follows over AutonomousSettingsChanged.
       if (autonomousSettings.enabled && !AppQuitting) {

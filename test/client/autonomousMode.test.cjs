@@ -652,8 +652,16 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     ok(closed.includes('BroadcastToWindows("AutonomousSettingsChanged"'), "the dashboard is told");
     ok(MAIN.includes("AppQuitting = true;") && MAIN.includes('app.on("before-quit"'), "quitting is not closing by hand");
     const close = MAIN.slice(MAIN.indexOf("function CloseAutonomousWindow"), MAIN.indexOf("function EnsureAutonomousWindow"));
-    ok(close.includes('bulins.closeWithScrape("kiosk-closed")'), "an open visit ends with the kiosk");
+    ok(close.includes('EndAutonomousVisit("kiosk-closed")'), "the mode off ends an open visit with the kiosk");
+    ok(close.includes("bulins.closeWithScrape(reason)"), "the visit is closed through the scrape");
     ok(close.includes("entry.active = false"), "its unissued scan goes back to the waiting queue");
+    // Closing the kiosk window by hand is the documented way to stop it: it must
+    // end the visit too, or `bulins.isOpen` stays true and the next claim is refused.
+    ok(closed.includes('EndAutonomousVisit("kiosk-closed")'), "closing the window by hand ends its visit");
+    ok(
+      close.includes('function EndAutonomousVisit(reason = "kiosk-closed")'),
+      "one helper ends a visit for the mode off and for the window closed"
+    );
   });
 
   await check("BulinsController: host window, auto-complete, timer cleared", () => {
@@ -996,6 +1004,38 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
       "the worker's scan side window only opens for the worker's visits"
     );
     ok(open.includes("LogScan("), "the kiosk visit is logged to scans.log");
+  });
+
+  await check("after the automatic kiosk login the visit opens the border form", () => {
+    // The portal's login returns to its own menu (…/ims/home/index.isc), not to
+    // the border form: a worker clicks the menu entry, the kiosk has no menu.
+    ok(
+      BULINS.includes("const BULINS_FORM_URL_PATTERN = /\\/ims\\/tpl\\//i;"),
+      "the portal's form steps are told apart from its menu"
+    );
+    const openForm = BULINS.slice(
+      BULINS.indexOf("  openAutonomousForm() {"),
+      BULINS.indexOf("  handleLoginState(url) {")
+    );
+    ok(openForm.includes("if (!this.isAutonomousVisit() || !this.isOpen) return;"), "the kiosk only");
+    ok(openForm.includes("wc.loadURL(BULINS_START_URL)"), "the border form is opened");
+    ok(
+      openForm.includes("BULINS_FORM_URL_PATTERN.test(current) || isBulinsLoginUrl(current)"),
+      "never on a form step or the login page"
+    );
+    ok(openForm.includes("if (this.autonomousFormNav >= 2) return;"), "bounded, never a redirect loop");
+    ok(openForm.includes('this.close("page-load")'), "a form that cannot open ends the visit");
+    const login = BULINS.slice(
+      BULINS.indexOf("  handleLoginState(url) {"),
+      BULINS.indexOf('  // The worker pressed "Mark as completed"')
+    );
+    ok(login.includes("const autoLoggedIn = this.autoLoginAttempts > 0;"), "the automatic login is noticed");
+    ok(/this\.autoLoginAttempts = 0;[\s\S]*if \(autoLoggedIn\) this\.openAutonomousForm\(\);/.test(login), "the form opens right after it");
+    ok(BULINS.includes("this.autonomousFormNav = 0;"), "a new visit starts the count over");
+    ok(
+      /const targetUrl =[\s\S]*?this\.context\.autonomous !== true \|\|[\s\S]*?BULINS_FORM_URL_PATTERN\.test\(this\.lastPageUrl\)/.test(BULINS),
+      "a kiosk visit never resumes on the portal's menu"
+    );
   });
 
   await check("the kiosk page recovers from a stuck spinner or a lost close", () => {

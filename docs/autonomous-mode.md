@@ -50,7 +50,13 @@ The kiosk is **gated to admin accounts** at every layer:
   again (`pickAutonomousDisplay` in `src/autonomous.js`).
 * **Closing the kiosk window by hand** turns the mode off (`closed` handler in
   `EnsureAutonomousWindow`) and broadcasts `AutonomousSettingsChanged`, so the
-  Settings switch follows. Quitting the app does not count as closing by hand.
+  Settings switch follows. A visit the kiosk was hosting ends with the window
+  too (`EndAutonomousVisit`, the same helper the mode-off switch uses): the
+  portal view closes and the scan goes back to the waiting queue. Without it the
+  stale visit kept `bulins.isOpen` true and its scan `active`, so the claim of
+  every later scan was refused - the kiosk showed its "ask an employee" screen
+  and returned to the landing page. Quitting the app does not count as closing
+  by hand.
 
 ## The kiosk's Bulins login
 
@@ -72,6 +78,14 @@ from the workers' 12-hour login (`docs/bulins-flow.md`):
   are kept far ahead (`keepAutonomousLoginCookies`, a year) so the portal stays
   signed in - the worker's 12-hour window is neither read nor touched. A manual
   portal login is never stored for an autonomous visit.
+* **The form opens after the login.** The portal's login returns to its own menu
+  (`…/ims/home/index.isc`), not to the border-insurance form the visit was opened
+  for: a worker clicks the portal's menu entry, the kiosk customer has no portal
+  chrome to click. So the moment an automatic login is accepted and the portal
+  lands anywhere other than a form step (`/ims/tpl/…`), the visit opens the
+  border form itself (`openAutonomousForm`, bounded so a refused login cannot
+  loop). A worker's visit is untouched - the worker keeps the portal they know,
+  menu included.
 * **Refused login.** If Bulins returns to its login page after the automatic
   attempt the visit closes (`close("login-failed")`): the kiosk shows its login
   screen again with "Bulins refused the saved login" and the scan goes back to

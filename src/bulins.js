@@ -51,6 +51,12 @@ import {
 export const BULINS_START_URL =
   "https://online.bulins.bg/ims/tpl/BorderClientStep.isc?instype=border";
 
+// The portal's own form steps live under /ims/tpl/ (BorderClientStep,
+// VehicleStep, BorderStatusStep-Save, ...). Anything else on the portal is its
+// menu: the login returns to /ims/home/index.isc, NOT to the form the visit
+// asked for (see openAutonomousForm below).
+const BULINS_FORM_URL_PATTERN = /\/ims\/tpl\//i;
+
 // An autonomous (kiosk) visit completes itself this long after both PDFs have
 // arrived and no error is left unresolved (see maybeAutoComplete below).
 const AUTONOMOUS_AUTO_COMPLETE_MS = 1200;
@@ -329,6 +335,9 @@ export class BulinsController {
     // login page the automatic login never leaves (see open / handleLoginState).
     this.loadWatch = null;
     this.loginWatch = null;
+    // How many times this visit opened the border form after an automatic
+    // login (see openAutonomousForm): a bounded count, never a redirect loop.
+    this.autonomousFormNav = 0;
   }
 
   getState() {
@@ -1212,6 +1221,41 @@ export class BulinsController {
     return changed;
   }
 
+  /**
+   * After the automatic kiosk login the portal shows its home page (the login's
+   * ReturnUrl is /ims/home/index.isc), not the border-insurance form the visit
+   * was opened for. A worker clicks the portal's own menu entry; the kiosk
+   * customer never sees the portal at all, so the visit opens the form itself -
+   * otherwise the wizard has no fields to draw and the customer sits on an
+   * empty page. Only the kiosk does this: a worker keeps the portal they know.
+   */
+  openAutonomousForm() {
+    if (!this.isAutonomousVisit() || !this.isOpen) return;
+    const wc = this.view && this.view.webContents;
+    if (!wc || wc.isDestroyed()) return;
+    const current = String(wc.getURL() || "");
+    // A step page is the form itself; the login page is the auto-login's job.
+    if (BULINS_FORM_URL_PATTERN.test(current) || isBulinsLoginUrl(current)) return;
+    // A refused login pair bounces back through here once: the login watchdog,
+    // or the return to the login page after the automatic submit, ends the
+    // visit (see handleLoginState) - this never loops.
+    if (this.autonomousFormNav >= 2) return;
+    this.autonomousFormNav += 1;
+    this.log(
+      "[Bulins]",
+      `autonomous visit: opening the border form from ${current || "the portal menu"}.`
+    );
+    wc.loadURL(BULINS_START_URL).catch((err) => {
+      console.error("[Bulins] failed to open the portal form:", err);
+      this.noteError(
+        "page-load",
+        "The Bulins page could not be opened.",
+        String((err && err.message) || err || "")
+      );
+      if (this.isAutonomousVisit() && this.isOpen) this.close("page-load");
+    });
+  }
+
   handleLoginState(url) {
     if (isBulinsLoginUrl(url)) {
       // The login form is loading. If an automatic attempt was just submitted
@@ -1279,6 +1323,9 @@ export class BulinsController {
       return;
     }
     if (isBulinsPageUrl(url)) {
+      // An automatic login was just accepted: the portal lands on its home page
+      // (the login's ReturnUrl), not on the form the visit was opened for.
+      const autoLoggedIn = this.autoLoginAttempts > 0;
       if (this.loginWatch) {
         clearTimeout(this.loginWatch);
         this.loginWatch = null;
@@ -1288,6 +1335,8 @@ export class BulinsController {
       // Only a worker's manual login is stored for 12 hours; the kiosk uses its
       // own saved login.
       if (!this.isAutonomousVisit()) void this.persistPendingCredentials();
+      // Nobody is at the portal's menu on the kiosk: the visit opens the form.
+      if (autoLoggedIn) this.openAutonomousForm();
     }
   }
 
@@ -1837,6 +1886,7 @@ export class BulinsController {
       this.retriedUrls = new Set();
       this.publishedDownloads = { policy: false, invoice: false };
       this.lastPageUrl = "";
+      this.autonomousFormNav = 0;
     }
 
     const view = this.ensureView();
@@ -1879,7 +1929,11 @@ export class BulinsController {
       sameVisit &&
       this.lastPageUrl &&
       isBulinsPageUrl(this.lastPageUrl) &&
-      !isBulinsLoginUrl(this.lastPageUrl)
+      !isBulinsLoginUrl(this.lastPageUrl) &&
+      // A kiosk visit resumes only on a portal form step: its menu (where the
+      // login lands) is no place to draw the customer's wizard.
+      (this.context.autonomous !== true ||
+        BULINS_FORM_URL_PATTERN.test(this.lastPageUrl))
         ? this.lastPageUrl
         : BULINS_START_URL;
     view.webContents.loadURL(targetUrl).catch((err) => {
@@ -1942,14 +1996,22 @@ export class BulinsController {
       this.loginWatch = null;
     }
     const win = this.getWindow();
+    const view = this.view;
+    // A kiosk window closed by hand takes its view with it: there is nothing
+    // left to detach, and the visit must still end cleanly (see EndAutonomousVisit
+    // in src/main.js).
+    const viewAlive = Boolean(
+      view && view.webContents && !view.webContents.isDestroyed()
+    );
     this.isOpen = false;
-    if (win && !win.isDestroyed()) {
+    if (win && !win.isDestroyed() && viewAlive) {
       try {
-        win.contentView.removeChildView(this.view);
+        win.contentView.removeChildView(view);
       } catch (err) {
         console.error("[Bulins] failed to remove the view:", err);
       }
     }
+    if (!viewAlive) this.view = null;
     // The page under the view decides what happens next (the form, the request
     // lease, the scan file), so it gets the context back with what the form
     // itself produced: every page of the visit folded into one record, whether
