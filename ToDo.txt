@@ -1,2 +1,8 @@
-Add support for bill exports. 
-Bill document generated for the emails. 
+Check why color was not read properly, when its text is pretty clear.
+Choosing a language should also translate the options (Colors are currently only shown as bulgarian), 
+Same for Choose · Vehicle type (volume/tonnage/seats) and im guessing all other dropdowns. 
+Товароносимост = F.1 - G (кг):: label is also not translated. 
+Remove the Immobilizer input field. It should always be marked as yes. 
+Remove the alarm field. It should always be marked as yes. 
+Remove Бр. дистанционни управления:
+Give a translation and better label for the vehicle IsRightWheel. 

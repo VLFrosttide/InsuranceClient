@@ -140,11 +140,40 @@ admin's own placement is otherwise left alone.
 | State | What the customer sees |
 | --- | --- |
 | **login** | the kiosk's own Bulins login, asked the first time (and after it is deleted in Settings or refused by the portal) - see "The kiosk's Bulins login" |
-| **start** | the landing page: the language (**Türkçe** / **English**) and the country - the complete ISO list with flags, **Turkey first and selected by default**, filterable by name (with its own X) - in the chosen language. **Continue** (`Devam`) switches to the scan screen; nothing (and no queued scan) starts while the landing page is up |
+| **start** | the landing page: the language (**Türkçe** / **English** / **Български**) and the country - the ISO list **without the EU member states and Kosovo**, with flags, **Turkey first and selected by default**, filterable by name (with its own X) - in the chosen language. **Continue** (`Devam` / `Continue` / `Продължи`) switches to the scan screen; nothing (and no queued scan) starts while the landing page is up |
 | **idle** | "Place your document on the scanner" (in the chosen language) with an animated scanner |
-| **processing** | a spinner - shown the moment `ScanWatcher` starts reading (`onBegin` -> `ScanProcessing`) and while the scan is claimed (`ScansTouchPending`) |
+| **scanning** | the same scan screen turns to "Scanning now" (in the chosen language) with a faster beam while the scanner is writing a new file (`onActivity` -> `ScanActivity`: a new or replaced file that has not settled yet); the invitation comes back if the file is removed and the **processing** screen takes over when the read starts |
+| **processing** | "Reading your document…" with the reading animation - a sheet of paper with its printed lines, a reading beam sweeping down over it and the lines lighting up one after the other - shown the moment `ScanWatcher` starts reading (`onBegin` -> `ScanProcessing`) and while the scan is claimed (`ScansTouchPending`); once the document is read the screen says "Preparing your form…" (`portalTitle` / `portalHint`) while the portal is opened |
 | **visit** | the Bulins portal, in the touch wizard (below) - it covers the kiosk page |
 | **done / error** | "Done" (policy printed) or "ask an employee"; back to the landing page after a few seconds, so the next customer chooses their own language and country |
+
+**Cancel & start over.** The customer can abandon the whole process and go back
+to the landing page at any time - after confirming. On the kiosk page a quiet
+corner button (shown on the scan screen, the reading screen and the error
+screen) opens its own dark confirmation card ("Start over?" / "No, continue" /
+"Yes, start over", in the chosen language); during a visit the portal view covers
+the page, so the touch wizard's header carries the same cancel button and draws
+the same confirmation inside its shadow root (it is hidden once the policy is
+issued). Confirming calls `AutonomousCancel` (`src/main.js`): the portal view
+closes with the `kiosk-cancelled` reason, the scan the kiosk was working on is
+dismissed (the file stays in `Scans`, its dismissal marker keeps the watcher and
+every queue from opening it again), a scan the watcher is reading right now is
+dropped when its read finishes, every scan waiting for the kiosk is dismissed
+with the process, and the kiosk page returns to its landing page (`start`). Work
+already under way (a scan claim, the portal opening) is abandoned by an epoch
+counter in the kiosk page, so it cannot land on the next customer's screen.
+
+**The scanned certificate is printed silently.** The kiosk has no worker to
+press the blue Print button in the scan window, so when the visit opens
+(`BulinsOpen` with `autonomous: true`) `PrintAutonomousScan` prints the scan's
+own paper copy for them: the picture `PrepareScanPicture` made with `ScanPreview`
+- the page turned upright, the way up from the QR code (or the OCR vote), and
+cropped to the certificate's blue outline (a picture with no outline found is
+printed as it is) - sent to the printer silently through
+`printImageDataUrl`. The print window is created hidden and never shown, so no
+window pops up in front of the kiosk. One copy per scan: a visit retried after a
+failed portal open does not print the paper again. No scan side window opens over
+the admin's screen.
 
 The landing page's language and country are kept for the visit and sent with
 `BulinsOpen` (`autoLang`, `autoCountry`); the injected wizard goes straight to
@@ -153,7 +182,11 @@ the customer's form with them (see "The touch wizard over the portal" below).
 A scan goes to the kiosk **only** while the kiosk window is open: `SetupScans`
 in `src/main.js` sends `ScanProcessing` / `ScanCaptured` to the kiosk instead of
 the dashboard, and the dashboard's own scan handlers return early when
-`isAutonomousModeEnabled()` (so no second form is opened). The visit starts
+`isAutonomousModeEnabled()` (so no second form is opened). The scanner writing a
+file is sent too (`onActivity` -> `ScanActivity`, one signal when a new or
+replaced file appears and one when it settles or is removed), so the kiosk's
+scan screen shows "Scanning now" while the scanner works, before the read's
+`ScanProcessing` takes over. The visit starts
 exactly like the dashboard's scanned walk-in
 (`WorkPage.startScannedWalkIn`): claim the scan via `ScansTouchPending`, clear
 the hand-off keys, store `bulinsVisitId` / `desktopPdfWatchSinceMs`, then
@@ -173,15 +206,19 @@ overlay's shadow root instead of the worker's bars and arrows:
 
 * **Dark touch shell** (`#autoShell`, app colour tokens): header with the step
   name (language / country / guessed portal step: client / vehicle / policy),
-  a TR / EN switch, a scrolling list of field cards, and a bottom navigation
+  a TR / EN / BG switch, a **Cancel** button (with its own confirmation card -
+  see "Cancel & start over" above; hidden once the policy is issued), a
+  scrolling list of field cards, and a bottom navigation
   bar. Its scroll areas use the same thin rounded scrollbar pills as the
   employee app (`renderer/app.css`).
 * **Language and country first, on the kiosk landing page**: the customer picks
-  the country from the **complete ISO country list** - **Turkey is first and
+  the country from the **ISO country list without the EU member states and
+  Kosovo** (`START_COUNTRY_CODES` minus `START_COUNTRY_EXCLUDED`; the portal
+  wizard's own list is untouched) - **Turkey is first and
   selected by default**, every other country follows alphabetically, every name
-  is localized in the chosen language (never left in Bulgarian), each carries
+  is localized in the chosen language, each carries
   its flag, and an input on top filters the list by name (with its own X to
-  clear) - and the language (**Türkçe** or **English**) before the scan screen
+  clear) - and the language (**Türkçe**, **English** or **Български**) before the scan screen
   (see "The customer's flow"). The choice travels with the visit
   (`autoLang` / `autoCountry` in the payload): the wizard goes **straight to the
   form** in that language, the portal's own country option is matched and written
@@ -192,9 +229,9 @@ overlay's shadow root instead of the worker's bars and arrows:
   straight to the form.
 * **The wizard's own language + country screens remain as a fallback**: a visit
   that arrives without the landing choice (a caller that does not send
-  `autoLang` / `autoCountry`) still starts with the language choice - **Türkçe**
-  or **English** - then the same country list, with a TR / EN switch in the
-  header that changes the language at any time.
+  `autoLang` / `autoCountry`) still starts with the language choice - **Türkçe**,
+  **English** or **Български** - then the same country list, with a TR / EN / BG
+  switch in the header that changes the language at any time.
 * **Proxied controls**: for each visible portal control the customer gets a big
   touch control - text/number inputs and textareas (`input.auto-input`),
   `<select>` as a large picker (`button.auto-pick` + bottom-sheet list cloned
@@ -209,8 +246,8 @@ overlay's shadow root instead of the worker's bars and arrows:
   lists stay scroll-only. A select whose options are filled in later by the
   portal (the Model list after Make changes) is re-read when its options or its
   element are replaced, and shows a "Choose make first" hint while it is still
-  empty. The portal's Bulgarian field labels are replaced with Turkish/English
-  equivalents (by the control's stable portal name or the app's target key,
+  empty. The portal's Bulgarian field labels are replaced with Turkish / English /
+  Bulgarian equivalents (by the control's stable portal name or the app's target key,
   including the declaration / GGO checkboxes). Every text input has a large **✕** on its left
   side (outside the field) that clears both the wizard input and the portal's
   input. Edits are written straight into the real portal input and dispatched
@@ -229,14 +266,61 @@ overlay's shadow root instead of the worker's bars and arrows:
 * **The overlay never flashes the portal**: the view's own unpainted
   background is dark for an autonomous visit (`WebContentsView.setBackgroundColor`),
   clicking portal Next/Next step puts a dark veil over the shell while the
-  postback runs (a same-document step swap removes it as soon as the new fields
-  are drawn), and the view preload (`renderer/bulinsViewPreload.js`) asks
+  postback runs (a same-document step swap removes it once the new fields are
+  drawn), and the view preload (`renderer/bulinsViewPreload.js`) asks
   main synchronously whether this visit is the kiosk's (`BulinsViewAutonomous`).
   If so it hides the portal's own scrollbars (`html, body { overflow: hidden }`
   inline + `scrollbar-width: none`), paints the page dark and puts a dark
   full-screen cover at the very first paint of every portal page. The overlay
   shell sits above that cover, so moving between portal pages never shows the
   real Bulins page or a white frame.
+* **No flash between steps, and values before the cards**: every portal page is
+  injected twice (dom-ready with `ready: false`, then did-finish-load with
+  `ready: true`). While the page is not ready the shell keeps its dark veil and
+  a spinner ("Preparing…", `#autoBusy`) up, so the empty cards of the first
+  injection are never shown. The visit's values are typed into the portal BEFORE
+  the step's cards are drawn (also on a same-document step swap), so the first
+  paint of a step already holds them and the navigation veil comes off only when
+  nothing is still waiting.
+* **Smooth hand-over from the reading screen to the form**:
+  - The portal view is put over the kiosk window only when its first page is
+    ready to be drawn (`attachOnReady` in `src/bulins.js`, on `dom-ready`); the
+    kiosk page keeps showing its own "Preparing your form…" screen while the
+    portal answers (a view that is already on a page - a resumed visit - attaches
+    at once; a 4 s fallback attaches it anyway and the load watchdog ends a visit
+    that never loads).
+  - Every portal page's very first paint is a dark preparing cover with a
+    spinner and the same "Preparing…" words in the kiosk's language (the view
+    preload asks main: `BulinsViewPreparing` -> `autonomousPreparingLabel()`),
+    so the time before the wizard script can run is never an empty dark page.
+  - A portal page with no controls at all - the menu / redirect hop after the
+    automatic login, before the visit opens the border form - keeps the dark veil
+    and spinner (`auto-waiting`, `state.noControlsSince`) instead of drawing an
+    empty form; a page that stays control-less for 4 s falls back to the normal
+    empty-page card, so a visit can never hide behind the spinner for ever.
+  - The wizard's header (step name, language switches, Cancel) sits above the
+    veil and the spinner (`.auto-top` z-index), so the header stays readable and
+    Cancel always works while a page loads; the step buttons stay hidden until
+    the page is ready.
+* **An empty field that still needs a value pulses its border**: when the fill
+  pass still has a value on its way (the model list loading after the make, a
+  control the portal draws late) or when the field is empty and the portal marks
+  it required / the visit holds a value for it that never arrived, the card
+  carries `auto-awaiting` (and `aria-busy="true"`): the input's / picker's border
+  pulses (`.auto-await-border`). Tapping into the field pauses the pulse
+  (`auto-await-paused`, the accent border stays) and leaving it - or closing the
+  picker / calendar - resumes the pulse while the value is still missing; a
+  value typed in (or filled) stops it. The pulse never runs while the customer
+  is inside the field.
+* **The country list opens at once, with shipped flags**: the ~200 country names
+  are looked up through `Intl.DisplayNames` once and cached (both in the wizard
+  and on the kiosk landing page) and the flag pictures ship with the app
+  (`renderer/flags/<cc>.png`, no network): the kiosk page (a local file) loads
+  them as `../flags/<cc>.png`, while the wizard, injected into the remote Bulins
+  page, asks for `flag://w80/<cc>.png` - a privileged, secure scheme that
+  bypasses the page's CSP, served from the app folder by `ServeFlag` in
+  `src/main.js` (only `<cc>.png` is served). Flags load lazily, and the landing
+  page redraws its filtered list once the typing pauses.
 * **Login page**: while the portal signs in automatically the wizard shows a
   "Preparing…" screen, never the login form.
 * **Saved page**: the wizard hides the worker's "Mark as completed" banner and
@@ -310,14 +394,14 @@ spinner:
 | `src/autonomous.js` | Electron-free helpers: display picking, kiosk bounds, the settings file |
 | `src/autonomousCredentials.js` | the kiosk's own Bulins login (safeStorage-encrypted, no expiry) |
 | `src/main.js` | the settings and login IPC, the admin-session gate (`AutonomousSetAdmin`, `autonomousAdmin`), the kiosk window (+ F12, display changes, close = mode off), scan routing, `BulinsHostWindow`, the auto-save hand-off |
-| `src/scans.js` | the `onBegin` hook (the read is starting) |
+| `src/scans.js` | the `onActivity` hook (the scanner is writing a file) and the `onBegin` hook (the read is starting) |
 | `src/bulins.js` | the host window per visit, the F12 callback, `maybeAutoComplete`, the kiosk's own login for autonomous visits |
 | `src/bulinsFields.js` | `autonomous` in the payload and the injected touch wizard (shell, language and country screens, proxied fields, nav, saved screen) |
-| `renderer/Autonomous/` | the kiosk page (login / start landing / idle / processing / done / error) and its walk-in start + hand-off |
+| `renderer/Autonomous/` | the kiosk page (login / start landing / idle / scanning / processing / done / error) and its walk-in start + hand-off |
 | `renderer/bulinsViewPreload.js` | the view bridge and the kiosk's first-paint cover (no flash of the real portal between pages) |
 | `renderer/common.js` | the setting helpers (`isAutonomousModeEnabled` - admin accounts only, display id) and the EN/BG strings |
 | `renderer/WorkPage/WorkPage.js` | the admin-only Settings card (switch, monitor picker, saved kiosk login + delete), `syncAutonomousMode` (tells main the account role), the scan / Bulins handlers standing aside while the mode is on |
-| `renderer/preload.js` | the bridge (`Autonomous*`, `AutonomousSetAdmin`, `OnAutonomousSettings`, `OnAutonomousCredentialsChanged`, `OnScanProcessing`) |
+| `renderer/preload.js` | the bridge (`Autonomous*`, `AutonomousSetAdmin`, `AutonomousCancel`, `OnAutonomousSettings`, `OnAutonomousCredentialsChanged`, `OnScanProcessing`, `OnScanActivity`) |
 
 ## Tests
 

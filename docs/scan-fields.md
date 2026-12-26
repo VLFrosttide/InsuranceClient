@@ -114,7 +114,8 @@ worker fills the field in.
 | `(A) PLAKA` | groups joined; Turkish shape `dd L{1,3} d{2,5}` first, else any 6-9 letters+digits; a leading `I` before a digit tried as `1` | `35 GD 3795` -> `35GD3795`, `16.JEY54` -> `16JEY54` |
 | `(B) İLK TESCİL TARİHİ` | first `dd?[-/.]mm?[-/.]yyyy` with a real day, month and year -> `dd-mm-yyyy` | `11 20-07-2010` -> `20-07-2010` |
 | `(Y.2) TESCİL SIRA NO` | one 10-20 digit run | `il 202007171346208102` -> `202007171346208102` |
-| `(E) ŞASE NO` | the 17-character VIN (O read as 0, I/Q as 1); one token or groups | `VFIKW98C5S4872176` -> `VF1KW98C5S4872176` |
+| `(E) ŞASE NO` | the 17-character VIN (O read as 0, I/Q as 1) carrying at least one letter; one token or groups | `VFIKW98C5S4872176` -> `VF1KW98C5S4872176` |
+| | *a run of digits alone is never a VIN* (`(Y.2)` 10-20 digits) | `201006071536465691` -> `` |
 | `(S.1) KOLTUK SAYISI` | last one/two-digit token (1-20) | `(S.l) KOLTUK SAYISI 5` -> `5` |
 | `(P.1) SİLİNDİR HACMİ` | 3-5 digit token (300-8000) | `(P.I)S K 1461` -> `1461` |
 | `(P.2) MOTOR GÜCÜ` | first 2-3 digit number (30-500), a date dropped first | `G CU 55.1 kW` -> `55` |

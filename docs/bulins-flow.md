@@ -105,7 +105,8 @@ the card again - an email card cannot be clicked twice, it is already claimed.
   button goes straight to the portal. The claim/lease stays with the page
   throughout. The picker is the attachment list itself: clicking a picture
   chooses it (accent outline) and opens its viewer. The **blue Print button that
-  already exists in the viewer** prints the picture (opening its print window),
+  already exists in the viewer** prints the picture silently (the print window
+  stays hidden, so nothing pops up in front of the app),
   marks it as the certificate (✓) and opens Bulins. The certificate step adds no
   other print button; the panel keeps only "Open without printing" and "Fill it
   in myself".
@@ -375,6 +376,17 @@ form.
   the fill pass is repeated a few times (never for ever) until the late fields
   exist. The alarm is the one select whose portal default `Да` may be replaced
   by a `Не` from the request.
+* **A named control is that field's own box.** The portal names its controls
+  (`vehicle.dkn`, `vehicle.RegistrationNumber`, `vehicle.rama`, …), so a control
+  with a known name is filled before any control matched by printed label - and
+  only by the field its name says. A printed cell holding several controls
+  (a shared table cell or form row) gives none of them the neighbour's label:
+  before this the Registration certificate no. (`Номер на свидетелство за
+  регистрация на МПС:`) longer keyword claimed the VIN box (`Рама:`) whenever
+  the shared cell came first, and the VIN showed the certificate number. A
+  control whose cell is shared and that has no name is left empty instead of
+  being guessed. The scan side has the same rule: a pure-digit run is never a
+  VIN (`cleanVin` needs at least one letter).
 * **A value that looks wrong is not thrown away.** A VIN that is not 17
   characters is still typed in (retyping it is the work this flow removes) and
   outlined in orange: an outline, never a filled background.
@@ -389,16 +401,10 @@ form.
   once and their sync is bound again on every injection (dom-ready carries
   `ready:false`, did-finish-load `ready:true`), so the first injection's
   `ready:false` never keeps them hidden on a finished page.
-* **Every date field gets its own calendar.** The portal's own calendar never
-  opens inside the view, so the policy's dates - the contract's start/end, the
-  first-registration date, the ДКН dates - each get a small 📅 button in the
-  overlay (shadow DOM, hidden from the portal's styles): it opens a dd.mm.yyyy
-  calendar (Monday first, month arrows, Today / Clear) and writes the picked
-  day into the portal's input in the portal's own format (dd.mm.yyyy, or the
-  separator the field already shows). The pick is marked as the worker's own
-  edit (`data-insurance-worker-edited`) and remembered for the visit, so a fill
-  pass, a redraw or a page move never overwrites it. The kiosk wizard draws the
-  same calendar on its date cards.
+* **The portal's own date fields are used as they are.** No calendar is drawn
+  into the employee's page: the portal's date inputs and its own calendar stay
+  untouched. The kiosk wizard keeps its own calendar on its date cards (see
+  `docs/autonomous-mode.md`).
 * **The info panel is a walk-in's, and it folds.** A walk-in started with
   **"+ Add insurance"** keeps the panel in the page, folded - "Show info" opens
   it. A **scan** shows only compact fill, clear and certificate controls. Source
@@ -496,10 +502,13 @@ manual review. The client does not export raw OCR to the Desktop.
 ## Autonomous mode (kiosk on a second monitor)
 
 An admin can turn on **Autonomous mode** in the Settings tab: a kiosk window on
-a second monitor runs a scanned walk-in by itself - the scan shows a loading
-animation, the portal opens in a dark touch wizard over the kiosk window, filled
-from the OCR, the customer confirms the details with big Back / Next / Issue
-buttons, and the policy is downloaded, printed and saved with no worker (the
+a second monitor runs a scanned walk-in by itself - the scan shows a reading
+animation (a document with its lines lighting up under a reading beam), the
+scan's own paper copy is printed silently (the upright picture cropped to the
+certificate's blue outline), the portal opens in a dark touch wizard over the
+kiosk window, filled from the OCR, the customer confirms the details with big
+Back / Next / Issue buttons - or cancels the whole process and starts over, after
+confirming - and the policy is downloaded, printed and saved with no worker (the
 visit completes itself once both PDFs are here). The dashboard's own scan and
 Bulins handling stands aside while the mode is on. See
 `docs/autonomous-mode.md`.

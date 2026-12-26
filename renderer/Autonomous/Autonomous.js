@@ -4,9 +4,9 @@
 //
 // Runs the walk-in insurance for a customer with no worker involved:
 //
-//   start       the landing page: language (Türkçe / English) and country
-//               (Turkey first and selected by default); Continue switches to
-//               the scan screen
+//   start       the landing page: language (Türkçe / English / Български) and
+//               country (Turkey first and selected by default); Continue
+//               switches to the scan screen
 //   idle        "place your document on the scanner"
 //   processing  a scan arrived and the OCR is running (ScanProcessing /
 //               ScanCaptured from main); a loading animation is shown
@@ -30,6 +30,7 @@ const ScreenIds = {
   done: "DoneScreen",
   error: "ErrorScreen",
 };
+const IdleScreen = document.getElementById("IdleScreen");
 const IdleTitle = document.getElementById("IdleTitle");
 const IdleHint = document.getElementById("IdleHint");
 const ProcessingTitle = document.getElementById("ProcessingTitle");
@@ -49,6 +50,7 @@ const StartHint = document.getElementById("StartHint");
 const StartLangLabel = document.getElementById("StartLangLabel");
 const StartLangTr = document.getElementById("StartLangTr");
 const StartLangEn = document.getElementById("StartLangEn");
+const StartLangBg = document.getElementById("StartLangBg");
 const StartCountryTitle = document.getElementById("StartCountryTitle");
 const StartCountryHint = document.getElementById("StartCountryHint");
 const StartCountrySearch = document.getElementById("StartCountrySearch");
@@ -56,11 +58,19 @@ const StartCountryClear = document.getElementById("StartCountryClear");
 const StartCountryList = document.getElementById("StartCountryList");
 const StartContinue = document.getElementById("StartContinue");
 const StartBrand = document.getElementById("StartBrand");
+const CancelButton = document.getElementById("CancelButton");
+const CancelButtonText = document.getElementById("CancelButtonText");
+const CancelConfirm = document.getElementById("CancelConfirm");
+const CancelConfirmTitle = document.getElementById("CancelConfirmTitle");
+const CancelConfirmHint = document.getElementById("CancelConfirmHint");
+const CancelKeep = document.getElementById("CancelKeep");
+const CancelYes = document.getElementById("CancelYes");
 
 // The landing page's words and the scan screens follow the language the
-// customer picks on the landing page (Türkçe or English - the same two the
-// portal wizard speaks). The landing page's own title is in the selected
-// language, with a big "Türkçe" / "English" choice right below it.
+// customer picks on the landing page (Türkçe, English or Български - the same
+// three the portal wizard speaks). The landing page's own title is in the
+// selected language, with a big "Türkçe" / "English" / "Български" choice
+// right below it.
 const START_TEXT = {
   tr: {
     title: "Dil ve Ülke Seçimi",
@@ -86,32 +96,84 @@ const START_TEXT = {
     start: "Continue",
     brand: "Border insurance · Self-service",
   },
+  bg: {
+    title: "Избор на език и държава",
+    hint: "Изберете език и държава, след което сканирайте документа си.",
+    langLabel: "Език",
+    countryTitle: "Държава",
+    countryHint: "По подразбиране е избрана Турция",
+    countrySearch: "Търсене на държава...",
+    clear: "Изчисти",
+    noCountry: "Няма намерена държава",
+    start: "Продължи",
+    brand: "Гранична застраховка · Самообслужване",
+  },
 };
 
 const SCREEN_TEXT = {
   tr: {
     idleTitle: "Belgeyi tarayıcıya yerleştirin",
     idleHint: "Araç tescil belgesini tarayıcıya koyun.",
+    scanningTitle: "Belge taranıyor…",
+    scanningHint: "Lütfen bekleyin, belge taranıyor.",
     processingTitle: "Belge okunuyor…",
     processingHint: "Lütfen birkaç saniye bekleyin.",
+    portalTitle: "Form hazırlanıyor…",
+    portalHint: "Lütfen birkaç saniye bekleyin.",
     doneTitle: "Tamamlandı!",
     doneHint: "Poliçeniz yazdırılıyor. Lütfen belgelerinizi alın.",
     errorTitle: "Lütfen bir görevliye başvurun",
     errorHint: "Belge otomatik olarak işlenemedi.",
     unreadableTitle: "Belge okunamadı",
     unreadableHint: "Lütfen bir görevliye başvurun.",
+    cancel: "Vazgeç ve baştan başla",
+    cancelTitle: "Baştan başlamak istiyor musunuz?",
+    cancelHint: "İşlem iptal edilecek ve ilk ekrana dönülecek.",
+    cancelKeep: "Hayır, devam et",
+    cancelYes: "Evet, baştan başla",
   },
   en: {
     idleTitle: "Place your document on the scanner",
     idleHint: "Put your vehicle registration certificate on the scanner.",
+    scanningTitle: "Scanning now…",
+    scanningHint: "Please wait, your document is being scanned.",
     processingTitle: "Reading your document…",
     processingHint: "Please wait a few seconds.",
+    portalTitle: "Preparing your form…",
+    portalHint: "Please wait a few seconds.",
     doneTitle: "Done!",
     doneHint: "Your policy is being printed. Please take your documents.",
     errorTitle: "Please ask an employee at the desk",
     errorHint: "The document could not be processed automatically.",
     unreadableTitle: "The document could not be read",
     unreadableHint: "Please ask an employee at the desk.",
+    cancel: "Cancel & start over",
+    cancelTitle: "Start over?",
+    cancelHint:
+      "The current process will be cancelled and you will return to the first screen.",
+    cancelKeep: "No, continue",
+    cancelYes: "Yes, start over",
+  },
+  bg: {
+    idleTitle: "Поставете документа на скенера",
+    idleHint: "Поставете свидетелството за регистрация на МПС на скенера.",
+    scanningTitle: "Документът се сканира…",
+    scanningHint: "Моля, изчакайте, документът се сканира.",
+    processingTitle: "Документът се разчита…",
+    processingHint: "Моля, изчакайте няколко секунди.",
+    portalTitle: "Формулярът се подготвя…",
+    portalHint: "Моля, изчакайте няколко секунди.",
+    doneTitle: "Готово!",
+    doneHint: "Полицата ви се отпечатва. Моля, вземете документите си.",
+    errorTitle: "Моля, обърнете се към служител",
+    errorHint: "Документът не можа да бъде обработен автоматично.",
+    unreadableTitle: "Документът не можа да бъде прочетен",
+    unreadableHint: "Моля, обърнете се към служител.",
+    cancel: "Отказ и отначало",
+    cancelTitle: "Да започнем ли отначало?",
+    cancelHint: "Текущият процес ще бъде отменен и ще се върнете към първия екран.",
+    cancelKeep: "Не, продължи",
+    cancelYes: "Да, отначало",
   },
 };
 
@@ -138,26 +200,39 @@ const LOGIN_TEXT = {
 // on the customer's form; while the landing page is up no scan is started.
 const landingState = { lang: "tr", country: "TR" };
 let startChoice = null;
-// The complete ISO country list, the same one the portal wizard offers: Turkey
-// first and selected by default, every other country alphabetical in the
-// chosen language, every name localized (never Bulgarian), every row flagged.
+// The kiosk's three languages; anything else falls back to Turkish, the
+// default the landing page opens on.
+function normalizeKioskLang(value) {
+  return value === "en" || value === "bg" ? value : "tr";
+}
+// The kiosk offers the ISO country list the portal wizard offers, **minus the
+// European Union (its 27 member states) and Kosovo**: those are not offered on
+// the landing page. Turkey first and selected by default, every other country
+// alphabetical in the chosen language, every name localized in that language,
+// every row flagged.
+const START_COUNTRY_EXCLUDED = (
+  "AT BE BG CY CZ DE DK EE ES FI FR GR HR HU IE IT LT LU LV MT NL PL PT RO SE SI SK XK"
+).split(" ");
 const START_COUNTRY_CODES = (
   "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS XK YE YT ZA ZM ZW"
-).split(" ");
+)
+  .split(" ")
+  .filter((code) => START_COUNTRY_EXCLUDED.indexOf(code) === -1);
 const START_COUNTRY_FIX = {
-  TR: { tr: "Türkiye", en: "Turkey" },
-  GB: { tr: "Birleşik Krallık", en: "United Kingdom" },
-  US: { tr: "Amerika Birleşik Devletleri", en: "United States" },
+  TR: { tr: "Türkiye", en: "Turkey", bg: "Турция" },
+  GB: { tr: "Birleşik Krallık", en: "United Kingdom", bg: "Обединено кралство" },
+  US: {
+    tr: "Amerika Birleşik Devletleri",
+    en: "United States",
+    bg: "Съединени американски щати",
+  },
 };
 const START_COUNTRY_ALIASES = {
   TR: ["turkiye", "turkey", "турция", "turkiye cumhuriyeti"],
   US: ["usa", "us", "united states", "amerika", "abd", "сащ", "сша"],
   GB: ["uk", "united kingdom", "great britain", "england", "britain", "великобритания", "англия"],
-  NL: ["holland", "holanda", "hollanda", "холандия", "нидерландия"],
   AE: ["uae", "united arab emirates", "bae", "oae", "оае"],
-  CZ: ["czech republic", "czechia", "чехия", "чешка"],
   MK: ["macedonia", "north macedonia", "makedonya", "kuzey makedonya", "македония"],
-  XK: ["kosovo", "kosova", "косово"],
   RU: ["russia", "russian federation", "rusya", "русия", "руска федерация"],
   KR: ["south korea", "korea", "güney kore", "южна корея"],
   KP: ["north korea", "kuzey kore", "северна корея"],
@@ -178,12 +253,14 @@ const START_COUNTRY_ALIASES = {
   BO: ["bolivia", "боливия"],
   VE: ["venezuela", "венецуела"],
   TZ: ["tanzania", "танзания"],
-  CY: ["cyprus", "кипър", "kibris"],
   SA: ["saudi arabia", "саудитска арабия"],
   PS: ["palestine", "палестина"],
   TW: ["taiwan", "тайван"],
 };
 const startDisplayNames = {};
+// Country names are looked up once (Intl.DisplayNames is slow) so the landing
+// page's ~200-row country list opens and filters at once.
+const startCountryNames = {};
 let startCountryOrder = [];
 let startCountrySort = "";
 
@@ -203,24 +280,31 @@ function startFold(value) {
 }
 
 function startCountryName(code, lang) {
-  const key = lang === "tr" ? "tr" : "en";
+  const key = lang === "tr" ? "tr" : lang === "bg" ? "bg" : "en";
+  const cacheKey = key + ":" + code;
+  if (startCountryNames[cacheKey]) return startCountryNames[cacheKey];
   const fixed = START_COUNTRY_FIX[code];
-  if (fixed && fixed[key]) return fixed[key];
+  if (fixed && fixed[key]) {
+    startCountryNames[cacheKey] = fixed[key];
+    return fixed[key];
+  }
+  let found = "";
   try {
     if (typeof Intl !== "undefined" && Intl.DisplayNames) {
       if (!startDisplayNames[key]) {
         startDisplayNames[key] = new Intl.DisplayNames([key], { type: "region" });
       }
       const name = startDisplayNames[key].of(code);
-      if (name && name !== code) return String(name);
+      if (name && name !== code) found = String(name);
     }
   } catch (err) {}
-  if (key !== "en") return startCountryName(code, "en");
-  return code;
+  if (!found) found = key !== "en" ? startCountryName(code, "en") : code;
+  startCountryNames[cacheKey] = found;
+  return found;
 }
 
 function startCountryItems() {
-  const lang = landingState.lang === "en" ? "en" : "tr";
+  const lang = normalizeKioskLang(landingState.lang);
   if (startCountrySort !== lang) {
     startCountryOrder = START_COUNTRY_CODES.slice().sort((a, b) => {
       if (a === "TR" && b !== "TR") return -1;
@@ -238,7 +322,7 @@ function startCountryItems() {
 
 function renderStartCountries() {
   if (!StartCountryList) return;
-  const lang = landingState.lang === "en" ? "en" : "tr";
+  const lang = normalizeKioskLang(landingState.lang);
   const query = startFold(StartCountrySearch ? StartCountrySearch.value : "");
   const list = StartCountryList;
   const scrollTop = list.scrollTop || 0;
@@ -249,8 +333,9 @@ function renderStartCountries() {
     if (query) {
       const en = startCountryName(code, "en");
       const tr = startCountryName(code, "tr");
+      const bg = startCountryName(code, "bg");
       const aliases = (START_COUNTRY_ALIASES[code] || []).join(" ");
-      const hay = startFold([name, en, tr, code, aliases].join(" "));
+      const hay = startFold([name, en, tr, bg, code, aliases].join(" "));
       if (hay.indexOf(query) === -1) continue;
     }
     const row = document.createElement("button");
@@ -260,10 +345,11 @@ function renderStartCountries() {
     const flag = document.createElement("img");
     flag.className = "kiosk-country-flag";
     flag.alt = code;
-    flag.setAttribute(
-      "src",
-      "https://flagcdn.com/w80/" + code.toLowerCase() + ".png"
-    );
+    flag.setAttribute("loading", "lazy");
+    flag.setAttribute("decoding", "async");
+    // The flag pictures ship with the app (renderer/flags/<cc>.png): the page is
+    // a local file, so a relative path loads them with no network at all.
+    flag.setAttribute("src", "../flags/" + code.toLowerCase() + ".png");
     row.appendChild(flag);
     const label = document.createElement("span");
     label.className = "kiosk-country-name";
@@ -286,13 +372,14 @@ function renderStartCountries() {
 }
 
 function renderStartScreen() {
-  const lang = landingState.lang === "en" ? "en" : "tr";
+  const lang = normalizeKioskLang(landingState.lang);
   const text = START_TEXT[lang] || START_TEXT.tr;
   if (StartTitle) StartTitle.textContent = text.title;
   if (StartHint) StartHint.textContent = text.hint;
   if (StartLangLabel) StartLangLabel.textContent = text.langLabel;
   if (StartLangTr) StartLangTr.classList.toggle("selected", lang === "tr");
   if (StartLangEn) StartLangEn.classList.toggle("selected", lang === "en");
+  if (StartLangBg) StartLangBg.classList.toggle("selected", lang === "bg");
   if (StartCountryTitle) StartCountryTitle.textContent = text.countryTitle;
   if (StartCountryHint) StartCountryHint.textContent = text.countryHint;
   if (StartCountrySearch) {
@@ -308,7 +395,7 @@ function renderStartScreen() {
 }
 
 function chooseLandingLang(lang) {
-  landingState.lang = lang === "en" ? "en" : "tr";
+  landingState.lang = normalizeKioskLang(lang);
   renderStartScreen();
 }
 
@@ -316,7 +403,7 @@ function chooseLandingLang(lang) {
 // waiting scan may start, carrying the chosen language and country with it.
 function confirmLanding() {
   startChoice = {
-    lang: landingState.lang === "en" ? "en" : "tr",
+    lang: normalizeKioskLang(landingState.lang),
     country: landingState.country || "TR",
   };
   klog(`landing: lang=${startChoice.lang} country=${startChoice.country}`);
@@ -325,13 +412,91 @@ function confirmLanding() {
 }
 
 function kioskLang() {
-  if (startChoice && startChoice.lang === "en") return "en";
-  return landingState.lang === "en" ? "en" : "tr";
+  if (startChoice && startChoice.lang) return normalizeKioskLang(startChoice.lang);
+  return normalizeKioskLang(landingState.lang);
 }
 
 function kioskText(key) {
   const table = SCREEN_TEXT[kioskLang()] || SCREEN_TEXT.en;
   return table[key] || SCREEN_TEXT.en[key] || "";
+}
+
+// ---------------------------------------------------------------------------
+// Cancel the whole process and start over
+// ---------------------------------------------------------------------------
+// The customer can abandon everything (the scan screen, the reading screen, the
+// error screen) and go back to the landing page - after confirming, in the
+// language they picked. During a visit the portal view covers this page: the
+// touch wizard draws its own cancel button and its own confirmation, and both
+// end in the same AutonomousCancel call in main (the portal view closes, the
+// scan is dismissed and a read still running is dropped). `flowEpoch` marks
+// the work already under way (a claim, the portal opening) as stale: it aborts
+// itself instead of landing on the new customer's screen.
+let flowEpoch = 0;
+
+function renderCancelControls() {
+  if (CancelButtonText) CancelButtonText.textContent = kioskText("cancel");
+  if (CancelButton) CancelButton.setAttribute("aria-label", kioskText("cancel"));
+  if (CancelConfirmTitle) CancelConfirmTitle.textContent = kioskText("cancelTitle");
+  if (CancelConfirmHint) CancelConfirmHint.textContent = kioskText("cancelHint");
+  if (CancelKeep) CancelKeep.textContent = kioskText("cancelKeep");
+  if (CancelYes) CancelYes.textContent = kioskText("cancelYes");
+}
+
+// The cancel control is only offered while a customer's process is running:
+// on the scan screen, while the document is read, and on the error screen
+// (instead of waiting for the reset timer).
+function cancelAvailable() {
+  const state = Kiosk.dataset.state;
+  return state === "idle" || state === "processing" || state === "error";
+}
+
+function openCancelConfirm() {
+  renderCancelControls();
+  if (CancelConfirm) CancelConfirm.classList.remove("hidden");
+}
+
+function closeCancelConfirm() {
+  if (CancelConfirm) CancelConfirm.classList.add("hidden");
+}
+
+// Everything the cancelled customer had under way is dropped and the kiosk
+// starts over on its landing page, so the next customer picks their own
+// language and country.
+function resetKioskFlow() {
+  if (resetTimer) {
+    clearTimeout(resetTimer);
+    resetTimer = null;
+  }
+  visit = null;
+  busy = false;
+  handoffDone = false;
+  startChoice = null;
+  closeCancelConfirm();
+  clearWalkInHandoff();
+  try {
+    localStorage.removeItem("bulinsVisitId");
+    localStorage.removeItem("desktopPdfWatchSinceMs");
+  } catch (err) {}
+  setState(credentialsReady() ? "start" : "login");
+}
+
+// The customer confirmed the cancel: main closes the portal view, dismisses
+// the scan the kiosk was working on (a read still running is dropped when it
+// finishes) and the kiosk returns to its landing page.
+async function cancelWholeProcess() {
+  flowEpoch += 1;
+  closeCancelConfirm();
+  klog("customer cancelled the process; starting over.");
+  try {
+    const bridge = window.bridge || {};
+    if (typeof bridge.AutonomousCancel === "function") {
+      await bridge.AutonomousCancel();
+    }
+  } catch (err) {
+    console.warn("[Autonomous] the cancel request failed:", err);
+  }
+  resetKioskFlow();
 }
 
 // How long the Done / Error screens stay before the kiosk returns to the
@@ -392,12 +557,53 @@ const LOGIN_KB_ROWS = {
   ],
 };
 
+// The scanner is writing a new file right now (ScanActivity from main): the
+// scan screen swaps the invitation for the "scanning now" animation until the
+// file settles (the processing screen takes over when the read starts).
+// `scannerBusyAt` stamps the last signal, so a lost message cannot leave the
+// animation up for ever.
+let scannerBusy = false;
+let scannerBusyAt = 0;
+const SCANNER_BUSY_TIMEOUT_MS = 2 * 60 * 1000;
+
+// Draw the scan screen: the invitation, or "scanning now" while the scanner
+// is writing a document.
+function renderIdleScreen() {
+  if (!IdleScreen) return;
+  const scanning =
+    scannerBusy && Date.now() - scannerBusyAt < SCANNER_BUSY_TIMEOUT_MS;
+  if (!scanning) scannerBusy = false;
+  IdleScreen.classList.toggle("scanning", scanning);
+  if (IdleTitle) {
+    IdleTitle.textContent = kioskText(scanning ? "scanningTitle" : "idleTitle");
+  }
+  if (IdleHint) {
+    IdleHint.textContent = kioskText(scanning ? "scanningHint" : "idleHint");
+  }
+}
+
+// ScanActivity from main: true while the scanner writes a new scan, false when
+// the file settled (or was removed). The state is remembered even on the
+// landing page (Continue mid-scan shows "scanning now" at once); only the scan
+// screen draws it - the login and the visit screens keep their own state.
+function applyScanActivity(info) {
+  scannerBusy = info && info.scanning === true;
+  scannerBusyAt = scannerBusy ? Date.now() : 0;
+  if (Kiosk.dataset.state === "idle" && startChoice && !visit) renderIdleScreen();
+}
+
 function setState(state, title, hint) {
   const target = ScreenIds[state] ? state : "start";
   if (target === "processing" && Kiosk.dataset.state !== "processing") {
     processingSince = Date.now();
   }
   Kiosk.dataset.state = target;
+  renderCancelControls();
+  // The confirmation belongs to the running process: a screen without the
+  // cancel control (the landing page, done, login) never keeps it open.
+  if (target !== "idle" && target !== "processing" && target !== "error") {
+    closeCancelConfirm();
+  }
   for (const [name, id] of Object.entries(ScreenIds)) {
     const node = document.getElementById(id);
     if (!node) continue;
@@ -406,8 +612,7 @@ function setState(state, title, hint) {
   if (target === "start") {
     renderStartScreen();
   } else if (target === "idle") {
-    IdleTitle.textContent = kioskText("idleTitle");
-    IdleHint.textContent = kioskText("idleHint");
+    renderIdleScreen();
   } else if (target === "processing") {
     ProcessingTitle.textContent = title || kioskText("processingTitle");
     ProcessingHint.textContent = hint || kioskText("processingHint");
@@ -731,6 +936,7 @@ async function handleScan(scan) {
     return;
   }
   const choice = startChoice;
+  const epoch = flowEpoch;
   busy = true;
   try {
     if (scan.unreadable === true) {
@@ -738,7 +944,11 @@ async function handleScan(scan) {
       setState("error", kioskText("unreadableTitle"), kioskText("unreadableHint"));
       return;
     }
-    setState("processing");
+    // The document is read; the portal is opened now and its first page loaded
+    // before the view is put over the kiosk window (attachOnReady): the reading
+    // screen says "Preparing your form…" until the view takes over with its
+    // preparing cover, so the hand-over never shows an empty page.
+    setState("processing", kioskText("portalTitle"), kioskText("portalHint"));
     const visitId = scan.visitId || newVisitId();
     const username = localStorage.getItem("username") || "";
     const branch = localStorage.getItem("branch") || "";
@@ -754,6 +964,12 @@ async function handleScan(scan) {
         branch,
         recover: scan.state === "issued",
       });
+      if (epoch !== flowEpoch) {
+        // The customer cancelled while the scan was being claimed: main has
+        // already dismissed it and the kiosk has started over.
+        klog(`scan ${scan.id}: cancelled while claiming.`);
+        return;
+      }
       if (!claim || !claim.ok) {
         klog(`scan ${scan.id}: claim refused.`);
         setState("error");
@@ -790,6 +1006,11 @@ async function handleScan(scan) {
     } catch (err) {
       started = { ok: false, error: String((err && err.message) || err) };
     }
+    if (epoch !== flowEpoch) {
+      // Cancelled while the portal was opening: main closed the visit.
+      klog(`visit ${visitId}: cancelled while the portal was opening.`);
+      return;
+    }
     if (started && started.ok) {
       klog(`visit ${visitId}: portal view opened.`);
       pricingPromise.then((pricing) => {
@@ -806,7 +1027,9 @@ async function handleScan(scan) {
       setState("error");
     }
   } finally {
-    busy = false;
+    // A cancelled flow already dropped `busy` (resetKioskFlow); a new scan may
+    // be running by now, so a stale claim must not clear its busy flag.
+    if (epoch === flowEpoch) busy = false;
   }
 }
 // The portal visit ended. A completed visit hands the policy to the auto-save
@@ -820,6 +1043,13 @@ function handleBulinsClosed(context) {
   klog(
     `visit closed: reason=${context.reason || "?"} completed=${context.completed === true} issued=${context.issued === true}`
   );
+  if (context.reason === "kiosk-cancelled") {
+    // The customer cancelled the whole process (from the wizard's own cancel
+    // button): back to the landing page for the next customer.
+    klog("visit cancelled by the customer; starting over.");
+    resetKioskFlow();
+    return;
+  }
   if (context.reason === "login-failed" || context.reason === "login-required") {
     // Bulins refused the saved login (or there was none): the kiosk asks for it
     // again (main sends the credentials change too). The saved pair itself is
@@ -965,8 +1195,19 @@ function initKiosk() {
   if (StartLangEn) {
     StartLangEn.addEventListener("click", () => chooseLandingLang("en"));
   }
+  if (StartLangBg) {
+    StartLangBg.addEventListener("click", () => chooseLandingLang("bg"));
+  }
   if (StartCountrySearch) {
-    StartCountrySearch.addEventListener("input", () => renderStartCountries());
+    // The list is ~200 rows with a flag each: redraw it once the typing pauses.
+    let startCountrySearchTimer = null;
+    StartCountrySearch.addEventListener("input", () => {
+      if (startCountrySearchTimer) clearTimeout(startCountrySearchTimer);
+      startCountrySearchTimer = setTimeout(() => {
+        startCountrySearchTimer = null;
+        renderStartCountries();
+      }, 120);
+    });
   }
   if (StartCountryClear) {
     StartCountryClear.addEventListener("click", () => {
@@ -980,6 +1221,24 @@ function initKiosk() {
   if (StartContinue) {
     StartContinue.addEventListener("click", () => confirmLanding());
   }
+  // Cancel and start over: the corner button asks first, in the customer's
+  // language, and only confirms when "Yes" is tapped.
+  if (CancelButton) {
+    CancelButton.addEventListener("click", () => {
+      if (cancelAvailable()) openCancelConfirm();
+    });
+  }
+  if (CancelKeep) {
+    CancelKeep.addEventListener("click", () => closeCancelConfirm());
+  }
+  if (CancelYes) {
+    CancelYes.addEventListener("click", () => void cancelWholeProcess());
+  }
+  if (CancelConfirm) {
+    CancelConfirm.addEventListener("click", (event) => {
+      if (event && event.target === CancelConfirm) closeCancelConfirm();
+    });
+  }
 
   const bridge = window.bridge || {};
   if (typeof bridge.OnScanProcessing === "function") {
@@ -988,6 +1247,9 @@ function initKiosk() {
         setState("processing");
       }
     });
+  }
+  if (typeof bridge.OnScanActivity === "function") {
+    bridge.OnScanActivity((info) => applyScanActivity(info));
   }
   if (typeof bridge.OnScanCaptured === "function") {
     bridge.OnScanCaptured((scan) => {
@@ -1061,6 +1323,13 @@ function initKiosk() {
       return;
     }
     const state = Kiosk.dataset.state;
+    // A "scanning now" that was never ended (a lost activity message) must not
+    // stay up for ever: fall back to the invitation.
+    if (state === "idle" && scannerBusy && Date.now() - scannerBusyAt >= SCANNER_BUSY_TIMEOUT_MS) {
+      scannerBusy = false;
+      scannerBusyAt = 0;
+      renderIdleScreen();
+    }
     if (state === "idle" || state === "processing") void checkPendingScans();
   }, 4000);
 }

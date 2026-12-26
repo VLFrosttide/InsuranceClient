@@ -184,6 +184,56 @@ setTimeout(() => {
     watcher.stop();
   });
 
+  await check("a scan being written is reported as the scanner working", async () => {
+    const dir = tmpDir();
+    const events = [];
+    const { watcher, calls } = makeWatcher(dir, {
+      settleMs: 120,
+      onActivity: (info) => events.push(`activity:${info.scanning}:${info.name}`),
+      onBegin: (info) => events.push(`begin:${info.name}`),
+    });
+    watcher.start();
+    const fd = fs.openSync(path.join(dir, "live.jpg"), "w");
+    fs.writeSync(fd, "x".repeat(500));
+    await until(() => events.length > 0, 3000, "the scanner activity signal");
+    eq(events[0], "activity:true:live.jpg", "the scanner working is reported as it starts");
+    for (let i = 0; i < 4; i++) {
+      await sleep(40);
+      fs.writeSync(fd, "x".repeat(500));
+    }
+    eq(
+      events.filter((event) => event.startsWith("activity:")).length,
+      1,
+      "one signal while the file keeps growing"
+    );
+    fs.closeSync(fd);
+    await until(() => calls.length === 1, 5000, "OCR of the finished scan");
+    await until(() => events.includes("activity:false:live.jpg"), 2000, "the end of the activity");
+    eq(
+      events.slice(0, 3),
+      ["activity:true:live.jpg", "activity:false:live.jpg", "begin:live.jpg"],
+      "the scanner signal ends before the read starts"
+    );
+    watcher.stop();
+  });
+
+  await check("a scan removed while being written ends the scanner activity", async () => {
+    const dir = tmpDir();
+    const events = [];
+    const { watcher, calls } = makeWatcher(dir, {
+      settleMs: 100,
+      onActivity: (info) => events.push(info.scanning),
+    });
+    watcher.start();
+    const file = path.join(dir, "gone.jpg");
+    fs.writeFileSync(file, "x".repeat(100));
+    await until(() => events.length === 1 && events[0] === true, 3000, "the scan starting");
+    fs.unlinkSync(file);
+    await until(() => events.includes(false), 3000, "the activity ending");
+    eq(calls.length, 0, "a removed scan is never read");
+    watcher.stop();
+  });
+
   await check("a scan replaced under the same name is read again", async () => {
     const dir = tmpDir();
     const { watcher, calls } = makeWatcher(dir);

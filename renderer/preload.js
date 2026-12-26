@@ -236,6 +236,13 @@ contextBridge.exposeInMainWorld("bridge", {
     ipcRenderer.on("ScanProcessing", listener);
     return () => ipcRenderer.removeListener("ScanProcessing", listener);
   },
+  // Sent when the scanner starts writing a new file and again when it has
+  // settled: the autonomous kiosk swaps its scan screen for "scanning now".
+  OnScanActivity: (callback) => {
+    const listener = (event, info) => callback(info);
+    ipcRenderer.on("ScanActivity", listener);
+    return () => ipcRenderer.removeListener("ScanActivity", listener);
+  },
   OnScanCaptured: (callback) => {
     const listener = (event, scan) => callback(scan);
     ipcRenderer.on("ScanCaptured", listener);
@@ -267,6 +274,9 @@ contextBridge.exposeInMainWorld("bridge", {
   AutonomousEnsure: () => ipcRenderer.invoke("AutonomousEnsure"),
   // The kiosk finished a completed visit: open the auto-save form in the app.
   AutonomousOpenAutoSave: () => ipcRenderer.invoke("AutonomousOpenAutoSave"),
+  // The customer cancelled the whole process (after confirming): main closes
+  // the portal view, dismisses the scan and the kiosk starts over.
+  AutonomousCancel: () => ipcRenderer.invoke("AutonomousCancel"),
   OnAutonomousSettings: (callback) => {
     const listener = (event, state) => callback(state);
     ipcRenderer.on("AutonomousSettingsChanged", listener);

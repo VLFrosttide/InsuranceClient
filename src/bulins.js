@@ -224,6 +224,10 @@ export class BulinsController {
         : (tag, message) => console.log(`${tag} ${message}`);
     this.view = null;
     this.isOpen = false;
+    // True while the view is actually a child of the host window's contentView.
+    // A kiosk visit loads its first portal page before the view is attached (the
+    // kiosk page keeps showing "Preparing your form…" meanwhile), see attachOnReady.
+    this.attached = false;
     // { mode: "email" | "walkin" | "request", email?, request?,
     //   fields?, suspicious?, hint?, scanFile?, nonTurk? }
     this.context = null;
@@ -867,6 +871,64 @@ export class BulinsController {
   /** True while the open visit belongs to the autonomous kiosk. */
   isAutonomousVisit() {
     return Boolean(this.context && this.context.autonomous === true);
+  }
+
+  // The "Preparing…" words of the kiosk, in the language chosen on its landing
+  // page (the same words the wizard uses, see AUTO_TEXT in ./bulinsFields.js).
+  // The view preload paints them on its cover at the first frame of every portal
+  // page, before the wizard script can run.
+  autonomousPreparingLabel() {
+    const lang = String((this.context && this.context.autoLang) || "");
+    if (lang === "tr") return "Hazırlanıyor…";
+    if (lang === "bg") return "Подготовка…";
+    return "Preparing…";
+  }
+
+  // Put the view over its host window. Idempotent; a view already attached (or
+  // a window that is gone) is left alone.
+  attachView(view, win) {
+    if (this.attached) return;
+    const host = win && !win.isDestroyed() ? win : this.getWindow();
+    if (!view || !view.webContents || view.webContents.isDestroyed()) return;
+    if (!host || host.isDestroyed()) return;
+    try {
+      host.contentView.addChildView(view);
+      this.attached = true;
+      this.layout();
+    } catch (err) {
+      console.error("[Bulins] failed to attach the view:", err);
+    }
+  }
+
+  // A kiosk visit is attached as soon as its first portal page is ready to be
+  // drawn (dom-ready: the preload's preparing cover is up by then). Until that
+  // moment the view is not on the window and the kiosk page stays visible with
+  // its own "Preparing your form…" screen, so the customer never looks at an
+  // empty dark page while the portal answers. The page loads (and its preload
+  // runs) while the view is still unattached - the bounds are set by layout().
+  attachOnReady(view, win) {
+    const wc = view && view.webContents;
+    if (!wc || wc.isDestroyed()) return;
+    let done = false;
+    const attach = () => {
+      if (done) return;
+      if (!this.isOpen || this.view !== view) return;
+      done = true;
+      this.attachView(view, win || this.getWindow());
+    };
+    try {
+      wc.once("dom-ready", attach);
+    } catch (err) {
+      attach();
+      return;
+    }
+    // A view that is already on a page (a resumed visit) needs no wait.
+    try {
+      if (!wc.isLoading() && wc.getURL()) attach();
+    } catch (err) {}
+    // Never leave the kiosk covered by nothing if the page answers late: the
+    // load watchdog ends the visit when it never loads.
+    setTimeout(attach, 4000);
   }
 
   /**
@@ -1755,8 +1817,10 @@ export class BulinsController {
       // and would stay queued behind a window that can never be used again.
       if (this.context?.scanId && this.isOpen) this.close("view-crash");
       this.isOpen = false;
+      const wasAttached = this.attached;
+      this.attached = false;
       try {
-        if (win && !win.isDestroyed() && this.view) {
+        if (win && !win.isDestroyed() && this.view && wasAttached) {
           win.contentView.removeChildView(this.view);
         }
       } catch (err) {
@@ -1898,7 +1962,6 @@ export class BulinsController {
       console.error("[Bulins] could not set the view background:", err);
     }
     if (!this.isOpen) {
-      win.contentView.addChildView(view);
       this.isOpen = true;
       // The hosting window gets the resize listener. An autonomous visit lives
       // on the kiosk window, so a host change lets the old window go first.
@@ -1922,6 +1985,12 @@ export class BulinsController {
           console.error("[Bulins] could not watch the window's size:", err);
         }
       }
+      // A worker's visit is covered at once. A kiosk visit waits for the first
+      // portal page to be ready (attachOnReady): the kiosk page keeps showing
+      // its "Preparing your form…" screen meanwhile, so the customer never sees
+      // an empty dark page while the portal answers.
+      if (this.isAutonomousVisit()) this.attachOnReady(view, win);
+      else this.attachView(view, win);
     }
 
     this.layout();
@@ -2004,7 +2073,9 @@ export class BulinsController {
       view && view.webContents && !view.webContents.isDestroyed()
     );
     this.isOpen = false;
-    if (win && !win.isDestroyed() && viewAlive) {
+    const wasAttached = this.attached;
+    this.attached = false;
+    if (win && !win.isDestroyed() && viewAlive && wasAttached) {
       try {
         win.contentView.removeChildView(view);
       } catch (err) {
@@ -2019,7 +2090,11 @@ export class BulinsController {
     const context = { ...(this.context || {}) };
     context.record = this.visitRecord();
     context.reason = String(reason || "");
-    context.cancelled = reason === "scan-cancelled" && !this.issued;
+    // A cancelled visit (the worker's Отказ, or the kiosk customer's own cancel
+    // & start over) is forgotten completely: no remembered inputs, no
+    // suggestions from a policy that was abandoned.
+    context.cancelled =
+      (reason === "scan-cancelled" || reason === "kiosk-cancelled") && !this.issued;
     if (context.scanId) {
       // A deliberately cleared plate must not be resurrected when the dashboard
       // combines the scan with the portal's record.

@@ -289,7 +289,7 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     addEventListener() {},
     execCommand: () => true,
   };
-  const bridgeCalls = { payments: [], downloadCalls: [], completed: [], errors: [], downloadCallbacks: [], nonTurkCalls: [] };
+  const bridgeCalls = { payments: [], downloadCalls: [], completed: [], errors: [], downloadCallbacks: [], nonTurkCalls: [], cancels: [] };
   const bridge = {
     payment: (value) => bridgeCalls.payments.push(value),
     download: (url) => bridgeCalls.downloadCalls.push(url),
@@ -300,6 +300,7 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     error: (payload) => bridgeCalls.errors.push(payload),
     dismissError: () => {},
     close: () => {},
+    cancelKiosk: () => bridgeCalls.cancels.push("kiosk"),
     pageError: () => {},
     onDownloads: (cb) => {
       bridgeCalls.downloadCallbacks.push(cb);
@@ -487,6 +488,7 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     );
     eq(seeded.autoLang, "tr", "the chosen language");
     eq(seeded.autoCountry, "DE", "the country code is uppercased");
+    eq(overlayPayload({ mode: "walkin", autoLang: "bg" }, {}).autoLang, "bg", "Bulgarian is a kiosk language");
     eq(overlayPayload({ mode: "walkin", autoLang: "fr" }, {}).autoLang, "", "an unknown language is dropped");
     eq(overlayPayload({ mode: "walkin", autoCountry: "germany" }, {}).autoCountry, "", "a non-code country is dropped");
   });
@@ -539,6 +541,7 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
   const PRELOAD = read("renderer/preload.js");
   const KIOSK_HTML = read("renderer/Autonomous/Autonomous.html");
   const KIOSK_JS = read("renderer/Autonomous/Autonomous.js");
+  const KIOSK_CSS = read("renderer/Autonomous/Autonomous.css");
   const LOGIN = read("renderer/LoginPage/logic.js");
 
   await check("the scan watcher reports the start of a read (onBegin)", () => {
@@ -629,6 +632,10 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
   });
   await check("while autonomous mode is on, scans go to the kiosk only", () => {
     ok(MAIN.includes('kiosk.webContents.send("ScanProcessing"'), "the loading animation signal");
+    ok(MAIN.includes('kiosk.webContents.send("ScanActivity"'), "the scanning-now signal");
+    const activity = MAIN.slice(MAIN.indexOf("onActivity: (info) =>"), MAIN.indexOf("onScan: (scan) =>"));
+    ok(activity.includes("ActiveAutonomousWindow()"), "only while the kiosk window is open");
+    ok(activity.includes("scanning: info.scanning === true"), "the scanner state travels with it");
     const scan = MAIN.slice(MAIN.indexOf("onScan: (scan) =>"), MAIN.indexOf("onError: (info) =>"));
     ok(scan.includes("ActiveAutonomousWindow()") && scan.includes('kiosk.webContents.send("ScanCaptured"'), "scans go to the kiosk first");
     ok(scan.includes('else if (win && !win.isDestroyed()) win.webContents.send("ScanCaptured"'), "the dashboard only when no kiosk is up");
@@ -770,8 +777,10 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
       "AutonomousSetAdmin",
       "AutonomousEnsure",
       "AutonomousOpenAutoSave",
+      "AutonomousCancel",
       "OnAutonomousSettings",
       "OnScanProcessing",
+      "OnScanActivity",
     ]) {
       ok(PRELOAD.includes(`${method}:`), `${method} is exposed`);
     }
@@ -808,6 +817,23 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     ok(KIOSK_HTML.includes('id="IdleScreen"') && KIOSK_HTML.includes('id="ProcessingScreen"'), "the idle and loading screens");
     ok(KIOSK_HTML.includes('id="DoneScreen"') && KIOSK_HTML.includes('id="ErrorScreen"'), "the done and error screens");
     ok(KIOSK_JS.includes("bridge.OnScanProcessing(") && KIOSK_JS.includes('setState("processing")'), "the loading animation follows the read");
+    ok(KIOSK_JS.includes("bridge.OnScanActivity("), "the scan screen follows the scanner working");
+    ok(KIOSK_JS.includes('IdleScreen.classList.toggle("scanning", scanning)'), "the idle animation changes while the scanner writes");
+    ok(KIOSK_JS.includes('scanningTitle: "Scanning now…"'), "the scan screen says scanning now");
+    ok(KIOSK_JS.includes('scanningTitle: "Belge taranıyor…"') && KIOSK_JS.includes('scanningTitle: "Документът се сканира…"'), "in all three languages");
+    ok(
+      /#IdleScreen\.scanning \.kiosk-scan-beam[\s\S]*animation: kiosk-scan-beam-active/.test(KIOSK_CSS),
+      "the scanning animation is styled"
+    );
+    const activity = KIOSK_JS.slice(
+      KIOSK_JS.indexOf("function applyScanActivity(info)"),
+      KIOSK_JS.indexOf("function setState(state, title, hint)")
+    );
+    ok(
+      activity.includes('if (Kiosk.dataset.state === "idle" && startChoice && !visit) renderIdleScreen();'),
+      "only the scan screen draws the scanner state (not the landing page or a visit)"
+    );
+    ok(KIOSK_JS.includes("function renderIdleScreen()"), "the scan screen is redrawn for both states");
     const open = KIOSK_JS.slice(KIOSK_JS.indexOf("window.bridge.BulinsOpen({"), KIOSK_JS.indexOf("} catch (err) {\n      started ="));
     ok(open.includes('mode: "walkin"') && open.includes("autonomous: true"), "the visit is autonomous");
     ok(open.includes('source: "scan"') && open.includes("scanId:"), "and belongs to the scan");
@@ -817,9 +843,93 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     ok(KIOSK_JS.includes("handleBulinsClosed("), "the portal's close is handled");
   });
 
+  await check("the reading screen shows the document being read, not a bare spinner", () => {
+    const section = KIOSK_HTML.slice(
+      KIOSK_HTML.indexOf('id="ProcessingScreen"'),
+      KIOSK_HTML.indexOf('id="DoneScreen"')
+    );
+    ok(section.includes("kiosk-read-icon"), "the reading icon is on the processing screen");
+    ok((section.match(/kiosk-read-line/g) || []).length >= 5, "the sheet carries its printed lines");
+    ok(section.includes("kiosk-read-beam"), "a reading beam sweeps over the sheet");
+    ok(!KIOSK_HTML.includes("kiosk-spinner"), "the old ring spinner is gone");
+    ok(/\.kiosk-read-beam\s*\{[\s\S]*?animation:\s*kiosk-read-beam/.test(KIOSK_CSS), "the beam is animated");
+    ok(/\.kiosk-read-line\s*\{[\s\S]*?animation:\s*kiosk-read-line/.test(KIOSK_CSS), "the lines light up");
+    ok(/@keyframes kiosk-read-beam/.test(KIOSK_CSS) && /@keyframes kiosk-read-line/.test(KIOSK_CSS), "both keyframes are defined");
+    ok(/\.kiosk-read-line:nth-child\(6\)[\s\S]*?animation-delay/.test(KIOSK_CSS), "the lines light up one after the other");
+  });
+
+  await check("the customer can cancel the whole process and start over - after confirming", () => {
+    ok(
+      KIOSK_HTML.includes('id="CancelButton"') && KIOSK_HTML.includes('id="CancelConfirm"'),
+      "the cancel button and its confirmation card"
+    );
+    ok(KIOSK_HTML.includes('id="CancelKeep"') && KIOSK_HTML.includes('id="CancelYes"'), "continue or really start over");
+    ok(
+      /\[data-state="idle"\] \.kiosk-cancel-btn[\s\S]*?\[data-state="processing"\] \.kiosk-cancel-btn/.test(KIOSK_CSS),
+      "offered while a process runs"
+    );
+    ok(/\.kiosk-confirm\s*\{[\s\S]*?position:\s*fixed/.test(KIOSK_CSS), "the confirmation is a modal card");
+    ok(KIOSK_JS.includes("function openCancelConfirm()") && KIOSK_JS.includes("function cancelWholeProcess()"), "the cancel flow exists");
+    ok(KIOSK_JS.includes("if (cancelAvailable()) openCancelConfirm();"), "the button asks first");
+    ok(KIOSK_JS.includes("bridge.AutonomousCancel()"), "confirming tells main");
+    ok(KIOSK_JS.includes("function resetKioskFlow()") && KIOSK_JS.includes("flowEpoch"), "the kiosk drops the cancelled work and starts over");
+    ok(KIOSK_JS.includes('context.reason === "kiosk-cancelled"') && KIOSK_JS.includes("resetKioskFlow();"), "a cancelled visit returns to the landing page");
+    ok(KIOSK_JS.includes("function renderCancelControls()"), "the cancel words follow the chosen language");
+    for (const text of [
+      'cancelTitle: "Baştan başlamak istiyor musunuz?"',
+      'cancelTitle: "Start over?"',
+      'cancelTitle: "Да започнем ли отначало?"',
+    ]) {
+      ok(KIOSK_JS.includes(text), `the confirmation speaks: ${text}`);
+    }
+    // The wizard's own cancel control: the portal view covers the kiosk page.
+    ok(FIELDS.includes('autoCancelBtn.id = "autoCancel"'), "the wizard header has its cancel button");
+    ok(FIELDS.includes('autoConfirmBox.id = "autoConfirm"'), "with its own confirmation card");
+    ok(FIELDS.includes("window.bulinsBridge.cancelKiosk()"), "confirming cancels in the wizard too");
+    ok(FIELDS.includes('autoCancelBtn.style.display = issued ? "none" : "inline-flex"'), "hidden once the policy is issued");
+    // Main: the visit closes, the scan is dismissed, a running read is dropped.
+    ok(MAIN.includes('ipcMain.handle("AutonomousCancel"'), "main answers the cancel");
+    ok(MAIN.includes("function CancelAutonomousFlow()"), "the kiosk's cancel helper exists");
+    ok(MAIN.includes('bulins.close("kiosk-cancelled")'), "the portal view closes with the cancel reason");
+    ok(MAIN.includes('scanLifecycle.items.get(entry.id)?.state === "dismissed"'), "a read cancelled midway is dropped");
+    ok(MAIN.includes("autonomousReadingScan = {"), "the read in progress is remembered for a cancel");
+    ok(MAIN.includes("was cancelled while being read; dropped"), "and its answer is dropped");
+    ok(PRELOAD.includes('AutonomousCancel: () => ipcRenderer.invoke("AutonomousCancel")'), "the kiosk page bridge");
+    const VIEW_PRELOAD = read("renderer/bulinsViewPreload.js");
+    ok(VIEW_PRELOAD.includes('cancelKiosk: () => ipcRenderer.invoke("AutonomousCancel")'), "the wizard's bridge");
+    ok(BULINS.includes('reason === "kiosk-cancelled"'), "a cancelled kiosk visit is forgotten completely");
+  });
+
+  await check("the kiosk prints the scanned certificate silently, cropped and upright", () => {
+    ok(MAIN.includes("function PrintAutonomousScan(context)"), "the scan's own print exists");
+    const open = MAIN.slice(
+      MAIN.indexOf('ipcMain.handle("BulinsOpen"'),
+      MAIN.indexOf('ipcMain.handle("BulinsStart"')
+    );
+    ok(open.includes("void PrintAutonomousScan(context);"), "it runs when the kiosk's visit opens");
+    ok(open.includes("void OpenScanWindowForVisit(context);"), "the worker's scan window stays for the other visits");
+    const print = MAIN.slice(
+      MAIN.indexOf("async function PrintAutonomousScan(context)"),
+      MAIN.indexOf("// Scan straightening")
+    );
+    ok(print.includes("entry.picture"), "the upright preview PrepareScanPicture made");
+    ok(print.includes("ScanPreview(pixels, entry.previewPlan)"), "rebuilt from the plan after a restart");
+    ok(print.includes("entry.scanPrinted"), "one copy per scan");
+    ok(print.includes("printImageDataUrl(`data:${mimeType};base64,${picture}`)"), "printed silently, in memory");
+    ok(print.includes("SCAN_PICTURE_EXTENSIONS.has(ext)"), "a picture with no outline is printed as it is");
+    ok(MAIN.includes("orientScan(image, plan, { trim: true })"), "the preview is cropped to the blue outline");
+    ok(MAIN.includes("return { silent: true, deviceName };"), "the print is silent (no dialog)");
+  });
+
   await check("the kiosk starts on a language + country landing page, then the scan screen", () => {
     ok(KIOSK_HTML.includes('id="StartScreen"'), "the landing screen exists");
-    ok(KIOSK_HTML.includes('id="StartLangTr"') && KIOSK_HTML.includes('id="StartLangEn"'), "the language choices");
+    ok(
+      KIOSK_HTML.includes('id="StartLangTr"') &&
+        KIOSK_HTML.includes('id="StartLangEn"') &&
+        KIOSK_HTML.includes('id="StartLangBg"'),
+      "the language choices"
+    );
+    ok(KIOSK_HTML.includes("Български"), "the Bulgarian choice is labelled in Bulgarian");
     ok(KIOSK_HTML.includes('id="StartCountrySearch"') && KIOSK_HTML.includes('id="StartCountryList"'), "the country filter and list");
     ok(KIOSK_HTML.includes('id="StartContinue"'), "the Continue button");
     ok(
@@ -827,15 +937,19 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
       "the landing comes before the scan screen"
     );
     ok(
-      KIOSK_HTML.includes("flagcdn.com/w80/tr.png") && KIOSK_HTML.includes("flagcdn.com/w80/gb.png"),
-      "the language choices carry their flags"
+      KIOSK_HTML.includes("../flags/tr.png") &&
+        KIOSK_HTML.includes("../flags/gb.png") &&
+        KIOSK_HTML.includes("../flags/bg.png"),
+      "the language choices carry their shipped flags"
     );
     ok(KIOSK_JS.includes('start: "StartScreen"') && KIOSK_JS.includes('setState("start")'), "the kiosk opens on the landing page");
-    ok(KIOSK_JS.includes("START_COUNTRY_CODES") && KIOSK_JS.includes("https://flagcdn.com/w80/"), "every country is offered with its flag");
+    ok(KIOSK_JS.includes("START_COUNTRY_CODES") && KIOSK_JS.includes('"../flags/"'), "every country is offered with its shipped flag");
     ok(KIOSK_JS.includes('a === "TR" && b !== "TR"'), "Turkey is listed first");
     ok(KIOSK_JS.includes('const landingState = { lang: "tr", country: "TR" }'), "Turkey is the default country");
     ok(KIOSK_JS.includes("function renderStartScreen()") && KIOSK_JS.includes("function renderStartCountries()"), "the landing is drawn");
-    ok(KIOSK_JS.includes('StartLangTr.addEventListener("click"') && KIOSK_JS.includes('StartLangEn.addEventListener("click"'), "the language buttons switch the landing's language");
+    ok(KIOSK_JS.includes('StartLangTr.addEventListener("click"') && KIOSK_JS.includes('StartLangEn.addEventListener("click"') && KIOSK_JS.includes('StartLangBg.addEventListener("click"'), "the language buttons switch the landing's language");
+    ok(KIOSK_JS.includes('title: "Избор на език и държава"') && KIOSK_JS.includes('start: "Продължи"'), "the landing speaks Bulgarian");
+    ok(KIOSK_JS.includes('idleTitle: "Поставете документа на скенера"'), "the scan screens speak Bulgarian");
     ok(KIOSK_JS.includes("StartCountrySearch.addEventListener(\"input\""), "the country filter narrows the list");
     const confirm = KIOSK_JS.slice(
       KIOSK_JS.indexOf("function confirmLanding()"),
@@ -849,6 +963,96 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     ok(/startChoice = null;\s*setState\("start"\);/.test(KIOSK_JS), "a finished customer returns to the landing page");
   });
 
+  await check("the kiosk's country picker leaves out the EU member states and Kosovo", () => {
+    // The picker's list is built from the constants at load: run them and see
+    // what the landing page really offers.
+    const start = KIOSK_JS.indexOf("const START_COUNTRY_EXCLUDED");
+    const end = KIOSK_JS.indexOf("const startDisplayNames");
+    ok(start >= 0 && end > start, "the exclusion list is defined beside the ISO list");
+    const ctx = {};
+    vm.runInNewContext(
+      KIOSK_JS.slice(start, end) + "\nstartCodes = START_COUNTRY_CODES;\naliases = START_COUNTRY_ALIASES;",
+      ctx
+    );
+    const codes = ctx.startCodes;
+    const offered = new Set(codes);
+    const EU = "AT BE BG CY CZ DE DK EE ES FI FR GR HR HU IE IT LT LU LV MT NL PL PT RO SE SI SK".split(" ");
+    eq(EU.length, 27, "the 27 member states are the reference list");
+    for (const code of EU.concat(["XK"])) {
+      ok(!offered.has(code), code + " is not offered on the kiosk's landing page");
+    }
+    ok(offered.has("TR") && offered.has("US") && offered.has("GB"), "Turkey and the non-EU countries stay");
+    for (const code of ["CH", "NO", "RS", "MK", "UA", "RU", "AE", "JP"]) {
+      ok(offered.has(code), code + " is still offered");
+    }
+    ok(codes.length === offered.size, "no country is offered twice");
+    ok(codes.length >= 150, "the rest of the world is still there (" + codes.length + " offered)");
+    ok(KIOSK_JS.includes('const landingState = { lang: "tr", country: "TR" }'), "the default is still Turkey");
+    ok(
+      Object.keys(ctx.aliases).every((code) => offered.has(code)),
+      "no search alias is left for a country the picker no longer offers"
+    );
+    // Only the kiosk's landing page changed: the portal wizard's own country
+    // picker (the fallback inside the portal) keeps the complete ISO list.
+    const wizardCodes = ((FIELDS.match(/var AUTO_COUNTRY_CODES = \(\s*"([^"]+)"/) || [])[1] || "").split(" ");
+    for (const code of EU.concat(["XK"])) {
+      ok(wizardCodes.includes(code), code + " stays in the portal wizard's country picker");
+    }
+  });
+
+  await check("the flag pictures ship with the app and are served locally", () => {
+    // No flagcdn.com request is left: the kiosk page (a local file) loads its
+    // flags from the repo (renderer/flags/<cc>.png) and the wizard, which runs
+    // inside the remote Bulins page, over the app's own `flag://` scheme; main
+    // serves them from the app folder, and only as <cc>.png.
+    ok(
+      !KIOSK_HTML.includes("flagcdn") && !KIOSK_JS.includes("flagcdn") && !FIELDS.includes("flagcdn"),
+      "no flag is fetched from the internet any more"
+    );
+    ok(
+      MAIN.includes("protocol.registerSchemesAsPrivileged") && MAIN.includes('const FLAG_SCHEME = "flag"'),
+      "the flag scheme is registered before the app is ready"
+    );
+    ok(
+      /scheme: FLAG_SCHEME,[\s\S]{0,220}secure: true,[\s\S]{0,160}bypassCSP: true/.test(MAIN),
+      "the scheme is secure and bypasses the remote page's CSP"
+    );
+    ok(MAIN.includes("protocol.handle(FLAG_SCHEME, ServeFlag)"), "the scheme serves the pictures from main");
+    ok(MAIN.includes("!/^[a-z]{2}\\.png$/.test(name)"), "only a two-letter <cc>.png is served (no other file)");
+
+    const wizardCodes = ((FIELDS.match(/var AUTO_COUNTRY_CODES = \(\s*"([^"]+)"/) || [])[1] || "").split(" ");
+    const landing = KIOSK_JS.slice(
+      KIOSK_JS.indexOf("const START_COUNTRY_CODES = ("),
+      KIOSK_JS.indexOf("const START_COUNTRY_FIX")
+    );
+    const kioskCodes = ((landing.match(/^\s*"([^"]+)"/m) || [])[1] || "").split(" ");
+    const wanted = new Set(
+      wizardCodes.concat(kioskCodes, ["TR", "GB", "BG"]).filter((code) => /^[A-Z]{2}$/.test(code))
+    );
+    ok(wanted.size >= 150, "the lists still name the countries (" + wanted.size + ")");
+    const missing = [];
+    for (const code of wanted) {
+      const file = path.join(ROOT, "renderer", "flags", code.toLowerCase() + ".png");
+      let bytes = null;
+      try {
+        bytes = fs.readFileSync(file);
+      } catch (err) {
+        bytes = null;
+      }
+      if (
+        !bytes ||
+        bytes.length < 50 ||
+        bytes[0] !== 0x89 ||
+        bytes[1] !== 0x50 ||
+        bytes[2] !== 0x4e ||
+        bytes[3] !== 0x47
+      ) {
+        missing.push(code);
+      }
+    }
+    eq(missing, [], "every country has its shipped PNG flag");
+  });
+
   await check("the injected script carries the autonomous wizard", () => {
     ok(FIELDS.includes("autonomous: source.autonomous === true"), "the payload flag");
     ok(FIELDS.includes("if (PAYLOAD.autonomous === true) {"), "the wizard is gated on it");
@@ -856,8 +1060,17 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     ok(!FIELDS.includes("AUTO_KB_ROWS") && !FIELDS.includes("autoKb"), "no hand-made keyboard: native inputs use Windows' own");
     ok(FIELDS.includes('input.setAttribute("inputmode", "numeric")'), "number/date fields ask for the numeric keyboard");
     ok(FIELDS.includes("var AUTO_TEXT = {") && FIELDS.includes('stepLang: "Dil Seçimi"'), "Turkish and English wizard labels");
+    ok(FIELDS.includes('stepLang: "Избор на език"') && FIELDS.includes('nextStep: "Следваща стъпка"'), "Bulgarian wizard labels");
+    ok(FIELDS.includes('addChoice("bg", "Български", "bg")') && FIELDS.includes('addLangButton("bg", "BG", "autoLangSwitchBg")'), "Bulgarian language choice and switch");
+    ok(FIELDS.includes('declaration: "Декларирам"'), "Bulgarian field labels");
     ok(FIELDS.includes("var autoRenderLanguage = function") && FIELDS.includes("var autoRenderCountries = function"), "language then country screens");
-    ok(FIELDS.includes("AUTO_COUNTRY_CODES") && FIELDS.includes("https://flagcdn.com/w80/"), "every country carries a flag");
+    ok(FIELDS.includes("AUTO_COUNTRY_CODES") && FIELDS.includes('"flag://w80/"'), "every country carries a locally served flag");
+    ok(
+      FIELDS.includes("@keyframes auto-await-border") &&
+        FIELDS.includes(".auto-card.auto-awaiting.auto-await-paused .auto-input") &&
+        !FIELDS.includes("auto-shimmer"),
+      "an empty field pulses its border, paused while the customer is in it"
+    );
     ok(FIELDS.includes("var autoClearButton = function") && FIELDS.includes('"auto-clear"'), "the clear X beside every input");
     ok(FIELDS.includes(".auto-btn-issue{background:#2b5aa7") && !FIELDS.includes(".auto-btn-issue{background:#3fb950"), "the bottom save button is dark blue, not green");
     ok(
@@ -888,6 +1101,44 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
         VIEW_PRELOAD.includes("scrollbar-width:none!important;") &&
         VIEW_PRELOAD.includes('root.style.setProperty("overflow", "hidden", "important")'),
       "the portal page itself is dark and scrollbar-less while the wizard is up"
+    );
+    // The hand-over from the reading screen to the client step: every portal
+    // page's first paint is a dark "Preparing…" cover (spinner + label in the
+    // kiosk's language), the view goes over the kiosk window only once that page
+    // is ready (the kiosk's own "Preparing your form…" screen stays up meanwhile)
+    // and a portal page with no controls (the menu/redirect hops) keeps the
+    // spinner instead of showing an empty form.
+    ok(
+      VIEW_PRELOAD.includes('sendSync("BulinsViewPreparing")') &&
+        VIEW_PRELOAD.includes("__insuranceAutoSpinner") &&
+        VIEW_PRELOAD.includes("__insuranceAutoLabel"),
+      "the preload cover is a preparing screen (spinner + label) from the first frame"
+    );
+    ok(
+      MAIN.includes('ipcMain.on("BulinsViewPreparing"') && MAIN.includes("autonomousPreparingLabel()"),
+      "main answers the cover's label in the visit's language"
+    );
+    ok(
+      BULINS.includes("autonomousPreparingLabel() {") &&
+        BULINS.includes('if (lang === "tr") return "Hazırlanıyor…"') &&
+        BULINS.includes('if (lang === "bg") return "Подготовка…"'),
+      "the kiosk's three languages carry the preparing words"
+    );
+    ok(
+      BULINS.includes("attachOnReady(view, win)") &&
+        BULINS.includes('wc.once("dom-ready", attach)') &&
+        BULINS.includes("if (this.isAutonomousVisit()) this.attachOnReady(view, win);"),
+      "a kiosk visit puts the view over the kiosk window only when its first page is ready"
+    );
+    ok(
+      KIOSK_JS.includes('portalTitle: "Preparing your form…"') &&
+        KIOSK_JS.includes('kioskText("portalTitle")'),
+      "the reading screen says it is preparing the form while the portal opens"
+    );
+    ok(
+      FIELDS.includes("state.noControlsSince") &&
+        FIELDS.includes(".auto-top{position:relative;z-index:2147483632"),
+      "a control-less portal page keeps the spinner and the header stays above the veil"
     );
     ok(
       BULINS.includes('view.setBackgroundColor(this.isAutonomousVisit() ? "#1e222a" : "#ffffff")'),
@@ -1144,11 +1395,12 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     eq(shadow.getElementById("back").style.display, "none", "the worker's back button is hidden");
     eq(shadow.getElementById("nav").style.display, "none", "the worker's small arrows are hidden");
 
-    // The first screen is the language choice (Türkçe / English), not the form.
+    // The first screen is the language choice (Türkçe / English / Български), not the form.
     ok(!shadow.getElementById("autoLang").classList.contains("auto-hidden"), "language screen first");
     ok(shadow.getElementById("autoFields").classList.contains("auto-hidden"), "the form waits");
     eq(shadow.getElementById("autoLangTr").textContent, "Türkçe", "Turkish choice");
     eq(shadow.getElementById("autoLangEn").textContent, "English", "English choice");
+    eq(shadow.getElementById("autoLangBg").textContent, "Български", "Bulgarian choice");
     shadow.getElementById("autoLangEn").click();
 
     // Then the country screen: Turkey first and selected by default, with flags.
@@ -1159,7 +1411,7 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     ok(items[0].className.includes("selected"), "Turkey is the default selection");
     const flags = page.findAll(shadow.getElementById("autoCountry"), (node) => node.tagName === "IMG");
     ok(flags.length >= 3, "every country has a flag");
-    ok(flags[0].getAttribute("src").includes("flagcdn.com/w80/tr.png"), "the Turkish flag");
+    ok(flags[0].getAttribute("src").includes("flag://w80/tr.png"), "the Turkish flag");
     const search = findClass(shadow.getElementById("autoCountry"), "auto-country-search")[0];
     ok(search, "a search input sits on top of the list");
     search.value = "germ";
@@ -1177,6 +1429,11 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     shadow.getElementById("autoLangSwitchEn").click();
     eq(shadow.getElementById("autoNext").textSpan.textContent, "Next", "English Next");
     ok(shadow.getElementById("autoCountry").textContent.includes("Select country"), "English country title");
+    shadow.getElementById("autoLangSwitchBg").click();
+    eq(shadow.getElementById("autoNext").textSpan.textContent, "Напред", "Bulgarian Next");
+    ok(shadow.getElementById("autoCountry").textContent.includes("Избор на държава"), "Bulgarian country title");
+    ok(findClass(shell, "auto-country-item")[0].textContent.includes("Турция"), "Turkey in Bulgarian");
+    shadow.getElementById("autoLangSwitchEn").click();
 
     // Picking Germany sets the portal's own country select; Next opens the form.
     const german = findClass(shell, "auto-country-item").find((node) => node.textContent.includes("Germany"));
@@ -1327,7 +1584,10 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     );
     const flags = page.findAll(shadow.getElementById("autoCountry"), (n) => n.tagName === "IMG");
     ok(flags.length === items.length, "every country has its flag");
-    ok(flags.every((img) => img.getAttribute("src").includes("flagcdn.com/w80/")), "flags come from flagcdn");
+    ok(
+      flags.every((img) => /^flag:\/\/w80\/[a-z]{2}\.png$/.test(img.getAttribute("src"))),
+      "flags come from the app's own flag scheme"
+    );
     shadow.getElementById("autoPrev").click();
     ok(!shadow.getElementById("autoLang").classList.contains("auto-hidden"), "Back returns to the language choice");
     ok(shadow.getElementById("autoCountry").classList.contains("auto-hidden"), "the country screen hides");
@@ -1438,6 +1698,34 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     eq(country.selectedIndex, 2, "the landing country is written into the portal select");
   });
 
+  await check("the wizard opens straight on the form in Bulgarian when the landing page chose it", () => {
+    const page = fakePage();
+    page.makeInput({ name: "border.ClientFullName", placeholder: "Име:" });
+    runOverlay(
+      page,
+      overlayPayload(
+        {
+          mode: "walkin",
+          source: "scan",
+          scanFile: "f.jpg",
+          autonomous: true,
+          visitId: "vSeedBg",
+          autoLang: "bg",
+          autoCountry: "TR",
+          fields: {},
+        },
+        { ready: true, fill: false, issued: false }
+      )
+    );
+    const shadow = page.overlayShadow();
+    ok(shadow.getElementById("autoLang").classList.contains("auto-hidden"), "no language screen");
+    ok(shadow.getElementById("autoCountry").classList.contains("auto-hidden"), "no country screen");
+    ok(!shadow.getElementById("autoFields").classList.contains("auto-hidden"), "straight to the form");
+    const labels = findClass(shadow.getElementById("autoFields"), "auto-card-label").map((n) => n.textContent);
+    ok(labels.includes("Име и фамилия"), `Bulgarian labels follow the landing choice (got ${JSON.stringify(labels)})`);
+    eq(shadow.getElementById("autoNext").textSpan.textContent, "Напред", "the buttons speak Bulgarian");
+  });
+
   await check("the portal's Bulgarian field labels are translated in the wizard", () => {
     const page = fakePage();
     page.makeInput({ name: "border.ClientFullName", placeholder: "Име:" });
@@ -1479,6 +1767,15 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     ok(
       findClass(shadow.getElementById("autoFields"), "auto-check-text").some((n) => n.textContent === "Declaration"),
       "the declaration checkbox is translated to English"
+    );
+    shadow.getElementById("autoLangSwitchBg").click();
+    const labelsBg = findClass(shadow.getElementById("autoFields"), "auto-card-label").map((n) => n.textContent);
+    for (const wanted of ["Име и фамилия", "Регистрационен номер (ДКН)", "Номер на свидетелство за регистрация", "Рама (VIN)", "Брой места", "Начална дата", "Период"]) {
+      ok(labelsBg.includes(wanted), `Bulgarian label ${wanted} (got ${JSON.stringify(labelsBg)})`);
+    }
+    ok(
+      findClass(shadow.getElementById("autoFields"), "auto-check-text").some((n) => n.textContent === "Декларирам"),
+      "the declaration checkbox is translated to Bulgarian"
     );
   });
 
@@ -1689,6 +1986,221 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     );
   });
 
+  await check("a control-less portal page (the menu after the login) keeps the preparing spinner", () => {
+    // After the automatic login the portal lands on its home page, and the visit
+    // opens the border form from there: that page has no fields. The wizard keeps
+    // its preparing veil and spinner up (never an empty form or a "no fields"
+    // message), so the customer only sees the transition, then the client step.
+    const page = fakePage();
+    page.makeButton("Напред");
+    runOverlay(
+      page,
+      overlayPayload(
+        {
+          mode: "walkin",
+          source: "scan",
+          scanFile: "f.jpg",
+          autonomous: true,
+          visitId: "vMenu",
+          autoLang: "en",
+          autoCountry: "TR",
+          fields: {},
+          suspicious: [],
+          translations: {},
+          conflicts: {},
+        },
+        { ready: true, fill: false, issued: false }
+      )
+    );
+    const shadow = page.overlayShadow();
+    const shell = shadow.getElementById("autoShell");
+    ok(shell.classList.contains("auto-waiting"), "the preparing veil is up on a page with no fields");
+    const busy = shadow.getElementById("autoBusy");
+    ok(busy, "the spinner is drawn");
+    eq(
+      findClass(busy, "auto-busy-text")[0].textContent,
+      "Preparing…",
+      "the spinner says what the cover says"
+    );
+    eq(shadow.getElementById("autoNav").style.display, "none", "no step buttons on a page with no fields");
+  });
+
+  await check("a kiosk page not ready yet keeps the loading veil, then shows the filled form", () => {
+    // Every portal page is injected twice: at dom-ready (not ready, nothing
+    // typed) and again when it finished loading (ready, values typed in).
+    // While the page is not ready the wizard keeps its dark loading veil and
+    // spinner up, so the customer never sees the empty cards flash before the
+    // values arrive.
+    const page = fakePage();
+    const plate = page.makeInput({
+      name: "vehicle.dkn",
+      placeholder: "Регистрационен номер (ДКН):",
+    });
+    const context = {
+      mode: "walkin",
+      source: "scan",
+      scanFile: "f.jpg",
+      autonomous: true,
+      visitId: "vWait",
+      autoLang: "en",
+      autoCountry: "TR",
+      fields: { CarNumber: "34ABC123" },
+      suspicious: [],
+      translations: {},
+      conflicts: {},
+    };
+    runOverlay(page, overlayPayload(context, { ready: false, fill: false, issued: false }));
+    let shadow = page.overlayShadow();
+    let shell = shadow.getElementById("autoShell");
+    ok(shell.classList.contains("auto-waiting"), "the loading veil is up while the page is not ready");
+    const busy = shadow.getElementById("autoBusy");
+    ok(busy, "the loading spinner is drawn");
+    eq(findClass(busy, "auto-spinner").length, 1, "one spinner on the veil");
+    eq(plate.value, "", "nothing is typed before the page is ready");
+
+    runOverlay(page, overlayPayload(context, { ready: true, fill: true, issued: false }));
+    shadow = page.overlayShadow();
+    shell = shadow.getElementById("autoShell");
+    ok(!shell.classList.contains("auto-waiting"), "the veil comes off once the page is ready");
+    eq(plate.value, "34ABC123", "the value is typed into the portal");
+    const cards = findClass(shadow.getElementById("autoFields"), "auto-card");
+    eq(cards.length, 1, "one card on the step");
+    const shown = page.findAll(shadow.getElementById("autoFields"), (n) => n.className === "auto-input")[0];
+    ok(shown, "the wizard input is drawn");
+    eq(shown.value, "34ABC123", "the card already holds the value on its first paint");
+    ok(!cards[0].classList.contains("auto-awaiting"), "no loading sweep once the value is in");
+  });
+
+  await check("a field whose value is still on its way pulses its border until the value is in", () => {
+    const page = fakePage();
+    page.makeInput({
+      tag: "select",
+      name: "vehicle.make",
+      placeholder: "Марка",
+      options: [
+        { text: "-", value: "-" },
+        { text: "DACIA", value: "1" },
+      ],
+      selectedIndex: 0,
+    });
+    const model = page.makeInput({
+      tag: "select",
+      name: "vehicle.model",
+      placeholder: "Модел",
+      options: [],
+      selectedIndex: 0,
+    });
+    runOverlay(
+      page,
+      overlayPayload(
+        {
+          mode: "walkin",
+          source: "scan",
+          scanFile: "f.jpg",
+          autonomous: true,
+          visitId: "vSweep",
+          autoLang: "en",
+          autoCountry: "TR",
+          fields: { Model: "Duster" },
+          suspicious: [],
+          translations: {},
+          conflicts: {},
+        },
+        { ready: true, fill: true, issued: false }
+      )
+    );
+    const shadow = page.overlayShadow();
+    const fields = shadow.getElementById("autoFields");
+    let cards = findClass(fields, "auto-card");
+    eq(cards.length, 2, "make and model cards");
+    ok(!cards[0].classList.contains("auto-awaiting"), "the make is not waiting");
+    ok(cards[1].classList.contains("auto-awaiting"), "the model's border pulses while its list is loading");
+    eq(cards[1].getAttribute("aria-busy"), "true", "the waiting card is announced as busy");
+
+    // Tapping the field pauses the pulse; closing the list while the field is
+    // still empty brings the pulse back.
+    const pick = findClass(fields, "auto-pick")[1];
+    pick.click();
+    ok(cards[1].classList.contains("auto-await-paused"), "tapping the field pauses the pulse");
+    const pickBox = findClass(shadow.getElementById("autoShell"), "auto-pick-box")[0];
+    findClass(pickBox, "auto-pick-close")[0].click();
+    ok(!cards[1].classList.contains("auto-await-paused"), "closing the list ends the pause");
+    ok(cards[1].classList.contains("auto-awaiting"), "the still-empty field pulses again");
+
+    // The portal loads the model list: the fill pass types the value and the
+    // pulse stops.
+    model.options = [
+      { text: "-", value: "-" },
+      { text: "Duster", value: "11" },
+    ];
+    shadow.__insuranceRunFill();
+    eq(model.value, "11", "the model is chosen in the portal select");
+    // A real <select> moves its selectedIndex with the typed value.
+    model.selectedIndex = 1;
+    shadow.__insuranceSync();
+    cards = findClass(fields, "auto-card");
+    ok(!cards[1].classList.contains("auto-awaiting"), "the pulse stops once the value is in");
+  });
+
+  await check("an empty required field pulses again after the customer leaves it empty", () => {
+    const page = fakePage();
+    const plate = page.makeInput({
+      name: "vehicle.dkn",
+      placeholder: "Регистрационен номер (ДКН):",
+    });
+    plate.required = true;
+    // The portal's own validation: a Turkish plate shape.
+    plate.checkValidity = () => /^\d{2}[A-Z]{1,3}\d{2,5}$/.test(String(plate.value || ""));
+    runOverlay(
+      page,
+      overlayPayload(
+        {
+          mode: "walkin",
+          source: "scan",
+          scanFile: "f.jpg",
+          autonomous: true,
+          visitId: "vReq",
+          autoLang: "en",
+          autoCountry: "TR",
+          fields: {},
+          suspicious: [],
+          translations: {},
+          conflicts: {},
+        },
+        { ready: true, fill: false, issued: false }
+      )
+    );
+    const shadow = page.overlayShadow();
+    const fields = shadow.getElementById("autoFields");
+    const card = findClass(fields, "auto-card")[0];
+    ok(card.classList.contains("auto-awaiting"), "the empty required field pulses its border");
+    const input = page.findAll(fields, (n) => n.className === "auto-input")[0];
+    ok(input, "the wizard input is drawn");
+
+    input.dispatchEvent({ type: "focus" });
+    ok(card.classList.contains("auto-await-paused"), "clicking into the field pauses the pulse");
+    input.value = "34ABC123";
+    input.dispatchEvent({ type: "input" });
+    ok(!card.classList.contains("auto-awaiting"), "a typed value stops the pulse");
+    input.value = "";
+    input.dispatchEvent({ type: "input" });
+    input.dispatchEvent({ type: "blur" });
+    ok(card.classList.contains("auto-awaiting"), "left empty: the pulse is back");
+    ok(!card.classList.contains("auto-await-paused"), "the pause ended with the focus");
+
+    // A value the portal's validation refuses: the pulse comes back too.
+    input.value = "not-a-plate";
+    input.dispatchEvent({ type: "input" });
+    input.dispatchEvent({ type: "blur" });
+    ok(card.classList.contains("auto-awaiting"), "an invalid value pulses again");
+
+    input.value = "34ABC123";
+    input.dispatchEvent({ type: "input" });
+    input.dispatchEvent({ type: "blur" });
+    ok(!card.classList.contains("auto-awaiting"), "a valid value keeps the pulse off");
+    eq(plate.value, "34ABC123", "the typed value reached the portal");
+  });
+
   await check("the saved page shows the kiosk's saved screen and payment choice", () => {
     const page = fakePage();
     const payload = overlayPayload(
@@ -1736,6 +2248,43 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     const shadow = page.overlayShadow();
     eq(shadow.getElementById("autoPrep").style.display, "flex", "the preparing screen is up");
     eq(shadow.getElementById("autoNav").style.display, "none", "no nav buttons on the login page");
+  });
+
+  await check("the wizard's cancel asks first and then cancels the whole process", () => {
+    const page = fakePage();
+    page.makeInput({ name: "border.ClientFullName", placeholder: "Име на клиента" });
+    const payload = overlayPayload(
+      { mode: "walkin", source: "scan", scanFile: "f.jpg", autonomous: true, visitId: "vC", fields: {} },
+      { ready: true, fill: false, issued: false }
+    );
+    runOverlay(page, payload);
+    const shadow = page.overlayShadow();
+    const cancel = shadow.getElementById("autoCancel");
+    ok(cancel, "the wizard header has the cancel button");
+    const confirm = shadow.getElementById("autoConfirm");
+    ok(confirm, "the confirmation card exists");
+    ok(confirm.classList.contains("auto-hidden"), "it starts hidden");
+    cancel.click();
+    ok(!confirm.classList.contains("auto-hidden"), "the cancel button asks first");
+    eq(page.bridgeCalls.cancels, [], "nothing is cancelled before the answer");
+    shadow.getElementById("autoConfirmKeep").click();
+    ok(confirm.classList.contains("auto-hidden"), "No closes the card");
+    eq(page.bridgeCalls.cancels, [], "No keeps the visit");
+    cancel.click();
+    shadow.getElementById("autoConfirmYes").click();
+    ok(confirm.classList.contains("auto-hidden"), "Yes closes the card");
+    eq(page.bridgeCalls.cancels, ["kiosk"], "Yes cancels the whole process in main");
+  });
+
+  await check("the wizard's cancel button is gone once the policy is issued", () => {
+    const page = fakePage();
+    const payload = overlayPayload(
+      { mode: "walkin", source: "scan", scanFile: "f.jpg", autonomous: true, visitId: "vC2", fields: {} },
+      { ready: true, fill: false, issued: true }
+    );
+    runOverlay(page, payload);
+    const shadow = page.overlayShadow();
+    eq(shadow.getElementById("autoCancel").style.display, "none", "no cancelling a saved policy");
   });
 
   await check("a worker's (non-autonomous) visit has no kiosk wizard", () => {

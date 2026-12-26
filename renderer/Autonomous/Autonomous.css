@@ -136,19 +136,143 @@ body.kiosk-body {
     top: 10%;
   }
 }
-
-/* Processing: a ring spinner. */
-.kiosk-spinner {
-  width: 92px;
-  height: 92px;
-  border-radius: 50%;
-  border: 8px solid var(--panel-border);
-  border-top-color: var(--accent);
-  animation: kiosk-spin 0.9s linear infinite;
+/* Scanning now: the scanner is writing a document (ScanActivity from main). The
+   beam sweeps faster in a tighter loop, the frame lights up in the accent
+   colour and the document lines pulse, so the customer can see it is working. */
+#IdleScreen.scanning .kiosk-scan-icon {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 5px rgba(79, 140, 255, 0.18), 0 18px 50px rgba(0, 0, 0, 0.35);
 }
-@keyframes kiosk-spin {
-  to {
-    transform: rotate(360deg);
+#IdleScreen.scanning .kiosk-scan-beam {
+  height: 7px;
+  animation: kiosk-scan-beam-active 0.85s linear infinite;
+  box-shadow: 0 0 28px 10px rgba(79, 140, 255, 0.7);
+}
+#IdleScreen.scanning .kiosk-scan-doc::before,
+#IdleScreen.scanning .kiosk-scan-doc::after {
+  animation: kiosk-scan-line 0.85s ease-in-out infinite;
+}
+#IdleScreen.scanning .kiosk-title {
+  color: var(--accent);
+}
+@keyframes kiosk-scan-beam-active {
+  0% {
+    top: 6%;
+  }
+  50% {
+    top: 90%;
+  }
+  100% {
+    top: 6%;
+  }
+}
+@keyframes kiosk-scan-line {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/* Processing: the document being read. A sheet of paper with its printed
+   lines, a reading beam sweeping down over it and the lines lighting up one
+   after the other as the beam passes - so the customer sees the page being
+   read, not just a spinner waiting. */
+.kiosk-read-icon {
+  position: relative;
+  width: 190px;
+  height: 230px;
+  border-radius: 16px;
+  border: 4px solid var(--accent);
+  background: var(--panel);
+  overflow: hidden;
+  box-shadow: 0 0 0 5px rgba(79, 140, 255, 0.18), 0 18px 50px rgba(0, 0, 0, 0.35);
+}
+.kiosk-read-sheet {
+  position: absolute;
+  inset: 26px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 18px 16px;
+  border-radius: 8px;
+  background: var(--bg-soft);
+}
+.kiosk-read-line {
+  height: 9px;
+  border-radius: 5px;
+  background: var(--panel-border);
+  animation: kiosk-read-line 2.4s ease-in-out infinite;
+}
+.kiosk-read-line:nth-child(1) {
+  width: 84%;
+  animation-delay: 0.1s;
+}
+.kiosk-read-line:nth-child(2) {
+  width: 62%;
+  animation-delay: 0.36s;
+}
+.kiosk-read-line:nth-child(3) {
+  width: 92%;
+  animation-delay: 0.62s;
+}
+.kiosk-read-line:nth-child(4) {
+  width: 70%;
+  animation-delay: 0.88s;
+}
+.kiosk-read-line:nth-child(5) {
+  width: 86%;
+  animation-delay: 1.14s;
+}
+.kiosk-read-line:nth-child(6) {
+  width: 52%;
+  animation-delay: 1.4s;
+}
+.kiosk-read-beam {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 6px;
+  top: 8%;
+  background: var(--accent);
+  box-shadow: 0 0 22px 8px rgba(79, 140, 255, 0.55);
+  animation: kiosk-read-beam 2.4s ease-in-out infinite;
+}
+@keyframes kiosk-read-beam {
+  0% {
+    top: 8%;
+    opacity: 1;
+  }
+  78% {
+    top: 88%;
+    opacity: 1;
+  }
+  88% {
+    top: 88%;
+    opacity: 0;
+  }
+  89% {
+    top: 8%;
+    opacity: 0;
+  }
+  100% {
+    top: 8%;
+    opacity: 1;
+  }
+}
+@keyframes kiosk-read-line {
+  0%,
+  8% {
+    background: var(--panel-border);
+  }
+  18% {
+    background: var(--accent);
+  }
+  32%,
+  100% {
+    background: var(--panel-border);
   }
 }
 
@@ -507,5 +631,104 @@ body.kiosk-body {
 }
 #StartScreen .kiosk-brand {
   margin: 0;
+}
+
+/* Cancel and start over: a quiet corner button while a customer's process is
+   running (the scan screen, the reading screen, the error screen); it always
+   asks first in its own dark confirmation card. During a visit the portal view
+   covers this page - the touch wizard then draws its own cancel button. */
+.kiosk-cancel-btn {
+  position: absolute;
+  right: 28px;
+  bottom: 24px;
+  display: none;
+  align-items: center;
+  gap: 10px;
+  min-height: 54px;
+  padding: 10px 20px;
+  border-radius: 14px;
+  border: 1px solid var(--panel-border);
+  background: var(--bg-soft);
+  color: var(--muted);
+  font-size: 17px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+#Kiosk[data-state="idle"] .kiosk-cancel-btn,
+#Kiosk[data-state="processing"] .kiosk-cancel-btn,
+#Kiosk[data-state="error"] .kiosk-cancel-btn {
+  display: inline-flex;
+}
+.kiosk-cancel-btn:active {
+  background: var(--panel-border);
+  color: var(--text);
+}
+.kiosk-cancel-x {
+  font-size: 18px;
+  line-height: 1;
+}
+.kiosk-confirm {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(10, 13, 18, 0.72);
+  box-sizing: border-box;
+}
+.kiosk-confirm.hidden {
+  display: none;
+}
+.kiosk-confirm-card {
+  width: min(620px, 94vw);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  text-align: center;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 18px;
+  padding: 28px;
+  box-sizing: border-box;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+}
+.kiosk-confirm-title {
+  margin: 0;
+  font-size: clamp(22px, 2.6vw, 32px);
+  font-weight: 800;
+}
+.kiosk-confirm-hint {
+  margin: 0;
+  font-size: 18px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.kiosk-confirm-actions {
+  display: flex;
+  gap: 14px;
+  margin-top: 8px;
+}
+.kiosk-confirm-btn {
+  flex: 1;
+  min-height: 64px;
+  border-radius: 14px;
+  border: 1px solid var(--panel-border);
+  background: var(--bg-soft);
+  color: var(--text);
+  font-size: 20px;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.kiosk-confirm-btn.danger {
+  background: #b3402f;
+  border-color: #b3402f;
+  color: #fff;
+}
+.kiosk-confirm-btn:active {
+  transform: scale(0.99);
 }
 

@@ -69,7 +69,7 @@
             <button id="StartLangTr" class="kiosk-lang-btn" type="button">
               <img
                 class="kiosk-country-flag"
-                src="https://flagcdn.com/w80/tr.png"
+                src="../flags/tr.png"
                 alt=""
               />
               <span>Türkçe</span>
@@ -77,10 +77,18 @@
             <button id="StartLangEn" class="kiosk-lang-btn" type="button">
               <img
                 class="kiosk-country-flag"
-                src="https://flagcdn.com/w80/gb.png"
+                src="../flags/gb.png"
                 alt=""
               />
               <span>English</span>
+            </button>
+            <button id="StartLangBg" class="kiosk-lang-btn" type="button">
+              <img
+                class="kiosk-country-flag"
+                src="../flags/bg.png"
+                alt=""
+              />
+              <span>Български</span>
             </button>
           </div>
           <div class="kiosk-start-country">
@@ -126,7 +134,19 @@
       </section>
 
       <section id="ProcessingScreen" class="kiosk-screen hidden">
-        <div class="kiosk-spinner" aria-hidden="true"></div>
+        <!-- Reading the document: a sheet with its printed lines and a reading
+             beam sweeping down it; the lines light up as the beam passes. -->
+        <div class="kiosk-read-icon" aria-hidden="true">
+          <span class="kiosk-read-sheet">
+            <span class="kiosk-read-line"></span>
+            <span class="kiosk-read-line"></span>
+            <span class="kiosk-read-line"></span>
+            <span class="kiosk-read-line"></span>
+            <span class="kiosk-read-line"></span>
+            <span class="kiosk-read-line"></span>
+          </span>
+          <span class="kiosk-read-beam"></span>
+        </div>
         <h1 class="kiosk-title" id="ProcessingTitle">
           Разчитане на документа… / Reading your document…
         </h1>
@@ -144,6 +164,34 @@
         <h1 class="kiosk-title" id="ErrorTitle"></h1>
         <p class="kiosk-hint" id="ErrorHint"></p>
       </section>
+
+      <!-- Cancel and start over: the customer can abandon the whole process
+           while the scan screen is up, while the document is being read, or on
+           the error screen - after confirming. During a visit the portal view
+           covers this page; the wizard then draws its own cancel button. -->
+      <button id="CancelButton" class="kiosk-cancel-btn" type="button">
+        <span class="kiosk-cancel-x" aria-hidden="true">✕</span>
+        <span id="CancelButtonText"></span>
+      </button>
+      <div
+        id="CancelConfirm"
+        class="kiosk-confirm hidden"
+        role="dialog"
+        aria-modal="true"
+      >
+        <div class="kiosk-confirm-card">
+          <h2 class="kiosk-confirm-title" id="CancelConfirmTitle"></h2>
+          <p class="kiosk-confirm-hint" id="CancelConfirmHint"></p>
+          <div class="kiosk-confirm-actions">
+            <button id="CancelKeep" class="kiosk-confirm-btn" type="button"></button>
+            <button
+              id="CancelYes"
+              class="kiosk-confirm-btn danger"
+              type="button"
+            ></button>
+          </div>
+        </div>
+      </div>
     </main>
 
     <script src="../common.js" defer></script>

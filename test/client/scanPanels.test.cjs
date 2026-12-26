@@ -280,6 +280,12 @@ setTimeout(() => {
     eq(cleanDate("11 20-07-2010"), "20-07-2010");
     eq(cleanSerial("il 202007171346208102"), "202007171346208102");
     eq(cleanVin("VFIKW98C5S4872176"), "VF1KW98C5S4872176");
+    // The registration certificate no. is a run of digits: it is never a VIN.
+    eq(cleanSerial("201006071536465691") === cleanVin("201006071536465691"), false);
+    eq(cleanVin("201006071536465691"), "", "the certificate serial is not a VIN");
+    eq(cleanVin("20100607134620810"), "", "a 17-digit serial is not a VIN");
+    eq(cleanVin("20250110103913670 42"), "", "a serial in two tokens is not a VIN");
+    eq(cleanVin("201006071536465691 VF1KW98C5S4872176"), "VF1KW98C5S4872176", "the VIN is still picked out beside a serial");
     eq(cleanSeats("(S.l) KOLTUK SAYISI 5"), "5");
     eq(cleanCapacity("(P.I)S K 1461"), "1461");
     eq(cleanPower("G CU 55.1 kW"), "55");

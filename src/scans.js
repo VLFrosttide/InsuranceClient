@@ -1112,6 +1112,11 @@ export class ScanWatcher {
     // autonomous kiosk shows its loading animation on this signal (the read can
     // take a few seconds on a phone photograph).
     onBegin = null,
+    // Called when the scanner starts writing a scan - a new (or replaced) file
+    // that has not settled yet - and again when nothing is being written any
+    // more: { scanning, name }. The autonomous kiosk swaps its scan screen for
+    // "scanning now" on this signal, before the read's own onBegin takes over.
+    onActivity = null,
     // Straightens and crops a scan before it is read (see src/scanOrient.js):
     // async (file) -> { image, base64, width, height, plan } | null, where
     // `image` is the picture the OCR engine reads instead of the file - kept in
@@ -1144,10 +1149,13 @@ export class ScanWatcher {
     this.onScan = typeof onScan === "function" ? onScan : null;
     this.onError = typeof onError === "function" ? onError : null;
     this.onBegin = typeof onBegin === "function" ? onBegin : null;
+    this.onActivity = typeof onActivity === "function" ? onActivity : null;
     this.watcher = null;
     this.pollTimer = null;
     this.seen = new Map(); // file name -> scanSignature of the handled version
     this.pending = new Set(); // file names still being written
+    this.scanning = false; // true while a pending file is being written
+    this.scanningName = ""; // the last file reported as being scanned
     this.queue = Promise.resolve(); // OCR runs one scan at a time
     this.stopped = true;
     this.watchErrorLogged = false;
@@ -1254,6 +1262,9 @@ export class ScanWatcher {
       }
     }
     this.watcher = null;
+    this.pending.clear();
+    this.scanning = false;
+    this.scanningName = "";
   }
 
   // The heartbeat: the folder may have been deleted, the listener may have died,
@@ -1299,6 +1310,24 @@ export class ScanWatcher {
     }
   }
 
+  // Tell the caller whether the scanner is writing a file right now. One signal
+  // when a new (or replaced) file appears, one when the last pending file has
+  // settled, failed or was removed - only changes are reported, so the kiosk
+  // gets one "scanning now" and one end signal per scan.
+  activity() {
+    const scanning = this.pending.size > 0;
+    if (scanning === this.scanning) return;
+    this.scanning = scanning;
+    const name = scanning ? [...this.pending][0] || "" : this.scanningName;
+    if (scanning) this.scanningName = name;
+    if (!this.onActivity) return;
+    try {
+      this.onActivity({ scanning, name });
+    } catch (err) {
+      this.log.error("[Scans] The scan activity handler failed:", err);
+    }
+  }
+
   scan() {
     if (this.stopped) return;
     const names = this.list();
@@ -1310,6 +1339,9 @@ export class ScanWatcher {
       const sig = this.signature(name);
       if (sig && this.seen.get(name) === sig) continue;
       this.pending.add(name);
+      // The scanner has started writing this file: tell the caller before the
+      // settle wait, so the kiosk can show "scanning now" while it works.
+      this.activity();
       this.settle(name);
     }
   }
@@ -1339,6 +1371,7 @@ export class ScanWatcher {
       if (!this.stopped) this.log.error(`[Scans] "${name}" never finished writing.`);
     } finally {
       this.pending.delete(name);
+      this.activity();
     }
   }
 

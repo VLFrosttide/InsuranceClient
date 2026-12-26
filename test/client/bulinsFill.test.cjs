@@ -790,7 +790,10 @@ function fakePage() {
     );
   });
 
-  await check("every date field gets a calendar that writes the portal's own format", async () => {
+  await check("the portal's date fields keep the portal's own calendar", async () => {
+    // The employee form uses the portal's own date picker: the overlay draws no
+    // calendar button beside the fields, shows no popup of its own and never
+    // marks or rewrites the inputs.
     const page = fakePage();
     const start = page.makeInput("Начална дата", {
       name: "contract.ContractBegin",
@@ -806,34 +809,15 @@ function fakePage() {
     registered.__rect = { left: 100, top: 140, width: 160, height: 24 };
     plate.__rect = { left: 100, top: 180, width: 160, height: 24 };
     runOverlay(page, overlayPayload({ mode: "walkin" }, { ready: true }));
-    const btn = page.document.getElementById("datePickerBtn1");
-    ok(btn, "the first date field has a calendar button");
-    ok(page.document.getElementById("datePickerBtn2"), "the second date field has one too");
-    ok(!page.document.getElementById("datePickerBtn3"), "the plate field has none");
-    eq(btn.style.display, "inline-flex", "the calendar button is shown beside the field");
-    btn.click();
+    ok(!page.document.getElementById("datePickerBtn1"), "no calendar button is drawn");
+    ok(!page.document.getElementById("datePickerPopup"), "no calendar popup is drawn");
     eq(
-      page.document.getElementById("datePickerPopup").style.display,
-      "block",
-      "the calendar opens"
+      start.getAttribute("data-insurance-datepicker"),
+      null,
+      "the date field is not marked as ours"
     );
-    const grid = page.document.getElementById("datePickerGrid");
-    const pick = grid.children.find(
-      (node) => node.getAttribute("data-iso") === "2026-11-20"
-    );
-    ok(pick, "the day cell is drawn");
-    grid.dispatchEvent({ type: "click", target: pick });
-    eq(start.value, "20.11.2026", "the picked day is written in the portal's own format");
-    eq(
-      page.document.getElementById("datePickerPopup").style.display,
-      "none",
-      "the calendar closes after the pick"
-    );
-    eq(
-      start.getAttribute("data-insurance-worker-edited"),
-      "1",
-      "the pick is marked as the worker's own edit"
-    );
+    eq(start.value, "19.11.2026", "the portal's own value is left alone");
+    eq(registered.value, "", "an empty date field stays empty");
   });
 
   await check("the declaration is ticked by default, and only that one", async () => {
@@ -1029,6 +1013,62 @@ function fakePage() {
       overlayPayload({ fields: { Vin: "WVWZZZ1JZ3W386752" } }, { fill: true })
     );
     eq(rama.value, "WVWZZZ1JZ3W386752", "the VIN found the label it never matched before");
+  });
+
+  await check("the VIN box never copies the registration certificate no.", async () => {
+    // The portal's printed cell can hold both labels (a shared cell/row) and
+    // the VIN box can come first in the page: the certificate number's longer
+    // keyword ("номер на свидетелство …") used to claim the VIN box, so the VIN
+    // showed the registration certificate no. Each control is pinned by its
+    // own name now, and a shared cell gives no control its neighbour's label.
+    const page = fakePage();
+    const sharedCell = {
+      innerText: "НОМЕР НА СВИДЕТЕЛСТВО ЗА РЕГИСТРАЦИЯ НА МПС: РАМА:",
+      textContent: "НОМЕР НА СВИДЕТЕЛСТВО ЗА РЕГИСТРАЦИЯ НА МПС: РАМА:",
+    };
+    const rama = page.makeInput("", { name: "vehicle.rama" });
+    rama.__cell = sharedCell;
+    const serial = page.makeInput("", { name: "vehicle.RegistrationNumber" });
+    serial.__cell = sharedCell;
+    sharedCell.querySelectorAll = () => [rama, serial];
+    runOverlay(
+      page,
+      overlayPayload(
+        {
+          fields: {
+            Vin: "VF1KW98C5S4872176",
+            RegistrationNumber: "201006071536465691",
+          },
+        },
+        { fill: true, ready: true }
+      )
+    );
+    eq(rama.value, "VF1KW98C5S4872176", "the VIN box holds the VIN");
+    eq(serial.value, "201006071536465691", "the certificate number goes to its own box");
+  });
+
+  await check("a certificate number never lands in a VIN box in a shared cell", async () => {
+    // A control without a name inside a shared cell: the cell names both
+    // fields, so it cannot say which one this is - it is left empty instead of
+    // being guessed as the VIN.
+    const page = fakePage();
+    const sharedCell = {
+      innerText: "НОМЕР НА СВИДЕТЕЛСТВО ЗА РЕГИСТРАЦИЯ НА МПС: РАМА:",
+      textContent: "НОМЕР НА СВИДЕТЕЛСТВО ЗА РЕГИСТРАЦИЯ НА МПС: РАМА:",
+    };
+    const nameless = page.makeInput("");
+    nameless.__cell = sharedCell;
+    const serial = page.makeInput("НОМЕР НА СВИДЕТЕЛСТВО ЗА РЕГИСТРАЦИЯ НА МПС:");
+    sharedCell.querySelectorAll = () => [nameless, serial];
+    runOverlay(
+      page,
+      overlayPayload(
+        { fields: { RegistrationNumber: "201006071536465691" } },
+        { fill: true, ready: true }
+      )
+    );
+    eq(nameless.value, "", "the shared cell does not copy the certificate number into it");
+    eq(serial.value, "201006071536465691", "the printed certificate number field still gets it");
   });
 
   await check("the new vehicle fields have their own targets", async () => {

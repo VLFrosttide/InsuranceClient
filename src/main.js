@@ -16,6 +16,7 @@ import {
   net,
   session,
   safeStorage,
+  protocol,
 } from "electron";
 import path from "path";
 import fs from "fs";
@@ -83,6 +84,77 @@ import {
 } from "./autonomousCredentials.js";
 const { autoUpdater } = electronUpdater;
 let win;
+
+// ---------------------------------------------------------------------------
+// The flag pictures (the kiosk's country lists)
+//
+// The country lists used to load their flags from flagcdn.com on every screen:
+// the kiosk could not draw a flag without the internet, and every redraw asked
+// the network again. The pictures now ship with the app (renderer/flags/<cc>.png)
+// and are served through the app's own `flag://` scheme, `flag://w80/tr.png`.
+//
+// The wizard is injected into the remote Bulins page, which cannot read local
+// files (`file://` subresources are refused there): a privileged, secure scheme
+// that bypasses the page's CSP is the one way to hand it the shipped pictures.
+// The kiosk page itself is a local file and uses `../flags/<cc>.png` directly.
+// ---------------------------------------------------------------------------
+const FLAG_SCHEME = "flag";
+try {
+  protocol.registerSchemesAsPrivileged([
+    {
+      scheme: FLAG_SCHEME,
+      privileges: {
+        standard: true,
+        secure: true,
+        supportFetchAPI: true,
+        bypassCSP: true,
+      },
+    },
+  ]);
+} catch (err) {
+  console.error("[Flags] Could not register the flag scheme:", err);
+}
+
+// A flag picture by its file name: only `<cc>.png` (two letters) is served, so
+// the scheme can never be used to read anything else from the app folder.
+const FlagCache = new Map();
+const FLAG_HEADERS = {
+  "content-type": "image/png",
+  "cache-control": "public, max-age=31536000, immutable",
+};
+function FlagNotFound() {
+  return new Response("Not found", {
+    status: 404,
+    headers: { "content-type": "text/plain" },
+  });
+}
+function ServeFlag(request) {
+  let name = "";
+  try {
+    const url = new URL(String(request && request.url ? request.url : ""));
+    name = decodeURIComponent(url.pathname || "").replace(/^\/+/, "").toLowerCase();
+  } catch (err) {
+    name = "";
+  }
+  if (!/^[a-z]{2}\.png$/.test(name)) return FlagNotFound();
+  const cached = FlagCache.get(name);
+  if (cached) return new Response(cached, { headers: FLAG_HEADERS });
+  const file = path.join(app.getAppPath(), "renderer", "flags", name);
+  return fs.promises
+    .readFile(file)
+    .then((bytes) => {
+      FlagCache.set(name, bytes);
+      return new Response(bytes, { headers: FLAG_HEADERS });
+    })
+    .catch(() => FlagNotFound());
+}
+function SetupFlags() {
+  try {
+    protocol.handle(FLAG_SCHEME, ServeFlag);
+  } catch (err) {
+    console.error("[Flags] Could not serve the flag pictures:", err);
+  }
+}
 // True while the page on screen walks its own pages with the mouse side
 // buttons (the dashboard, WorkPage). It claims the buttons over IPC; a page
 // change drops the claim (see the LoadPage handler below).
@@ -159,6 +231,10 @@ const CreateWindow = () => {
     x: 60,
     y: 40,
     title: `Insurance ${APP_VERSION}`,
+    // Every page of the app is dark: the window's base colour is the app
+    // background (--bg in renderer/app.css), so switching pages (login ->
+    // dashboard -> form) never paints a white frame between them.
+    backgroundColor: "#1e222a",
 
     webPreferences: {
       nodeIntegration: false,
@@ -1449,8 +1525,8 @@ const PrintResultTimeoutMs = 5 * 60 * 1000;
 // Electron 34 does not always report the result of a silently printed PDF
 // (electron/electron#47272: the paper comes out, the callback never runs), so
 // a silent job that reports nothing is treated as sent after a short hand-off
-// instead of waiting the interactive timeout - otherwise the print window
-// would stay on screen for five minutes after every policy.
+// instead of waiting the interactive timeout - otherwise the job (and its
+// hidden print window) would stay open for five minutes after every policy.
 const PrintSilent = true;
 const PrintSilentHandoffMs = 10 * 1000;
 
@@ -1526,11 +1602,12 @@ function PrintOutcomeText(result) {
   return `failed: ${result.error || "unknown error"}`;
 }
 
-// The fallback dialog has to be SEEN. The print window is created unactivated and
-// out of the taskbar (a silent print must never steal the focus or a taskbar
-// slot), so when the native dialog is the only way to print it has to be brought
-// to the front explicitly - otherwise it opens behind the main window, the worker
-// sees nothing happen, and the job is dismissed (or times out) as "not printed".
+// The fallback dialog has to be SEEN. The print window is created hidden and
+// stays hidden for a silent print (so no window ever pops up in front of the
+// app - see the window in PrintDocument / printImageDataUrl), so when the
+// native dialog is the only way to print it has to be brought to the front
+// explicitly - otherwise it opens behind the main window, the worker sees
+// nothing happen, and the job is dismissed (or times out) as "not printed".
 function BringPrintWindowToFront(printWin, logTag, filename) {
   LogPrint(logTag, `Showing the print dialog for "${filename}".`);
   try {
@@ -1541,6 +1618,24 @@ function BringPrintWindowToFront(printWin, logTag, filename) {
     printWin.moveTop();
   } catch (err) {
     console.error(`${logTag} Could not bring the print window to the front.`, err);
+  }
+}
+
+// The one time a silent print brings its window into view: Chromium normally
+// renders and prints a hidden window, but if the hidden render really came out
+// blank (a future Electron that stops painting hidden windows), the window is
+// shown - without activation, so the worker keeps the keyboard - and the job
+// retried. A paper copy that comes out beats a window that never shows.
+function ShowPrintWindowFallback(printWin, logTag, filename) {
+  LogPrint(
+    logTag,
+    `Showing the print window for "${filename}" (the hidden window rendered blank).`
+  );
+  try {
+    if (printWin.isDestroyed()) return;
+    printWin.showInactive();
+  } catch (err) {
+    console.error(`${logTag} Could not show the print window.`, err);
   }
 }
 
@@ -2198,7 +2293,7 @@ async function drainDesktopPrintQueue() {
 
 // Print a document (usually a PDF, but any file Chromium can render) to the
 // system printer. Mirrors printImageDataUrl: the bytes are written to a temp
-// file, loaded in a visible window and handed to webContents.print(), which
+// file, loaded in a hidden window and handed to webContents.print(), which
 // prints silently to the printer chosen in PrintOptionsFor - no dialog, so the
 // worker never has to confirm anything. A copy that did not come out is simply
 // printed again with the Print button.
@@ -2246,13 +2341,14 @@ function PrintDocument(base64, filename, ext = ".pdf", logTag = "[DesktopPdfWatc
 
     let printWin;
     try {
-      // A real, visible window: Chromium renders the PDF viewer on screen, which
-      // avoids the blank-page issues seen with hidden windows. Background
-      // throttling is disabled so a window that loses focus (or is occluded)
-      // keeps rendering while the print is being prepared. It is created hidden
-      // and then shown without activation: printing is silent, so the window
-      // must never take the keyboard focus away from whatever the worker is
-      // typing, and it is kept out of the taskbar.
+      // Created hidden and left hidden: a silent print must never put a window
+      // in front of the app (showInactive() still raises the window over the
+      // main window). Chromium renders and prints a hidden window - painting is
+      // kept on (paintWhenInitiallyHidden) and background throttling is off so
+      // the page keeps rendering while the print is prepared. The window is only
+      // shown when it is really needed: the native print dialog
+      // (BringPrintWindowToFront) or a hidden render that came out blank
+      // (ShowPrintWindowFallback). It stays out of the taskbar either way.
       printWin = new BrowserWindow({
         width: 900,
         height: 700,
@@ -2264,6 +2360,7 @@ function PrintDocument(base64, filename, ext = ".pdf", logTag = "[DesktopPdfWatc
           sandbox: true,
           contextIsolation: true,
           backgroundThrottling: false,
+          paintWhenInitiallyHidden: true,
         },
       });
     } catch (err) {
@@ -2271,10 +2368,6 @@ function PrintDocument(base64, filename, ext = ".pdf", logTag = "[DesktopPdfWatc
       finish({ ok: false, error: "Failed to open the print window." });
       return;
     }
-
-    // Shown, but without activation (see above). It stays up only while the
-    // document is prepared and handed to the printer.
-    printWin.showInactive();
 
     // Closing the print window by hand settles the job at once. Without this
     // the queue only noticed when the result timeout fired, so a walk-in PDF
@@ -2334,8 +2427,19 @@ function PrintDocument(base64, filename, ext = ".pdf", logTag = "[DesktopPdfWatc
 
           // Never send white paper to the printer: snapshot the document and
           // keep waiting while Chromium still renders an empty page.
-          const check = await CheckPrintableContent(printWin.webContents, logTag, filename);
+          let check = await CheckPrintableContent(printWin.webContents, logTag, filename);
           if (settled) return;
+          if (check.state === "blank" && !printWin.isVisible()) {
+            // A hidden window normally renders the document (see the window
+            // above). If it did not, show it and give the document its second
+            // chance there instead of refusing the copy.
+            ShowPrintWindowFallback(printWin, logTag, filename);
+            if (isPdf) await pdfReady.wait(PrintPdfReadyTimeoutMs);
+            await printDelay(PrintSettleAfterReadyMs);
+            if (settled) return;
+            check = await CheckPrintableContent(printWin.webContents, logTag, filename);
+            if (settled) return;
+          }
           if (check.state === "blank") {
             console.error(
               `${logTag} Refusing to print "${filename}": Chromium rendered only blank pages.`
@@ -2858,6 +2962,72 @@ function EndAutonomousVisit(reason = "kiosk-closed") {
   }
 }
 
+// The scan the ScanWatcher is reading right now ({ id, file, signature, name }),
+// so a cancel that arrives while the OCR runs can drop its answer when the
+// read finishes instead of opening a visit for a customer who has left.
+let autonomousReadingScan = null;
+
+// Dismiss one of the kiosk's scans: the file stays in Scans, but its dismissal
+// marker keeps the watcher (and every queue) from opening it again.
+function DismissAutonomousScan(scanId) {
+  const entry = pendingScans.find((scan) => scan.id === scanId);
+  if (!entry || entry.issued || entry.saving) return false;
+  try {
+    if (!scanLifecycle || !scanLifecycle.items.has(entry.id)) {
+      scanLifecycle.remember(entry, "dismissed");
+    }
+  } catch (err) {
+    LogScan(`could not remember the cancelled scan: ${String((err && err.message) || err)}`);
+  }
+  RetireScan(entry.id);
+  if (DesktopPdfWatch?.visitId === entry.visitId) StopDesktopPdfWatch(true);
+  return true;
+}
+
+// The kiosk customer cancelled the whole process (the cancel & start over
+// control on the kiosk page or inside the touch wizard, after their own
+// confirmation). The portal view closes, the scan the kiosk was working on is
+// dismissed (the file stays in Scans), a scan being read right now is dropped
+// when its read finishes, and every scan waiting for the kiosk is dismissed
+// with the process - so the next customer starts clean.
+function CancelAutonomousFlow() {
+  const context = bulins && bulins.isOpen ? bulins.context : null;
+  if (context && context.autonomous === true) {
+    if (context.scanId) DismissAutonomousScan(context.scanId);
+    try {
+      // No final scrape: the cancelled policy is not carried anywhere.
+      bulins.close("kiosk-cancelled");
+    } catch (err) {
+      console.error("[Autonomous] could not close the cancelled visit:", err);
+    }
+  }
+  if (autonomousReadingScan) {
+    // The read is still running: keep its identity so its result is dropped
+    // (see the dismissed check in SetupScans' onScan / onError).
+    try {
+      if (scanLifecycle && !scanLifecycle.items.has(autonomousReadingScan.id)) {
+        scanLifecycle.remember(
+          {
+            id: autonomousReadingScan.id,
+            file: autonomousReadingScan.file,
+            signature: autonomousReadingScan.signature,
+          },
+          "dismissed"
+        );
+      }
+    } catch (err) {
+      LogScan(`could not remember the cancelled read: ${String((err && err.message) || err)}`);
+    }
+    autonomousReadingScan = null;
+  }
+  for (const entry of [...pendingScans]) {
+    if (entry.issued || entry.saving) continue;
+    DismissAutonomousScan(entry.id);
+  }
+  LogScan("kiosk process cancelled; portal closed and scans dismissed.");
+  return { ok: true };
+}
+
 // Open the kiosk window when the mode is on, the signed-in account is an admin
 // and it is not up yet.
 function EnsureAutonomousWindow() {
@@ -3102,6 +3272,23 @@ const SetupAutonomous = () => {
         console.error("[Autonomous] could not open the auto-save form:", err)
       );
     return { ok: true };
+  });
+  // The kiosk customer cancelled the whole process (after their own
+  // confirmation): the cancel control on the kiosk page and, while a visit is
+  // open, the cancel button inside the wizard's portal view.
+  ipcMain.handle("AutonomousCancel", (event) => {
+    const kiosk = ActiveAutonomousWindow();
+    const fromKiosk = Boolean(kiosk && event.sender === kiosk.webContents);
+    const view = bulins && bulins.view ? bulins.view.webContents : null;
+    const fromView = Boolean(
+      view &&
+        !view.isDestroyed() &&
+        event.sender === view &&
+        typeof bulins.isAutonomousVisit === "function" &&
+        bulins.isAutonomousVisit()
+    );
+    if (!fromKiosk && !fromView) return { ok: false };
+    return CancelAutonomousFlow();
   });
 
   try {
@@ -3397,6 +3584,58 @@ function OpenScanWindowForVisit(source) {
     if (!result || result.ok !== true) scanWindowsShown.delete(scanId);
     return result;
   });
+}
+
+// The kiosk has no worker to press the blue Print button in the scan window, so
+// the scan's own paper copy is printed here for them, silently, the moment the
+// visit opens. The picture is the one PrepareScanPicture made - the page turned
+// upright and cropped to the certificate's blue outline (ScanPreview, the same
+// picture the worker's scan window shows); a picture with no outline found is
+// printed as it is. Only one copy is printed: a visit retried after a failed
+// portal open does not print the paper again.
+async function PrintAutonomousScan(context) {
+  const scanId = String((context && context.scanId) || "");
+  if (!scanId) return { ok: false };
+  const entry = pendingScans.find((scan) => scan.id === scanId && scan.active);
+  if (!entry || entry.scanPrinted) return { ok: false };
+  let picture = entry.picture || "";
+  let mimeType = "image/jpeg";
+  // After a restart only the plan is kept: rebuild the same colour preview
+  // from the scan file.
+  if (!picture && entry.previewPlan) {
+    try {
+      const original = nativeImage.createFromPath(entry.file);
+      if (!original.isEmpty()) {
+        const pixels = { ...original.getSize(), data: original.toBitmap() };
+        picture = ScanPreview(pixels, entry.previewPlan);
+        entry.picture = picture;
+      }
+    } catch (err) {
+      LogScan(`"${entry.name || scanId}" scanned copy could not be rebuilt: ${String((err && err.message) || err)}`);
+    }
+  }
+  if (!picture) {
+    // No blue outline was found (the reader kept the picture as it is): print
+    // the scanned picture itself, untouched.
+    const ext = path.extname(String(entry.file || "")).toLowerCase();
+    if (SCAN_PICTURE_EXTENSIONS.has(ext)) {
+      try {
+        picture = (await fs.promises.readFile(entry.file)).toString("base64");
+        mimeType = ScanFileMimeType(entry.file);
+      } catch (err) {
+        LogScan(`"${entry.name || scanId}" scanned copy could not be read: ${String((err && err.message) || err)}`);
+      }
+    }
+  }
+  if (!picture) {
+    LogScan(`"${entry.name || scanId}" scanned copy not printed: no picture is available.`);
+    return { ok: false };
+  }
+  entry.scanPrinted = true;
+  LogScan(`"${entry.name || scanId}" scanned copy: printing silently.`);
+  const result = await printImageDataUrl(`data:${mimeType};base64,${picture}`);
+  LogScan(`"${entry.name || scanId}" scanned copy ${PrintOutcomeText(result)}.`);
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -3801,6 +4040,14 @@ const SetupScans = () => {
       // The autonomous kiosk shows its loading animation from this moment, while
       // the picture is being straightened and read.
       onBegin: (info) => {
+        // Remember what is being read, so a kiosk cancel that arrives meanwhile
+        // can drop the answer (see CancelAutonomousFlow).
+        autonomousReadingScan = {
+          id: scanIdentity(info.file, info.signature),
+          file: info.file,
+          name: info.name || "",
+          signature: info.signature,
+        };
         const kiosk = ActiveAutonomousWindow();
         if (!kiosk) return;
         LogScan(`"${info.name}" read started; sent to the kiosk.`);
@@ -3808,12 +4055,35 @@ const SetupScans = () => {
           kiosk.webContents.send("ScanProcessing", { name: info.name || "", at: Date.now() });
         } catch (err) {}
       },
+      // The scanner started writing a new file (and when it stopped): the
+      // kiosk's scan screen switches to its "scanning now" animation while the
+      // file is being written, before the read above takes over.
+      onActivity: (info) => {
+        const kiosk = ActiveAutonomousWindow();
+        if (!kiosk) return;
+        if (info.scanning) LogScan(`"${info.name}" scanning started; sent to the kiosk.`);
+        try {
+          kiosk.webContents.send("ScanActivity", {
+            scanning: info.scanning === true,
+            name: info.name || "",
+            at: Date.now(),
+          });
+        } catch (err) {}
+      },
       onScan: (scan) => {
+        autonomousReadingScan = null;
         const entry = {
           ...scan,
           id: scanIdentity(scan.file, scan.signature),
           at: Date.now(),
         };
+        // The kiosk customer cancelled while this scan was being read: its
+        // answer is dropped (the dismissal marker also keeps a re-read from
+        // opening it again).
+        if (scanLifecycle && scanLifecycle.items.get(entry.id)?.state === "dismissed") {
+          LogScan(`"${scan.name}" was cancelled while being read; dropped.`);
+          return;
+        }
         if (pendingScans.some((item) => item.id === entry.id)) return;
         pendingScans.push(entry);
         TrimPendingScans();
@@ -3843,6 +4113,7 @@ const SetupScans = () => {
         } else if (win && !win.isDestroyed()) win.webContents.send("ScanCaptured", ScanForDashboard(entry));
       },
       onError: (info) => {
+        autonomousReadingScan = null;
         // The document could not be read, but it is still a new scan: show it
         // and open a blank walk-in form, so the worker can type it by hand.
         const entry = {
@@ -3862,6 +4133,12 @@ const SetupScans = () => {
           signature: info.signature,
           at: Date.now(),
         };
+        // A scan cancelled by the kiosk while it was being read is dropped, its
+        // unreadable answer included.
+        if (scanLifecycle && scanLifecycle.items.get(entry.id)?.state === "dismissed") {
+          LogScan(`"${entry.name}" was cancelled while being read; dropped.`);
+          return;
+        }
         pendingScans.push(entry);
         TrimPendingScans();
         LogScan(`"${entry.name}" could not be read: ${entry.error}`);
@@ -4003,6 +4280,7 @@ app.whenReady().then(() => {
     if (err.code !== "ENOENT") console.warn("[Scans] Viewer cleanup failed:", err);
   }
   SetupOutbox();
+  SetupFlags();
   CreateWindow();
   SetupBulins();
   SetupScans();
@@ -4193,8 +4471,10 @@ const SetupBulins = () => {
     OpenFlowInfoWindow(context, result);
     if (context && context.autonomous === true) {
       // The autonomous kiosk is self-service: no worker rings, no extra scan
-      // window over the app (it would pop up on the admin's screen).
+      // window over the app (it would pop up on the admin's screen). The scan's
+      // own paper copy is printed silently instead, the moment the visit opens.
       LogScan(`autonomous visit opened (scan ${context.scanId || "-"}): ${result && result.ok ? "ok" : (result && result.error) || "failed"}.`);
+      if (result && result.ok) void PrintAutonomousScan(context);
     } else {
       // A scan's own window opens with its visit, not when the paper was read:
       // the dashboard hands the scan's id/file with this context. When the
@@ -4248,6 +4528,15 @@ const SetupBulins = () => {
       event.sender === wc &&
       bulins.isAutonomousVisit()
     );
+  });
+  // The preload's first-paint cover says "Preparing…" in the kiosk's chosen
+  // language (the same words the wizard uses), so the cover and the wizard that
+  // replaces it read the same while the page loads.
+  ipcMain.on("BulinsViewPreparing", (event) => {
+    const wc = bulins && bulins.view && bulins.view.webContents;
+    const mine = Boolean(wc && !wc.isDestroyed() && event.sender === wc);
+    event.returnValue =
+      mine && bulins.isAutonomousVisit() ? bulins.autonomousPreparingLabel() : "";
   });
   // The office's non-Turk tick from the portal's client page.
   ipcMain.on("BulinsSetNonTurk", (event, value) =>
@@ -4334,7 +4623,7 @@ const SetupBulins = () => {
   });
 };
 
-// Print an image (data URL) by loading it in a visible window and sending it to
+// Print an image (data URL) by loading it in a hidden window and sending it to
 // the printer silently (see PrintOptionsFor). Used by the "printable picture"
 // feature and by the per-file "Print" button for image attachments - the button
 // stays the way to get another copy, and it does not ask for confirmation
@@ -4351,6 +4640,16 @@ function printImageDataUrl(dataUrl) {
 
   let printWin;
   try {
+    // Created hidden and left hidden: the print is silent, so no window may
+    // pop up in front of the app - the picture prepared and printed after a
+    // scan was straightened and cropped is printed while the worker (or the
+    // kiosk) keeps working. showInactive() is NOT called: on Windows it still
+    // raises the window over the main window, which is the popup that
+    // interrupted the UI. Chromium renders and prints a hidden window: painting
+    // stays on (paintWhenInitiallyHidden) and background throttling is off so
+    // the page keeps rendering while the print is prepared. The window is only
+    // shown when the native print dialog needs it (BringPrintWindowToFront) or
+    // when a hidden render came out blank (ShowPrintWindowFallback).
     printWin = new BrowserWindow({
       width: 900,
       height: 700,
@@ -4358,23 +4657,17 @@ function printImageDataUrl(dataUrl) {
       show: false,
       skipTaskbar: true,
       title: "Print",
-      // Background throttling off: an unfocused/occluded print window must keep
-      // rendering the page while the print is prepared, or the output is blank.
       webPreferences: {
         sandbox: true,
         contextIsolation: true,
         backgroundThrottling: false,
+        paintWhenInitiallyHidden: true,
       },
     });
   } catch (err) {
     console.error("[PrintImage] Failed to create the print window.", err);
     return Promise.resolve({ ok: false, error: "Failed to open the print window." });
   }
-
-  // Shown without activation: the print is silent, so the window must not take
-  // the keyboard focus (or a taskbar slot) away from the worker. It stays up
-  // only while the image is prepared and handed to the printer.
-  printWin.showInactive();
 
   return new Promise((resolve) => {
     let tempFile = "";
@@ -4434,12 +4727,27 @@ function printImageDataUrl(dataUrl) {
           if (settled) return;
 
           // Never send a white page to the printer.
-          const check = await CheckPrintableContent(
+          let check = await CheckPrintableContent(
             printWin.webContents,
             "[PrintImage]",
             "image"
           );
           if (settled) return;
+          if (check.state === "blank" && !printWin.isVisible()) {
+            // A hidden window normally renders the picture (see the window
+            // above). If it did not, show it and give the image its second
+            // chance there instead of dropping the copy.
+            ShowPrintWindowFallback(printWin, "[PrintImage]", "the picture");
+            await WaitForImageDecode(printWin.webContents);
+            await printDelay(PrintSettleAfterReadyMs);
+            if (settled) return;
+            check = await CheckPrintableContent(
+              printWin.webContents,
+              "[PrintImage]",
+              "image"
+            );
+            if (settled) return;
+          }
           if (check.state === "blank") {
             console.error("[PrintImage] Refusing to print: the page rendered blank.");
             finish({
@@ -5283,6 +5591,8 @@ async function ShowCertificateWindow(payload) {
         minWidth: 320,
         minHeight: 320,
         title: String(payload.filename || payload.title || "Certificate"),
+        // The dark app background while the picture/PDF paints: no white frame.
+        backgroundColor: "#1e222a",
         webPreferences: {
           sandbox: true,
           contextIsolation: true,
@@ -5599,6 +5909,7 @@ async function ShowEmailInfoWindow(payload) {
         minWidth: 320,
         minHeight: 240,
         title,
+        backgroundColor: "#1e222a",
         webPreferences: {
           sandbox: true,
           contextIsolation: true,
@@ -5771,6 +6082,7 @@ async function ShowAttachmentWindow(payload) {
       minWidth: 320,
       minHeight: 320,
       title: filename,
+      backgroundColor: "#1e222a",
       webPreferences: {
         sandbox: true,
         contextIsolation: true,

@@ -581,18 +581,21 @@ function cleanSerial(text) {
 
 // (E) ŞASE NO - the VIN: 17 characters, letters and digits, with O read as 0
 // and I/Q read as 1 (a VIN never prints I, O or Q). It is printed as one token
-// or in groups; the one 17-character run that is a VIN wins.
+// or in groups; the one 17-character run that is a VIN wins. A VIN always
+// carries at least one letter - a run of digits is the certificate serial
+// ((Y.2) TESCİL SIRA NO, 10-20 digits), never the chassis number.
 const VIN_SHAPE = /^[A-HJ-NPR-Z0-9]{17}$/;
 const vinFix = (text) => text.replace(/O/g, "0").replace(/[IQ]/g, "1");
+const isVin = (text) => VIN_SHAPE.test(text) && /[A-Z]/.test(text);
 
 function cleanVin(text) {
   const plain = foldText(text);
   const tokens = plain.split(/[^A-Z0-9]+/).filter(Boolean);
   const compact = vinFix(plain.replace(/[^A-Z0-9]/g, ""));
-  if (VIN_SHAPE.test(compact)) return compact;
+  if (isVin(compact)) return compact;
   for (const token of tokens) {
     const fixed = vinFix(token);
-    if (VIN_SHAPE.test(fixed)) return fixed;
+    if (isVin(fixed)) return fixed;
   }
   for (let i = 0; i < tokens.length; i += 1) {
     let acc = "";
@@ -600,7 +603,7 @@ function cleanVin(text) {
       acc += tokens[j];
       if (acc.length === 17) {
         const fixed = vinFix(acc);
-        if (VIN_SHAPE.test(fixed)) return fixed;
+        if (isVin(fixed)) return fixed;
         break;
       }
     }

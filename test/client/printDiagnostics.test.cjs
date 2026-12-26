@@ -148,6 +148,75 @@ function cutBlock(source, startMarker, endMarker = "\n}") {
   });
 
   // -------------------------------------------------------------------------
+  // A silent print never shows its window
+  // -------------------------------------------------------------------------
+  // A silent print (the cropped and straightened scan picture, a Desktop PDF, a
+  // rotated attachment) must not put a window in front of the app: showInactive()
+  // still raises the window over the main window and interrupted the UI. Both
+  // print windows are created hidden and stay hidden for the job - Chromium
+  // renders and prints a hidden window.
+  console.log("\nThe print window");
+
+  await check("a silent print keeps its window hidden", () => {
+    const doc = cutBlock(main, "function PrintDocument(base64, filename");
+    const image = cutBlock(main, "function printImageDataUrl(dataUrl)");
+    ok(doc.includes("show: false"), "the document window is created hidden");
+    ok(image.includes("show: false"), "the picture window is created hidden");
+    ok(
+      doc.includes("paintWhenInitiallyHidden: true") &&
+        image.includes("paintWhenInitiallyHidden: true"),
+      "a hidden window still paints, so it can be printed"
+    );
+    ok(
+      doc.includes("backgroundThrottling: false") &&
+        image.includes("backgroundThrottling: false"),
+      "and keeps rendering while the print is prepared"
+    );
+    ok(
+      !doc.includes("printWin.showInactive()"),
+      "the document print never shows its window up front"
+    );
+    ok(
+      !image.includes("printWin.showInactive()"),
+      "the picture print never shows its window up front"
+    );
+  });
+
+  await check("only a blank hidden render falls back to a shown window", () => {
+    const fallback = cutBlock(
+      main,
+      "function ShowPrintWindowFallback(printWin, logTag, filename)"
+    );
+    ok(fallback.includes("showInactive()"), "the window is shown without taking the keyboard");
+    ok(fallback.includes("isDestroyed()"), "a window already gone is left alone");
+    ok(fallback.includes("LogPrint("), "and the fallback is logged");
+    ok(
+      main.includes('BringPrintWindowToFront(printWin, logTag, filename);') &&
+        main.includes('ShowPrintWindowFallback(printWin, logTag, filename);'),
+      "the document print shows its window only for the dialog or a blank render"
+    );
+    const doc = cutBlock(main, "function PrintDocument(base64, filename");
+    const image = cutBlock(main, "function printImageDataUrl(dataUrl)");
+    ok(
+      doc.includes('if (check.state === "blank" && !printWin.isVisible())'),
+      "the document print retries only while the window was hidden"
+    );
+    ok(
+      doc.includes("await pdfReady.wait(PrintPdfReadyTimeoutMs)"),
+      "and waits for the shown viewer again"
+    );
+    ok(
+      image.includes('if (check.state === "blank" && !printWin.isVisible())') &&
+        image.includes('ShowPrintWindowFallback(printWin, "[PrintImage]", "the picture");'),
+      "the picture print retries only while the window was hidden"
+    );
+    ok(
+      image.includes("await WaitForImageDecode(printWin.webContents);"),
+      "and waits for the image again"
+    );
+  });
+
+  // -------------------------------------------------------------------------
   // A copy that did not come out keeps its file
   // -------------------------------------------------------------------------
   console.log("\nThe source file");

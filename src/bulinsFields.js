@@ -95,16 +95,6 @@ const DEFAULT_LABELS = {
   show: "Покажи инфо / Show info",
   prev: "Предишна страница / Previous page",
   next: "Следваща страница / Next page",
-  // The calendar button on the portal's date fields (see applyDatePickers in
-  // the injected script below).
-  dateOpen: "Изберете дата / Choose a date",
-  dateToday: "Днес / Today",
-  dateClear: "Изчисти / Clear",
-  datePrev: "Предишен месец / Previous month",
-  dateNext: "Следващ месец / Next month",
-  dateMonths:
-    "Януари,Февруари,Март,Април,Май,Юни,Юли,Август,Септември,Октомври,Ноември,Декември",
-  dateWeekdays: "пн,вт,ср,чт,пт,сб,нд",
   saved: "✓ Полицата е записана / Policy saved",
   complete: "Маркирай като завършена / Mark as completed",
   completeHint: "Изтеглени PDF: {n}/2",
@@ -269,7 +259,10 @@ export function overlayPayload(
     // The kiosk landing page's language and country choice. With both set the
     // wizard starts straight on the customer's form instead of asking again
     // (see autoLoadWizard in the script below).
-    autoLang: source.autoLang === "tr" || source.autoLang === "en" ? source.autoLang : "",
+    autoLang:
+      source.autoLang === "tr" || source.autoLang === "en" || source.autoLang === "bg"
+        ? source.autoLang
+        : "",
     autoCountry: /^[a-z]{2}$/i.test(String(source.autoCountry || ""))
       ? String(source.autoCountry).toUpperCase()
       : "",
@@ -465,6 +458,26 @@ export const OVERLAY_SCRIPT = String.raw`
     var state = shadow.__insuranceState || { filled: {}, touched: [] };
     shadow.__insuranceState = state;
 
+    // The printed text of the control's own cell. A cell holding several
+    // controls (a shared table cell or form row) carries the labels of its
+    // neighbours too: a long keyword of another field then beat this control's
+    // own short label. That is how the VIN box ("Рама:") was filled with the
+    // Registration certificate no. ("Номер на свидетелство за регистрация на
+    // МПС:") - the certificate number's keyword matched the shared cell first.
+    // Such a shared cell contributes nothing; the control's own label, attrs
+    // and stable name still identify it.
+    var cellTextOf = function (el) {
+      var cell = el.closest ? el.closest("td, th, div, li, p") : null;
+      if (!cell) return "";
+      try {
+        if (typeof cell.querySelectorAll === "function") {
+          var list = cell.querySelectorAll("input, select, textarea");
+          if (list && typeof list.length === "number" && list.length > 1) return "";
+        }
+      } catch (e) {}
+      return String(cell.innerText || cell.textContent || "");
+    };
+
     var labelOf = function (el) {
       var parts = [];
       try {
@@ -474,8 +487,7 @@ export const OVERLAY_SCRIPT = String.raw`
         }
         var wrap = el.closest ? el.closest("label") : null;
         if (wrap) parts.push(wrap.innerText || wrap.textContent);
-        var cell = el.closest ? el.closest("td, th, div, li, p") : null;
-        if (cell) parts.push(cell.innerText || cell.textContent);
+        parts.push(cellTextOf(el));
       } catch (e) {}
       ["aria-label", "placeholder", "name", "id", "title"].forEach(function (attr) {
         try {
@@ -685,6 +697,10 @@ export const OVERLAY_SCRIPT = String.raw`
       var name = norm(el.name || el.id).replace(/_/g, ".");
       return ({
         "vehicle.dkn": "CarNumber", "vehicle.registrationnumber": "RegistrationNumber",
+        // The chassis number ("Рама:"). Pinned by name like the plate and the
+        // certificate number: its printed label is short ("Рама:") and must
+        // never be resolved through a neighbour's text.
+        "vehicle.rama": "Vin",
         "vehicle.vehiclehp.id": "VehicleKind", "vehicle.coupe.id": "Coupe",
         "vehicle.seats": "Seats", "border.clientfullname": "OwnerName",
         "border.clientaddress": "OwnerAddress", "border.country.id": "Country"
@@ -2283,14 +2299,16 @@ export const OVERLAY_SCRIPT = String.raw`
     if (PAYLOAD.autoLoginFailed) clearAutoLoginFields();
 
     var runFill = function (isRetry) {
-      if (!PAYLOAD.fields) return;
-      if (PAYLOAD.scan && PAYLOAD.issued) return;
+      if (!PAYLOAD.fields) { state.fillSettled = true; return; }
+      if (PAYLOAD.scan && PAYLOAD.issued) { state.fillSettled = true; return; }
       if (isRetry && state.cleared) return;
       if (!isRetry) state.cleared = false;
-      if (portalHasError()) return;
+      if (portalHasError()) { state.fillSettled = true; return; }
       if (!isRetry) {
         // A fresh fill (the load pass, or "Fill again") starts a new sequence.
         state.fillPasses = 0;
+        // The kiosk's input shimmer shows while the pass is still on its way.
+        state.fillSettled = false;
         if (state.fillTimer) {
           clearTimeout(state.fillTimer);
           state.fillTimer = null;
@@ -2348,10 +2366,26 @@ export const OVERLAY_SCRIPT = String.raw`
           reportBulinsError("number", vinText);
           return;
         }
+        // A control the portal NAMES is that field's own box and is tried
+        // first; the keyword pass only looks at the unnamed controls. Without
+        // the named-first order a control matched by a shared/neighbour label
+        // earlier in the page could take the value meant for the named one -
+        // the VIN box ("Рама:") ending up with the Registration certificate no.
+        var candidates = [];
         for (var j = 0; j < elements.length; j++) {
-          var item = elements[j];
+          var namedItem = elements[j];
+          if (namedItem.used || namedItem.named !== pair.key) continue;
+          candidates.push(namedItem);
+        }
+        for (var u = 0; u < elements.length; u++) {
+          var unnamed = elements[u];
+          if (unnamed.used || unnamed.named) continue;
+          if (!textHasKeyword(unnamed.text, pair.keyword)) continue;
+          candidates.push(unnamed);
+        }
+        for (var c = 0; c < candidates.length; c++) {
+          var item = candidates[c];
           if (item.used) continue;
-          if (item.named ? item.named !== pair.key : !textHasKeyword(item.text, pair.keyword)) continue;
           if (PAYLOAD.translations[pair.key] && item.el.tagName !== "SELECT") continue;
           if (pair.key === "Duration" && !looksLikePeriodField(item)) continue;
           // Never overwrite a value that is already there: it may be the
@@ -2402,10 +2436,6 @@ export const OVERLAY_SCRIPT = String.raw`
           break;
         }
       });
-      refreshRows();
-      // The kiosk wizard mirrors the values the fill pass just typed.
-      if (typeof __autonomousRefresh === "function") __autonomousRefresh();
-
       // The portal loads the model list AFTER the make is chosen, and only then
       // reveals the "other model" input. A single pass would therefore leave
       // Модел empty. Re-run a few times (never for ever) so those fields are
@@ -2415,12 +2445,20 @@ export const OVERLAY_SCRIPT = String.raw`
         var value = PAYLOAD.fields[pair.key];
         return value != null && value !== "" && !state.filled[pair.key];
       });
-      if (outstanding && state.fillPasses < 6) {
+      // False once every value is in, or the last pass has run: the kiosk's
+      // input shimmer stops then instead of waiting for ever. The retry timer
+      // is set BEFORE the wizard refresh below, so that refresh sees the
+      // pending fill (state.fillTimer) instead of starting another fresh pass.
+      state.fillSettled = !(outstanding && state.fillPasses < 6);
+      if (!state.fillSettled) {
         state.fillTimer = setTimeout(function () {
           state.fillTimer = null;
           runFill(true);
         }, 700);
       }
+      refreshRows();
+      // The kiosk wizard mirrors the values the fill pass just typed.
+      if (typeof __autonomousRefresh === "function") __autonomousRefresh();
     };
 
     // Put back what was there before we typed. A field the worker has changed
@@ -2917,16 +2955,11 @@ export const OVERLAY_SCRIPT = String.raw`
     }
 
     // ------------------------------------------------------------------
-    // Calendar picker for the portal's date fields.
-    //
-    // The portal's own calendar sits next to its date inputs, but inside the
-    // embedded view it never shows (a popup the view refuses, or a widget the
-    // portal hides). The worker is left with a bare text box for the policy's
-    // dates. Each date field therefore gets a small calendar button in the
-    // overlay (shadow DOM, so no portal stylesheet can hide it) that opens our
-    // own dd.mm.yyyy calendar and writes the picked day in the portal's own
-    // format (dd.mm.yyyy - or the separator the field already uses). The kiosk
-    // wizard draws the same picker on its date cards (see below).
+    // Date helpers, used by the kiosk wizard's date cards. The employee pages
+    // leave the portal's date inputs to the portal's own calendar - no overlay
+    // button or popup is drawn into them. The wizard reads the portal's own
+    // dd.mm.yyyy values, lays out a month grid and writes a picked day back in
+    // the portal's format (see the "Autonomous (kiosk) mode" section below).
     // ------------------------------------------------------------------
     var datePad2 = function (n) { return (n < 10 ? "0" : "") + n; };
     var dateIsoFromDate = function (d) {
@@ -2971,49 +3004,6 @@ export const OVERLAY_SCRIPT = String.raw`
       }
       return cells;
     };
-    var DATE_MONTH_NAMES_FALLBACK = [
-      "Януари", "Февруари", "Март", "Април", "Май", "Юни",
-      "Юли", "Август", "Септември", "Октомври", "Ноември", "Декември"
-    ];
-    var DATE_WEEKDAYS_FALLBACK = ["пн", "вт", "ср", "чт", "пт", "сб", "нд"];
-    var dateMonthLabel = function (iso) {
-      var base = dateIsoFromValue(iso) || dateTodayIso();
-      var names = String((PAYLOAD.labels && PAYLOAD.labels.dateMonths) || "").split(",");
-      var name = String(names[Number(base.slice(5, 7)) - 1] || "").trim();
-      if (!name) name = DATE_MONTH_NAMES_FALLBACK[Number(base.slice(5, 7)) - 1];
-      return name + " " + base.slice(0, 4);
-    };
-    var DATE_FIELD_WORDS = [
-      "дата", "date", "tarih", "tarihi", "tescil", "valid from", "valid until",
-      "registration date", "first registration", "baslangic", "başlangıç",
-      "bitis", "bitiş", "contractbegin", "contractend"
-    ];
-    var DATE_FIELD_NAME_PATTERN =
-      /contract\.?(begin|end)|contractbegin|contractend|(^|[._-])(date|tarih)([._-]|$)|startdate|enddate|registrationdate|dknvalidity/i;
-    var isDateField = function (el) {
-      if (!el) return false;
-      var type = String(el.type || "text").toLowerCase();
-      if (type === "date" || type === "datetime-local") return true;
-      if (type !== "text" && type !== "search" && type !== "tel" && type !== "") return false;
-      var name = "";
-      try {
-        name = String(el.name || "") + " " + String(el.id || "") + " " +
-          String(el.getAttribute("name") || "") + " " + String(el.getAttribute("id") || "");
-      } catch (e) {}
-      if (DATE_FIELD_NAME_PATTERN.test(name)) return true;
-      var target = "";
-      try { target = rememberTarget(el); } catch (e) {}
-      if (target === "StartDate" || target === "RegistrationDate") return true;
-      var text = labelOf(el);
-      for (var i = 0; i < DATE_FIELD_WORDS.length; i += 1) {
-        if (hasWord(text, DATE_FIELD_WORDS[i])) return true;
-      }
-      // A value that already reads as a date (the portal's date fields carry
-      // dd.mm.yyyy; a field with no telling label is still a date field).
-      var value = String(el.value || "").trim();
-      if (/^\d{1,2}[./-]\d{1,2}[./-]\d{4}/.test(value)) return true;
-      return false;
-    };
     var formatPortalDate = function (el, iso) {
       var value = dateIsoFromValue(iso);
       if (!value) return "";
@@ -3028,354 +3018,6 @@ export const OVERLAY_SCRIPT = String.raw`
       } catch (e) {}
       return value.slice(8, 10) + sep + value.slice(5, 7) + sep + value.slice(0, 4);
     };
-
-    var datePickList = shadow.__insuranceDatePickers || [];
-    shadow.__insuranceDatePickers = datePickList;
-    var datePickSeq = Number(shadow.__insuranceDateSeq || 0);
-
-    var positionDateButtons = function () {
-      var viewW = window.innerWidth ||
-        (document.documentElement && document.documentElement.clientWidth) || 2000;
-      var viewH = window.innerHeight ||
-        (document.documentElement && document.documentElement.clientHeight) || 2000;
-      for (var i = datePickList.length - 1; i >= 0; i -= 1) {
-        var entry = datePickList[i];
-        var el = entry && entry.el;
-        var btn = entry && entry.button;
-        if (!el || !btn || el.isConnected === false) {
-          if (btn && btn.parentNode) btn.parentNode.removeChild(btn);
-          datePickList.splice(i, 1);
-          continue;
-        }
-        var shown = visible(el) && !el.disabled && !el.readOnly;
-        var box = shown ? el.getBoundingClientRect() : null;
-        var size = 24;
-        var inside = Boolean(box && box.width >= 80 && box.height >= 20);
-        var x = box ? (inside ? box.left + box.width - size - 3 : box.left + box.width + 3) : -1;
-        var y = box ? box.top + (box.height - size) / 2 : -1;
-        var fits = Boolean(shown && box && x >= 0 && y >= 0 && x + size <= viewW && y + size <= viewH);
-        btn.style.display = fits ? "inline-flex" : "none";
-        if (fits) {
-          btn.style.left = Math.round(x) + "px";
-          btn.style.top = Math.round(y) + "px";
-        }
-      }
-    };
-
-    var ensureDatePopup = function () {
-      var box = shadow.getElementById("datePickerPopup");
-      if (box) return box;
-      box = document.createElement("div");
-      box.id = "datePickerPopup";
-      box.setAttribute("role", "dialog");
-      box.style.cssText =
-        "position:fixed;display:none;z-index:2147483647;width:252px;padding:8px;" +
-        "background:#1e222a;border:1px solid #3a4250;border-radius:10px;" +
-        "box-shadow:0 8px 26px rgba(0,0,0,.5);color:#e8ecf3;" +
-        "font-family:system-ui,-apple-system,Segoe UI,sans-serif;font-size:12px;";
-
-      var head = document.createElement("div");
-      head.style.cssText =
-        "display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;";
-      var navStyle =
-        "width:28px;height:26px;flex:0 0 28px;background:#3a4250;color:#e8ecf3;" +
-        "border:none;border-radius:6px;font-size:14px;line-height:1;cursor:pointer;";
-      var prev = document.createElement("button");
-      prev.type = "button";
-      prev.id = "datePickerPrev";
-      prev.textContent = "‹";
-      prev.title = PAYLOAD.labels.datePrev;
-      prev.setAttribute("aria-label", PAYLOAD.labels.datePrev);
-      prev.style.cssText = navStyle;
-      prev.addEventListener("click", function () { shiftDateMonth(-1); });
-      var label = document.createElement("span");
-      label.id = "datePickerLabel";
-      label.style.cssText = "flex:1;text-align:center;font-weight:700;font-size:13px;white-space:nowrap;";
-      var next = document.createElement("button");
-      next.type = "button";
-      next.id = "datePickerNext";
-      next.textContent = "›";
-      next.title = PAYLOAD.labels.dateNext;
-      next.setAttribute("aria-label", PAYLOAD.labels.dateNext);
-      next.style.cssText = navStyle;
-      next.addEventListener("click", function () { shiftDateMonth(1); });
-      head.appendChild(prev);
-      head.appendChild(label);
-      head.appendChild(next);
-      box.appendChild(head);
-
-      var week = document.createElement("div");
-      week.id = "datePickerWeek";
-      week.style.cssText =
-        "display:grid;grid-template-columns:repeat(7,1fr);gap:2px;margin-bottom:2px;" +
-        "color:#9aa3b2;font-size:11px;text-align:center;";
-      var weekNames = String((PAYLOAD.labels && PAYLOAD.labels.dateWeekdays) || "").split(",");
-      for (var w = 0; w < 7; w += 1) {
-        var cell = document.createElement("span");
-        var weekName = String(weekNames[w] || "").trim();
-        cell.textContent = weekName || DATE_WEEKDAYS_FALLBACK[w];
-        week.appendChild(cell);
-      }
-      box.appendChild(week);
-
-      var grid = document.createElement("div");
-      grid.id = "datePickerGrid";
-      grid.style.cssText = "display:grid;grid-template-columns:repeat(7,1fr);gap:2px;";
-      grid.addEventListener("click", function (event) {
-        var target = event && event.target;
-        var iso = "";
-        try {
-          iso = target && target.getAttribute ? target.getAttribute("data-iso") || "" : "";
-        } catch (e) {}
-        if (!iso) return;
-        if (shadow.__insuranceDates && shadow.__insuranceDates.pick) {
-          shadow.__insuranceDates.pick(iso);
-        }
-      });
-      box.appendChild(grid);
-
-      var foot = document.createElement("div");
-      foot.style.cssText = "display:flex;gap:6px;margin-top:8px;";
-      var footStyle =
-        "flex:1;padding:6px 8px;background:#272d38;color:#e8ecf3;" +
-        "border:1px solid #3a4250;border-radius:6px;font-size:12px;cursor:pointer;";
-      var todayBtn = document.createElement("button");
-      todayBtn.type = "button";
-      todayBtn.id = "datePickerToday";
-      todayBtn.textContent = PAYLOAD.labels.dateToday;
-      todayBtn.style.cssText = footStyle;
-      todayBtn.addEventListener("click", function () {
-        if (shadow.__insuranceDates && shadow.__insuranceDates.pick) {
-          shadow.__insuranceDates.pick(dateTodayIso());
-        }
-      });
-      var clearBtn = document.createElement("button");
-      clearBtn.type = "button";
-      clearBtn.id = "datePickerClear";
-      clearBtn.textContent = PAYLOAD.labels.dateClear;
-      clearBtn.style.cssText = footStyle;
-      clearBtn.addEventListener("click", function () {
-        if (shadow.__insuranceDates && shadow.__insuranceDates.clear) {
-          shadow.__insuranceDates.clear();
-        }
-      });
-      foot.appendChild(todayBtn);
-      foot.appendChild(clearBtn);
-      box.appendChild(foot);
-
-      shadow.appendChild(box);
-      return box;
-    };
-
-    var renderDatePopup = function () {
-      var box = ensureDatePopup();
-      var label = shadow.getElementById("datePickerLabel");
-      var grid = shadow.getElementById("datePickerGrid");
-      if (!box || !grid) return;
-      var month = dateIsoFromValue(shadow.__insuranceDateMonth) || dateTodayIso();
-      var monthKey = month.slice(0, 7);
-      var today = dateTodayIso();
-      var target = shadow.__insuranceDateTarget || null;
-      var selected = target ? dateIsoFromValue(target.value) : "";
-      if (label) label.textContent = dateMonthLabel(month);
-      grid.textContent = "";
-      var cells = dateMonthGrid(month);
-      for (var i = 0; i < cells.length; i += 1) {
-        var day = cells[i];
-        var btn = document.createElement("button");
-        btn.type = "button";
-        btn.textContent = String(Number(day.slice(8, 10)));
-        btn.setAttribute("data-iso", day);
-        btn.setAttribute(
-          "title",
-          day.slice(8, 10) + "." + day.slice(5, 7) + "." + day.slice(0, 4)
-        );
-        var style =
-          "height:26px;padding:0;border:1px solid transparent;border-radius:6px;" +
-          "background:transparent;font-size:12px;cursor:pointer;";
-        style += day.slice(0, 7) !== monthKey ? "color:#6b7688;" : "color:#e8ecf3;";
-        if (day === today) style += "border-color:#4f8cff;";
-        if (day === selected) {
-          style += "background:#4f8cff;color:#fff;border-color:#4f8cff;font-weight:700;";
-        }
-        btn.style.cssText = style;
-        grid.appendChild(btn);
-      }
-    };
-    var shiftDateMonth = function (delta) {
-      var base = dateIsoFromValue(shadow.__insuranceDateMonth) || dateTodayIso();
-      var y = Number(base.slice(0, 4));
-      var m = Number(base.slice(5, 7)) - 1 + delta;
-      shadow.__insuranceDateMonth = dateIsoFromDate(new Date(y, m, 1));
-      renderDatePopup();
-    };
-    var closeDatePopup = function () {
-      var box = shadow.getElementById("datePickerPopup");
-      if (box) box.style.display = "none";
-      if (shadow.__insuranceDateDown) {
-        if (document.removeEventListener) {
-          document.removeEventListener("mousedown", shadow.__insuranceDateDown, true);
-        }
-        shadow.__insuranceDateDown = null;
-      }
-      if (shadow.__insuranceDateKey) {
-        if (document.removeEventListener) {
-          document.removeEventListener("keydown", shadow.__insuranceDateKey, true);
-        }
-        shadow.__insuranceDateKey = null;
-      }
-    };
-    var positionDatePopup = function () {
-      var box = shadow.getElementById("datePickerPopup");
-      if (!box || box.style.display === "none") return;
-      var target = shadow.__insuranceDateTarget;
-      if (!target || target.isConnected === false) {
-        closeDatePopup();
-        return;
-      }
-      var rect = target.getBoundingClientRect();
-      var viewW = window.innerWidth ||
-        (document.documentElement && document.documentElement.clientWidth) || 1280;
-      var viewH = window.innerHeight ||
-        (document.documentElement && document.documentElement.clientHeight) || 800;
-      var width = box.offsetWidth || 252;
-      var height = box.offsetHeight || 280;
-      var left = Math.min(Math.max(8, rect.left), Math.max(8, viewW - width - 8));
-      var below = rect.bottom + 4 + height <= viewH - 8;
-      var top = below ? rect.bottom + 4 : Math.max(8, rect.top - height - 4);
-      box.style.left = Math.round(left) + "px";
-      box.style.top = Math.round(top) + "px";
-    };
-    var dateOutsideDown = function (event) {
-      var box = shadow.getElementById("datePickerPopup");
-      if (!box || box.style.display === "none") return;
-      var target = event && event.target;
-      var inside = function (node) {
-        if (!node || !target) return false;
-        return node === target || Boolean(node.contains && node.contains(target));
-      };
-      if (inside(box) || inside(shadow.__insuranceDateTarget) || inside(shadow.__insuranceDateButton)) {
-        return;
-      }
-      closeDatePopup();
-    };
-    var dateEscapeKey = function (event) {
-      if (event && event.key === "Escape") closeDatePopup();
-    };
-    var openDatePopup = function (el, button) {
-      if (!el || el.disabled || el.readOnly) return;
-      shadow.__insuranceDateTarget = el;
-      shadow.__insuranceDateButton = button || null;
-      shadow.__insuranceDateMonth = dateIsoFromValue(el.value) || dateTodayIso();
-      renderDatePopup();
-      var box = shadow.getElementById("datePickerPopup");
-      if (!box) return;
-      box.style.display = "block";
-      positionDatePopup();
-      if (!shadow.__insuranceDateDown && document.addEventListener) {
-        shadow.__insuranceDateDown = dateOutsideDown;
-        document.addEventListener("mousedown", dateOutsideDown, true);
-      }
-      if (!shadow.__insuranceDateKey && document.addEventListener) {
-        shadow.__insuranceDateKey = dateEscapeKey;
-        document.addEventListener("keydown", dateEscapeKey, true);
-      }
-    };
-    var applyDateValue = function (iso, clear) {
-      var el = shadow.__insuranceDateTarget;
-      closeDatePopup();
-      if (!el || el.disabled || el.readOnly) return;
-      var text = clear ? "" : formatPortalDate(el, iso);
-      if (!clear && !text) return;
-      try {
-        el.value = text;
-      } catch (e) {}
-      notify(el);
-      try {
-        el.setAttribute("data-insurance-worker-edited", "1");
-        if (clear) el.setAttribute("data-insurance-worker-cleared", "1");
-        else el.removeAttribute("data-insurance-worker-cleared");
-        el.classList.remove(SUSPECT);
-      } catch (e) {}
-      try { markSource(el, "employee"); } catch (e) {}
-      queueRemember(el, true);
-      flushRemembered();
-      try {
-        if (!clear && typeof el.focus === "function") el.focus();
-      } catch (e) {}
-    };
-    var attachDateButton = function (el) {
-      datePickSeq += 1;
-      shadow.__insuranceDateSeq = datePickSeq;
-      var button = document.createElement("button");
-      button.type = "button";
-      button.id = "datePickerBtn" + datePickSeq;
-      button.textContent = "📅";
-      var label = (PAYLOAD.labels && PAYLOAD.labels.dateOpen) || "Choose a date";
-      button.title = label;
-      button.setAttribute("aria-label", label);
-      button.style.cssText =
-        "position:fixed;display:none;align-items:center;justify-content:center;" +
-        "width:24px;height:24px;padding:0;z-index:2147483646;font-size:14px;line-height:1;" +
-        "background:#2a303b;color:#e8ecf3;border:1px solid #3a4250;border-radius:5px;" +
-        "cursor:pointer;pointer-events:auto;box-shadow:0 1px 4px rgba(0,0,0,.35);";
-      button.addEventListener("click", function (event) {
-        if (event && event.preventDefault) event.preventDefault();
-        if (event && event.stopPropagation) event.stopPropagation();
-        openDatePopup(el, button);
-      });
-      shadow.appendChild(button);
-      datePickList.push({ el: el, button: button });
-    };
-    var applyDatePickers = function () {
-      if (PAYLOAD.autonomous === true) return;
-      if (portalHasError()) return;
-      var nodes = document.querySelectorAll("input");
-      for (var i = 0; i < nodes.length; i += 1) {
-        var el = nodes[i];
-        if (!el || isLoginField(el)) continue;
-        var marked = false;
-        try {
-          marked = el.getAttribute("data-insurance-datepicker") === "1";
-        } catch (e) {}
-        if (marked) continue;
-        var type = String(el.type || "text").toLowerCase();
-        if (
-          type === "hidden" || type === "checkbox" || type === "radio" ||
-          type === "file" || type === "submit" || type === "button" ||
-          type === "reset" || type === "image" || type === "password"
-        ) {
-          continue;
-        }
-        if (el.disabled || el.readOnly) continue;
-        if (!isDateField(el)) continue;
-        try {
-          el.setAttribute("data-insurance-datepicker", "1");
-        } catch (e) {}
-        attachDateButton(el);
-      }
-      positionDateButtons();
-    };
-    var syncDateUi = function () {
-      positionDateButtons();
-      positionDatePopup();
-    };
-    shadow.__insuranceDates = {
-      sync: syncDateUi,
-      pick: function (iso) { applyDateValue(iso, false); },
-      clear: function () { applyDateValue("", true); },
-      open: openDatePopup,
-      close: closeDatePopup
-    };
-    if (!shadow.__insuranceDateWindowBound && window.addEventListener) {
-      shadow.__insuranceDateWindowBound = true;
-      window.addEventListener("scroll", function () {
-        if (shadow.__insuranceDates) shadow.__insuranceDates.sync();
-      }, true);
-      window.addEventListener("resize", function () {
-        if (shadow.__insuranceDates) shadow.__insuranceDates.sync();
-      });
-    }
 
     // ------------------------------------------------------------------
     // The office's own non-Turk tick, on the page that asks for the client's
@@ -3849,12 +3491,23 @@ export const OVERLAY_SCRIPT = String.raw`
         "background-clip:content-box;border:3px solid transparent;border-radius:999px;}",
         ".auto-shell::-webkit-scrollbar-thumb:hover,.auto-shell ::-webkit-scrollbar-thumb:hover{background-color:rgba(154,163,178,.5);}",
         ".auto-shell::-webkit-scrollbar-thumb:active,.auto-shell ::-webkit-scrollbar-thumb:active{background-color:rgba(79,140,255,.55);}",
-        ".auto-shell.auto-nav-busy::after{content:'';position:fixed;left:0;top:0;right:0;bottom:0;",
-        "background:#1e222a;z-index:2147483646;}",
+        // While a portal step is running (our click on the portal's arrow, a
+        // postback) and while a freshly loaded page is not ready yet, the shell
+        // keeps its dark veil with a spinner over it: the customer never sees
+        // the old/empty cards flash between steps.
+        ".auto-shell.auto-nav-busy::after,.auto-shell.auto-waiting::after{content:'';position:fixed;left:0;top:0;right:0;bottom:0;",
+        "background:#1e222a;z-index:2147483630;}",
+        ".auto-busy{position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483631;display:none;",
+        "flex-direction:column;align-items:center;justify-content:center;gap:16px;pointer-events:none;}",
+        ".auto-shell.auto-nav-busy .auto-busy,.auto-shell.auto-waiting .auto-busy{display:flex;}",
+        ".auto-busy-text{font-size:18px;color:#c7cfdb;}",
+        // The header stays above the veil and the spinner: its step name, language
+        // switches and the cancel button are the wizard's own, never the portal's,
+        // and the customer can always cancel while a page is loading.
         ".auto-shell{position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483600;display:flex;",
         "flex-direction:column;background:#1e222a;color:#e8ecf3;",
         "font-family:'Segoe UI',system-ui,-apple-system,sans-serif;}",
-        ".auto-top{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:14px 22px;",
+        ".auto-top{position:relative;z-index:2147483632;display:flex;align-items:center;justify-content:space-between;gap:14px;padding:14px 22px;",
         "background:#2a303b;border-bottom:1px solid #3a4250;}",
         ".auto-step{font-size:22px;font-weight:700;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
         ".auto-top-right{display:flex;align-items:center;gap:14px;flex:0 0 auto;}",
@@ -3867,6 +3520,19 @@ export const OVERLAY_SCRIPT = String.raw`
         ".auto-fields{display:flex;flex-direction:column;gap:14px;max-width:1100px;margin:0 auto;width:100%;}",
         ".auto-card{display:flex;flex-direction:column;gap:6px;}",
         ".auto-card-label{font-size:15px;font-weight:600;color:#c7cfdb;}",
+        // An empty field that still needs a value (the fill pass is on its way,
+        // or it is empty and the portal marks it required / the visit holds a
+        // value that never arrived): the border pulses, so the box never looks
+        // settled while it still waits. Tapping into the field pauses the pulse
+        // (.auto-await-paused, the accent border stays) and leaving it resumes
+        // the pulse while the value is still missing.
+        ".auto-card.auto-awaiting .auto-input,.auto-card.auto-awaiting .auto-pick{",
+        "border-color:#3f5578;animation:auto-await-border 1300ms ease-in-out infinite;}",
+        ".auto-card.auto-awaiting.auto-await-paused .auto-input,",
+        ".auto-card.auto-awaiting.auto-await-paused .auto-pick{",
+        "animation:none;border-color:#4f8cff;box-shadow:0 0 0 3px rgba(79,140,255,.25);}",
+        "@keyframes auto-await-border{0%,100%{border-color:#3f5578;box-shadow:0 0 0 0 rgba(79,140,255,0);}",
+        "50%{border-color:#4f8cff;box-shadow:0 0 0 5px rgba(79,140,255,.22);}}",
         ".auto-input-row{display:flex;align-items:stretch;gap:10px;width:100%;}",
         ".auto-clear{flex:0 0 62px;min-height:56px;display:flex;align-items:center;justify-content:center;",
         "border-radius:12px;border:1px solid #3a4250;background:#2a313d;color:#e8ecf3;font-size:32px;",
@@ -3918,6 +3584,19 @@ export const OVERLAY_SCRIPT = String.raw`
         ".auto-btn-issue{background:#2b5aa7;border-color:#2b5aa7;color:#fff;}",
         ".auto-btn[disabled]{opacity:.45;cursor:default;}",
         ".auto-btn-icon{font-size:26px;line-height:1;}",
+        ".auto-cancel-btn{display:inline-flex;align-items:center;gap:8px;min-height:42px;",
+        "padding:6px 14px;border-radius:10px;border:1px solid #5a3a3a;background:#3a2424;",
+        "color:#ffb4af;font-size:15px;font-weight:700;cursor:pointer;touch-action:manipulation;}",
+        ".auto-cancel-btn:active{background:#4a2b2b;}",
+        ".auto-btn-danger{background:#b3402f;border-color:#b3402f;color:#fff;}",
+        ".auto-confirm{position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483647;",
+        "background:rgba(10,13,18,.72);display:flex;align-items:center;justify-content:center;padding:24px;}",
+        ".auto-confirm-card{width:min(620px,94vw);display:flex;flex-direction:column;gap:14px;",
+        "padding:26px;border-radius:18px;border:1px solid #3a4250;background:#272d38;text-align:center;",
+        "box-shadow:0 18px 50px rgba(0,0,0,.45);}",
+        ".auto-confirm-title{font-size:26px;font-weight:800;}",
+        ".auto-confirm-hint{font-size:18px;line-height:1.4;color:#c7cfdb;}",
+        ".auto-confirm-actions{display:flex;gap:14px;margin-top:6px;}",
         ".auto-hidden{display:none !important;}"
       ].join("");
       AUTO_CSS += [
@@ -3977,10 +3656,19 @@ export const OVERLAY_SCRIPT = String.raw`
       var autoSavedBox = null;
       var autoPrepBox = null;
       var autoPrepText = null;
+      var autoBusyBox = null;
+      var autoBusyText = null;
       var autoNavBar = null;
       var autoPrevBtn = null;
       var autoNextBtn = null;
       var autoIssueBtn = null;
+      var autoCancelBtn = null;
+      var autoCancelText = null;
+      var autoConfirmBox = null;
+      var autoConfirmTitle = null;
+      var autoConfirmHint = null;
+      var autoConfirmKeep = null;
+      var autoConfirmYes = null;
       var autoPickBox = null;
       var autoDateBox = null;
       var autoCards = [];
@@ -3991,7 +3679,7 @@ export const OVERLAY_SCRIPT = String.raw`
       var autoCountryLookup = null;
       var autoCountryDisplay = {};
 
-      // The wizard's own words, in the two languages the customer chooses
+      // The wizard's own words, in the three languages the customer chooses
       // between at the start. Every label follows the chosen language.
       var AUTO_TEXT = {
         tr: {
@@ -4007,6 +3695,7 @@ export const OVERLAY_SCRIPT = String.raw`
           back: "Geri",
           saving: "Kaydediliyor…",
           preparing: "Hazırlanıyor…",
+          loading: "Yükleniyor…",
           savedTitle: "Poliçe kaydedildi",
           savedHint: "Belgeleriniz yazdırılıyor…",
           savedWaiting: "PDF indiriliyor: {n}/2",
@@ -4034,7 +3723,12 @@ export const OVERLAY_SCRIPT = String.raw`
           pickDate: "Tarih Seç",
           today: "Bugün",
           prevMonth: "Önceki Ay",
-          nextMonth: "Sonraki Ay"
+          nextMonth: "Sonraki Ay",
+          cancel: "Vazgeç",
+          cancelTitle: "Baştan başlamak istiyor musunuz?",
+          cancelHint: "İşlem iptal edilecek ve ilk ekrana dönülecek.",
+          cancelKeep: "Hayır, devam et",
+          cancelYes: "Evet, baştan başla"
         },
         en: {
           brand: "Self-service",
@@ -4049,6 +3743,7 @@ export const OVERLAY_SCRIPT = String.raw`
           back: "Back",
           saving: "Saving…",
           preparing: "Preparing…",
+          loading: "Loading…",
           savedTitle: "Policy saved",
           savedHint: "Printing your documents…",
           savedWaiting: "Downloading PDFs: {n}/2",
@@ -4076,7 +3771,61 @@ export const OVERLAY_SCRIPT = String.raw`
           pickDate: "Choose date",
           today: "Today",
           prevMonth: "Previous month",
-          nextMonth: "Next month"
+          nextMonth: "Next month",
+          cancel: "Cancel",
+          cancelTitle: "Start over?",
+          cancelHint:
+            "The current process will be cancelled and you will return to the first screen.",
+          cancelKeep: "No, continue",
+          cancelYes: "Yes, start over"
+        },
+        bg: {
+          brand: "Самообслужване",
+          stepLang: "Избор на език",
+          stepCountry: "Избор на държава",
+          stepClient: "Данни на клиента",
+          stepVehicle: "Данни на МПС",
+          stepPolicy: "Полица",
+          stepGeneric: "Гранична застраховка",
+          next: "Напред",
+          nextStep: "Следваща стъпка",
+          back: "Назад",
+          saving: "Запазване…",
+          preparing: "Подготовка…",
+          loading: "Зареждане…",
+          savedTitle: "Полицата е запазена",
+          savedHint: "Документите ви се отпечатват…",
+          savedWaiting: "Изтегляне на PDF: {n}/2",
+          done: "Готово",
+          pickTitle: "Изберете",
+          unavailable: "Моля, обърнете се към служител",
+          emptyPage: "Няма полета за попълване на тази страница",
+          nonTurk: "Не турчин (+5 €)",
+          cash: "В брой",
+          card: "Карта",
+          cardFee: "включва +2 € такса за карта",
+          langTitle: "Избор на език",
+          langHint: "Изберете езика за този формуляр",
+          countryTitle: "Избор на държава",
+          countryHint: "По подразбиране е избрана Турция",
+          countrySearch: "Търсене на държава...",
+          noCountry: "Няма намерена държава",
+          clear: "Изчисти",
+          field: "Поле",
+          choose: "Изберете",
+          chooseMakeFirst: "Първо изберете марка",
+          noOptions: "Няма опции",
+          pickSearch: "Търсене...",
+          pickNoMatch: "Няма резултати",
+          pickDate: "Изберете дата",
+          today: "Днес",
+          prevMonth: "Предишен месец",
+          nextMonth: "Следващ месец",
+          cancel: "Отказ",
+          cancelTitle: "Да започнем ли отначало?",
+          cancelHint: "Текущият процес ще бъде отменен и ще се върнете към първия екран.",
+          cancelKeep: "Не, продължи",
+          cancelYes: "Да, отначало"
         }
       };
       // The portal's own field names/labels are Bulgarian. The wizard shows
@@ -4160,6 +3909,45 @@ export const OVERLAY_SCRIPT = String.raw`
           currency: "Currency",
           declaration: "Declaration",
           ggoBonus: "GGO Bonus"
+        },
+        bg: {
+          clientName: "Име и фамилия",
+          clientAddress: "Адрес",
+          country: "Държава",
+          policyNumber: "Номер на полица",
+          blancNumber: "Номер на бланка",
+          blancSeries: "Серия",
+          startDate: "Начална дата",
+          endDate: "Крайна дата",
+          duration: "Период",
+          carNumber: "Регистрационен номер (ДКН)",
+          registrationNumber: "Номер на свидетелство за регистрация",
+          vin: "Рама (VIN)",
+          dknValidStart: "Валидност на ДКН от",
+          dknValidEnd: "Валидност на ДКН до",
+          vehicleKind: "Вид МПС",
+          typeVolume: "Вид МПС по обем/тонаж/места",
+          coupe: "Тип купе",
+          seats: "Брой места",
+          doors: "Брой врати",
+          alarm: "Аларма",
+          immobilizer: "Имобилайзер",
+          make: "Марка",
+          otherMark: "Друга марка",
+          model: "Модел",
+          otherModel: "Друг модел",
+          modelYear: "Година на производство",
+          colour: "Цвят",
+          registrationDate: "Първоначална регистрация",
+          purpose: "Предназначение",
+          vehicleClass: "Клас на МПС",
+          fuel: "Гориво",
+          engineCapacity: "Обем на двигателя",
+          power: "Мощност (kW)",
+          engineNumber: "Номер на двигател",
+          currency: "Валута",
+          declaration: "Декларирам",
+          ggoBonus: "ГГО бонус"
         }
       };
       var AUTO_FIELD_NAME_KEYS = {
@@ -4216,11 +4004,82 @@ export const OVERLAY_SCRIPT = String.raw`
         CurrencyType: "currency",
         Country: "country"
       };
+      // The other direction: a card's field key -> the app's target key.
+      var AUTO_KEY_TARGETS = {};
+      Object.keys(AUTO_TARGET_FIELD_KEYS).forEach(function (target) {
+        AUTO_KEY_TARGETS[AUTO_TARGET_FIELD_KEYS[target]] = target;
+      });
+      // True while the fill pass still has a value to type for this target: the
+      // box shows a loading sweep instead of an empty box that fills in later.
+      var autoAwaitingTarget = function (target) {
+        if (!target) return false;
+        if (!(PAYLOAD.fill || PAYLOAD.scan)) return false;
+        if (state.cleared || PAYLOAD.issued || PAYLOAD.ready !== true) return false;
+        if (PAYLOAD.conflicts && PAYLOAD.conflicts[target]) return false;
+        var value = PAYLOAD.fields ? PAYLOAD.fields[target] : "";
+        if (value == null || value === "") return false;
+        if (state.filled && state.filled[target]) return false;
+        return state.fillSettled !== true;
+      };
+      // True while a card should draw the customer's eye:
+      //  * the fill pass still has a value on its way for it, or
+      //  * it is empty and needs one: the portal marks it required, or the visit
+      //    holds a value for it (a scan) that never arrived (the fill settled).
+      // The border pulse stops while the customer is in the field
+      // (.auto-await-paused) and comes back after, while it is still empty.
+      var autoAwaitingCard = function (portal, isEmpty) {
+        // A filled box the portal's own validation still refuses (a pattern, a
+        // number out of range) counts as needing a value too.
+        if (!isEmpty) {
+          var invalid = false;
+          try {
+            invalid = typeof portal.checkValidity === "function" && portal.checkValidity() === false;
+          } catch (e) {}
+          if (!invalid) return false;
+        }
+        var key = "";
+        try { key = autoFieldKeyFor(portal); } catch (e) {}
+        var target = AUTO_KEY_TARGETS[key] || "";
+        if (autoAwaitingTarget(target)) return true;
+        if (PAYLOAD.issued || PAYLOAD.ready !== true) return false;
+        var required = false;
+        try {
+          required =
+            portal.required === true ||
+            String((portal.getAttribute && portal.getAttribute("aria-required")) || "").toLowerCase() === "true";
+        } catch (e) {}
+        if (required) return true;
+        var expected = target && PAYLOAD.fields ? PAYLOAD.fields[target] : "";
+        return Boolean(expected && state.fillSettled === true);
+      };
+      // The customer tapped into the field: the pulse pauses (the box keeps the
+      // accent border) until they leave it.
+      var autoSetCardPaused = function (card, paused) {
+        if (!card || !card.node || !card.node.classList) return;
+        card.node.classList.toggle("auto-await-paused", paused === true);
+      };
+      var autoAnythingAwaiting = function () {
+        if (!autoCards || !autoCards.length) return false;
+        for (var i = 0; i < autoCards.length; i += 1) {
+          if (autoCards[i] && autoCards[i].node && autoCards[i].node.classList) {
+            if (autoCards[i].node.classList.contains("auto-awaiting")) return true;
+          }
+        }
+        return false;
+      };
       var autoEl = function (tag, cls, text) {
         var node = document.createElement(tag);
         if (cls) node.className = cls;
         if (text != null) node.textContent = String(text);
         return node;
+      };
+      // The flag pictures ship with the app (renderer/flags/<cc>.png) and are
+      // served over the app's own flag:// scheme (see src/main.js): this
+      // script runs inside the remote Bulins page, which cannot read local
+      // files, and nothing is fetched from the internet any more.
+      var AUTO_FLAG_BASE = "flag://w80/";
+      var autoFlagSrc = function (code) {
+        return AUTO_FLAG_BASE + String(code || "un").toLowerCase() + ".png";
       };
       var autoFold = function (value) {
         var text = String(value == null ? "" : value).toLowerCase().trim();
@@ -4235,7 +4094,7 @@ export const OVERLAY_SCRIPT = String.raw`
           .trim();
       };
       var autoLangKey = function () {
-        return autoWizard.lang === "tr" ? "tr" : "en";
+        return autoWizard.lang === "tr" ? "tr" : autoWizard.lang === "bg" ? "bg" : "en";
       };
       var autoText = function (name) {
         var table = AUTO_TEXT[autoLangKey()] || AUTO_TEXT.en;
@@ -4297,7 +4156,7 @@ export const OVERLAY_SCRIPT = String.raw`
           // country: with both set the wizard opens straight on the form. A
           // visit that arrives without them (an older caller) still asks.
           var seedLang =
-            PAYLOAD.autoLang === "tr" || PAYLOAD.autoLang === "en"
+            PAYLOAD.autoLang === "tr" || PAYLOAD.autoLang === "en" || PAYLOAD.autoLang === "bg"
               ? PAYLOAD.autoLang
               : "";
           var seedCountry = String(PAYLOAD.autoCountry || "").toUpperCase();
@@ -4309,7 +4168,7 @@ export const OVERLAY_SCRIPT = String.raw`
             stage: seedLang ? (seedCountry ? "form" : "country") : "lang"
           };
         }
-        if (data.lang !== "tr" && data.lang !== "en") data.lang = "";
+        if (data.lang !== "tr" && data.lang !== "en" && data.lang !== "bg") data.lang = "";
         if (!data.country) data.country = "TR";
         if (data.stage !== "lang" && data.stage !== "country" && data.stage !== "form") {
           data.stage = "lang";
@@ -4359,7 +4218,14 @@ export const OVERLAY_SCRIPT = String.raw`
         if (!text) {
           try {
             var cell = el.closest ? el.closest("td, th") : null;
-            var prev = cell && cell.previousElementSibling ? cell.previousElementSibling : null;
+            // A cell holding several controls does not point at this one: its
+            // previous sibling's text may be another field's label (the VIN box
+            // labelled as the registration certificate number, say).
+            var siblings = 0;
+            if (cell && typeof cell.querySelectorAll === "function") {
+              siblings = (cell.querySelectorAll("input, select, textarea") || []).length;
+            }
+            var prev = siblings <= 1 && cell && cell.previousElementSibling ? cell.previousElementSibling : null;
             if (prev) text = String(prev.innerText || prev.textContent || "");
           } catch (e) {}
         }
@@ -4384,6 +4250,11 @@ export const OVERLAY_SCRIPT = String.raw`
         [["declar", "деклар", "beyan", "taahhut", "taahhüt"], "declaration"],
         [["друга марка", "other mark", "other brand"], "otherMark"],
         [["друг модел", "other model"], "otherModel"],
+        // The chassis number before the certificate number: "Рама" / "VIN" is
+        // short and unambiguous, while a label cell that also names the
+        // registration certificate no. ("свидетелство") must not take the VIN's
+        // card for the certificate number.
+        [["рама", "шаси", "şasi", "sasi", "vin"], "vin"],
         [["свидетелство", "registration certificate", "tescil belgesi"], "registrationNumber"],
         [["първоначална регистрация", "first registration", "ilk tescil"], "registrationDate"],
         [["номер на двигател", "motor no", "engine number"], "engineNumber"],
@@ -4466,8 +4337,12 @@ export const OVERLAY_SCRIPT = String.raw`
       ).split(" ");
       var AUTO_COUNTRY_NAME_FIX = {
         TR: { tr: "Türkiye", en: "Turkey", bg: "Турция" },
-        GB: { tr: "Birleşik Krallık", en: "United Kingdom" },
-        US: { tr: "Amerika Birleşik Devletleri", en: "United States" }
+        GB: { tr: "Birleşik Krallık", en: "United Kingdom", bg: "Обединено кралство" },
+        US: {
+          tr: "Amerika Birleşik Devletleri",
+          en: "United States",
+          bg: "Съединени американски щати"
+        }
       };
       var AUTO_COUNTRY_ALIASES = {
         TR: ["turkiye", "turkey", "турция", "turkiye cumhuriyeti"],
@@ -4503,21 +4378,33 @@ export const OVERLAY_SCRIPT = String.raw`
         PS: ["palestine", "палестина", "палестински територии", "палестински автономни територии"],
         TW: ["taiwan", "тайван"]
       };
+      // The country names are looked up once and kept: rendering the country
+      // list (every keystroke of its search, every step) asked Intl.DisplayNames
+      // for ~200 countries x 4 languages over and over, which made the list
+      // crawl on a touch-screen kiosk PC.
+      var autoCountryNameCache = {};
       var autoCountryName = function (code, lang) {
         var key = lang === "tr" ? "tr" : lang === "bg" ? "bg" : "en";
+        var cacheKey = key + ":" + code;
+        if (autoCountryNameCache[cacheKey]) return autoCountryNameCache[cacheKey];
         var fixed = AUTO_COUNTRY_NAME_FIX[code];
-        if (fixed && fixed[key]) return fixed[key];
+        if (fixed && fixed[key]) {
+          autoCountryNameCache[cacheKey] = fixed[key];
+          return fixed[key];
+        }
+        var found = "";
         try {
           if (typeof Intl !== "undefined" && Intl.DisplayNames) {
             if (!autoCountryDisplay[key]) {
               autoCountryDisplay[key] = new Intl.DisplayNames([key], { type: "region" });
             }
             var name = autoCountryDisplay[key].of(code);
-            if (name && name !== code) return String(name);
+            if (name && name !== code) found = String(name);
           }
         } catch (e) {}
-        if (key !== "en") return autoCountryName(code, "en");
-        return code;
+        if (!found) found = key !== "en" ? autoCountryName(code, "en") : code;
+        autoCountryNameCache[cacheKey] = found;
+        return found;
       };
       var autoCountryLookupMap = function () {
         if (autoCountryLookup) return autoCountryLookup;
@@ -4662,11 +4549,13 @@ export const OVERLAY_SCRIPT = String.raw`
       };
       var AUTO_DATE_MONTHS = {
         tr: ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"],
-        en: ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+        en: ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
+        bg: ["Януари", "Февруари", "Март", "Април", "Май", "Юни", "Юли", "Август", "Септември", "Октомври", "Ноември", "Декември"]
       };
       var AUTO_DATE_WEEKDAYS = {
         tr: ["Pt", "Sa", "Ça", "Pe", "Cu", "Ct", "Pz"],
-        en: ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+        en: ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"],
+        bg: ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Нд"]
       };
       var autoIsDateControl = function (el) {
         if (!el) return false;
@@ -4946,9 +4835,18 @@ export const OVERLAY_SCRIPT = String.raw`
         input.setAttribute("spellcheck", "false");
         input.addEventListener("input", function () {
           autoPushValue(portal, input.value, false);
+          autoSyncCard(card);
+        });
+        input.addEventListener("focus", function () {
+          // The customer is in the field: the border pulse pauses.
+          autoSetCardPaused(card, true);
         });
         input.addEventListener("blur", function () {
           autoPushValue(portal, input.value, true);
+          autoSetCardPaused(card, false);
+          // Still empty after leaving it: the pulse comes back; a value typed
+          // in stops it.
+          autoSyncCard(card);
         });
         card.ourInput = input;
         var inputRow = autoEl("div", "auto-input-row");
@@ -4959,6 +4857,7 @@ export const OVERLAY_SCRIPT = String.raw`
             try {
               if (typeof input.focus === "function") input.focus();
             } catch (e) {}
+            autoSyncCard(card);
           })
         );
         inputRow.appendChild(input);
@@ -5030,11 +4929,27 @@ export const OVERLAY_SCRIPT = String.raw`
               else btn.classList.remove("auto-empty");
             }
           }
+          // A select still waiting for its options/value (the model list after
+          // the make) or an empty required one pulses while the value is missing.
+          var selectAwaiting = autoAwaitingCard(portal, empty || !hasOptions);
+          if (card.node && card.node.classList) {
+            card.node.classList.toggle("auto-awaiting", Boolean(selectAwaiting));
+          }
+          if (card.node && typeof card.node.setAttribute === "function") {
+            card.node.setAttribute("aria-busy", selectAwaiting ? "true" : "false");
+          }
           return;
         }
         if (card.ourInput) {
           var value = String(portal.value == null ? "" : portal.value);
           if (card.ourInput.value !== value) card.ourInput.value = value;
+        }
+        var awaiting = autoAwaitingCard(portal, !String(portal.value == null ? "" : portal.value).trim());
+        if (card.node && card.node.classList) {
+          card.node.classList.toggle("auto-awaiting", Boolean(awaiting));
+        }
+        if (card.node && typeof card.node.setAttribute === "function") {
+          card.node.setAttribute("aria-busy", awaiting ? "true" : "false");
         }
       };
 
@@ -5047,9 +4962,14 @@ export const OVERLAY_SCRIPT = String.raw`
           autoDateBox.parentNode.removeChild(autoDateBox);
         }
         autoDateBox = null;
+        // The picker/calendar the customer had open is gone: every card's border
+        // pulse may run again - one whose value is still missing starts over.
+        for (var p = 0; p < autoCards.length; p += 1) autoSetCardPaused(autoCards[p], false);
       };
       var autoOpenPicker = function (card) {
         autoClosePicker();
+        // The customer tapped this field: its pulse pauses while the list is up.
+        autoSetCardPaused(card, true);
         var portal = card.el;
         var options = autoSelectOptions(portal);
         autoPickBox = autoEl("div", "auto-pick-box");
@@ -5139,6 +5059,8 @@ export const OVERLAY_SCRIPT = String.raw`
       // (dd.mm.yyyy) and into the wizard's field, exactly like typing it.
       var autoOpenDatePicker = function (card) {
         autoClosePicker();
+        // The customer tapped the calendar: the field's pulse pauses while it is up.
+        autoSetCardPaused(card, true);
         var portal = card.el;
         var input = card.ourInput;
         var monthIso = dateIsoFromValue(portal.value) || dateTodayIso();
@@ -5309,10 +5231,11 @@ export const OVERLAY_SCRIPT = String.raw`
         }
         return autoText("stepGeneric");
       };
-      var autoRenderFields = function () {
-        if (!autoFieldsBox) return false;
-        var controls = autoControls();
-        var sig = controls
+      // A signature of the controls on the page as they are now: a change means
+      // the portal swapped its fields (another step, an UpdatePanel postback),
+      // so the cards must be redrawn - and the values typed in first.
+      var autoFieldSignature = function (controls) {
+        return (controls || autoControls())
           .map(function (el) {
             var name = "";
             try { name = String((el.getAttribute && el.getAttribute("name")) || ""); } catch (e) {}
@@ -5327,6 +5250,11 @@ export const OVERLAY_SCRIPT = String.raw`
               String(el.tagName || "") + "|" + String(el.type || "") + opts;
           })
           .join("~");
+      };
+      var autoRenderFields = function () {
+        if (!autoFieldsBox) return false;
+        var controls = autoControls();
+        var sig = autoFieldSignature(controls);
         if (sig === autoSignature) {
           for (var i = 0; i < autoCards.length; i += 1) autoSyncCard(autoCards[i]);
           return false;
@@ -5349,7 +5277,7 @@ export const OVERLAY_SCRIPT = String.raw`
         return true;
       };
       var autoChooseLanguage = function (lang, advance) {
-        autoWizard.lang = lang === "tr" ? "tr" : "en";
+        autoWizard.lang = lang === "tr" ? "tr" : lang === "bg" ? "bg" : "en";
         if (advance === true && autoWizard.stage === "lang") autoWizard.stage = "country";
         autoSaveWizard();
         autoSignature = "";
@@ -5359,16 +5287,17 @@ export const OVERLAY_SCRIPT = String.raw`
         if (!autoLangBox) return;
         autoLangBox.textContent = "";
         autoLangBox.appendChild(
-          autoEl("div", "auto-choice-title", "Dil Seçimi / Language")
+          autoEl("div", "auto-choice-title", "Dil Seçimi / Language / Език")
         );
         autoLangBox.appendChild(
           autoEl(
             "div",
             "auto-choice-hint",
-            "Formu kullanacağınız dili seçin / Choose the language for this form"
+            "Formu kullanacağınız dili seçin / Choose the language for this form / Изберете езика за формуляра"
           )
         );
         var choices = autoEl("div", "auto-lang-choices");
+        var choiceIds = { tr: "autoLangTr", en: "autoLangEn", bg: "autoLangBg" };
         var addChoice = function (lang, label, flagCode) {
           var btn = autoEl(
             "button",
@@ -5376,11 +5305,11 @@ export const OVERLAY_SCRIPT = String.raw`
             ""
           );
           btn.type = "button";
-          btn.id = lang === "tr" ? "autoLangTr" : "autoLangEn";
+          btn.id = choiceIds[lang] || "autoLangEn";
           var img = document.createElement("img");
           img.className = "auto-choice-flag";
           img.alt = "";
-          img.setAttribute("src", "https://flagcdn.com/w80/" + flagCode + ".png");
+          img.setAttribute("src", autoFlagSrc(flagCode));
           btn.appendChild(img);
           btn.appendChild(autoEl("span", "", label));
           btn.addEventListener("click", function () {
@@ -5390,6 +5319,7 @@ export const OVERLAY_SCRIPT = String.raw`
         };
         addChoice("tr", "Türkçe", "tr");
         addChoice("en", "English", "gb");
+        addChoice("bg", "Български", "bg");
         autoLangBox.appendChild(choices);
       };
       var autoRenderCountries = function () {
@@ -5404,7 +5334,8 @@ export const OVERLAY_SCRIPT = String.raw`
           if (query) {
             var en = item.code ? autoCountryName(item.code, "en") : item.text;
             var tr = item.code ? autoCountryName(item.code, "tr") : item.text;
-            var hay = autoFold([name, en, tr, item.code, item.text].join(" "));
+            var bg = item.code ? autoCountryName(item.code, "bg") : item.text;
+            var hay = autoFold([name, en, tr, bg, item.code, item.text].join(" "));
             if (hay.indexOf(query) === -1) return;
           }
           var selected =
@@ -5419,10 +5350,9 @@ export const OVERLAY_SCRIPT = String.raw`
           var flag = document.createElement("img");
           flag.className = "auto-choice-flag";
           flag.alt = item.code || "";
-          flag.setAttribute(
-            "src",
-            "https://flagcdn.com/w80/" + String(item.code || "un").toLowerCase() + ".png"
-          );
+          flag.setAttribute("loading", "lazy");
+          flag.setAttribute("decoding", "async");
+          flag.setAttribute("src", autoFlagSrc(item.code || "un"));
           row.appendChild(flag);
           row.appendChild(autoEl("span", "auto-country-name", name || item.text));
           row.addEventListener("click", function () {
@@ -5511,7 +5441,12 @@ export const OVERLAY_SCRIPT = String.raw`
             }
             return;
           }
-          var ready = PAYLOAD.ready === true && !portalHasError() && !state.navBusy && !autoBusy;
+          var ready =
+            PAYLOAD.ready === true &&
+            !portalHasError() &&
+            !state.navBusy &&
+            !autoBusy &&
+            !(autoShell && autoShell.classList && autoShell.classList.contains("auto-waiting"));
           var prev = ready ? findNavTarget("prev") : null;
           var next = ready ? findNavTarget("next") : null;
           var save = ready ? findSaveTarget() : null;
@@ -5576,9 +5511,23 @@ export const OVERLAY_SCRIPT = String.raw`
         };
         autoLangSwitch.__tr = addLangButton("tr", "TR", "autoLangSwitchTr");
         autoLangSwitch.__en = addLangButton("en", "EN", "autoLangSwitchEn");
+        autoLangSwitch.__bg = addLangButton("bg", "BG", "autoLangSwitchBg");
         topRight.appendChild(autoLangSwitch);
         autoBrandNode = autoEl("div", "auto-brand", autoText("brand"));
         topRight.appendChild(autoBrandNode);
+        // Cancel and start over: the customer's way out of the whole process
+        // while the portal covers the kiosk page. It asks first (autoConfirmBox
+        // below) and is hidden once the policy is issued.
+        autoCancelBtn = autoEl("button", "auto-cancel-btn", "");
+        autoCancelBtn.type = "button";
+        autoCancelBtn.id = "autoCancel";
+        autoCancelBtn.appendChild(autoEl("span", "auto-cancel-x", "✕"));
+        autoCancelText = autoEl("span", "auto-cancel-text", autoText("cancel"));
+        autoCancelBtn.appendChild(autoCancelText);
+        autoCancelBtn.addEventListener("click", function () {
+          if (autoConfirmBox) autoConfirmBox.classList.remove("auto-hidden");
+        });
+        topRight.appendChild(autoCancelBtn);
         top.appendChild(topRight);
         autoShell.appendChild(top);
 
@@ -5597,6 +5546,8 @@ export const OVERLAY_SCRIPT = String.raw`
         search.type = "text";
         search.setAttribute("autocomplete", "off");
         search.setAttribute("spellcheck", "false");
+        // The country names are cached (see autoCountryName) and the flags load
+        // lazily, so redrawing the list on each keystroke stays fast.
         search.addEventListener("input", function () {
           autoRenderCountries();
         });
@@ -5656,6 +5607,57 @@ export const OVERLAY_SCRIPT = String.raw`
         autoNavBar.appendChild(autoIssueBtn);
         autoNavBar.appendChild(autoNextBtn);
         autoShell.appendChild(autoNavBar);
+
+        // The spinner shown on the dark veil while a step runs or a freshly
+        // loaded page is still preparing (see .auto-nav-busy / .auto-waiting).
+        autoBusyBox = autoEl("div", "auto-busy");
+        autoBusyBox.id = "autoBusy";
+        autoBusyBox.appendChild(autoEl("div", "auto-spinner"));
+        autoBusyText = autoEl("div", "auto-busy-text", autoText("loading"));
+        autoBusyBox.appendChild(autoBusyText);
+        autoShell.appendChild(autoBusyBox);
+
+        // The cancel confirmation: drawn in the wizard (a portal page asks
+        // nothing by itself). Confirming ends the visit in main through
+        // AutonomousCancel - the portal view closes, the scan is dismissed and
+        // the kiosk page returns to its landing page for the next customer.
+        autoConfirmBox = autoEl("div", "auto-confirm auto-hidden");
+        autoConfirmBox.id = "autoConfirm";
+        var autoConfirmCard = autoEl("div", "auto-confirm-card");
+        autoConfirmTitle = autoEl("div", "auto-confirm-title", autoText("cancelTitle"));
+        autoConfirmHint = autoEl("div", "auto-confirm-hint", autoText("cancelHint"));
+        var autoConfirmActions = autoEl("div", "auto-confirm-actions");
+        autoConfirmKeep = autoEl("button", "auto-btn", autoText("cancelKeep"));
+        autoConfirmKeep.type = "button";
+        autoConfirmKeep.id = "autoConfirmKeep";
+        autoConfirmYes = autoEl(
+          "button",
+          "auto-btn auto-btn-danger",
+          autoText("cancelYes")
+        );
+        autoConfirmYes.type = "button";
+        autoConfirmYes.id = "autoConfirmYes";
+        autoConfirmKeep.addEventListener("click", function () {
+          if (autoConfirmBox) autoConfirmBox.classList.add("auto-hidden");
+        });
+        autoConfirmYes.addEventListener("click", function () {
+          if (autoConfirmBox) autoConfirmBox.classList.add("auto-hidden");
+          try {
+            if (
+              window.bulinsBridge &&
+              typeof window.bulinsBridge.cancelKiosk === "function"
+            ) {
+              window.bulinsBridge.cancelKiosk();
+            }
+          } catch (e) {}
+        });
+        autoConfirmActions.appendChild(autoConfirmKeep);
+        autoConfirmActions.appendChild(autoConfirmYes);
+        autoConfirmCard.appendChild(autoConfirmTitle);
+        autoConfirmCard.appendChild(autoConfirmHint);
+        autoConfirmCard.appendChild(autoConfirmActions);
+        autoConfirmBox.appendChild(autoConfirmCard);
+        autoShell.appendChild(autoConfirmBox);
 
         // The worker's own overlay chrome is not the kiosk's: keep it hidden.
         ["back", "bar", "cancelScan", "nav", "completeBanner"].forEach(function (id) {
@@ -5745,6 +5747,12 @@ export const OVERLAY_SCRIPT = String.raw`
       var autoSyncLabels = function () {
         if (autoBrandNode) autoBrandNode.textContent = autoText("brand");
         if (autoPrepText) autoPrepText.textContent = autoText("preparing");
+        if (autoBusyText) autoBusyText.textContent = autoText("loading");
+        if (autoCancelText) autoCancelText.textContent = autoText("cancel");
+        if (autoConfirmTitle) autoConfirmTitle.textContent = autoText("cancelTitle");
+        if (autoConfirmHint) autoConfirmHint.textContent = autoText("cancelHint");
+        if (autoConfirmKeep) autoConfirmKeep.textContent = autoText("cancelKeep");
+        if (autoConfirmYes) autoConfirmYes.textContent = autoText("cancelYes");
         if (autoPrevBtn && autoPrevBtn.textSpan) autoPrevBtn.textSpan.textContent = autoText("back");
         if (autoNextBtn && autoNextBtn.textSpan) autoNextBtn.textSpan.textContent = autoText("next");
         if (autoIssueBtn && autoIssueBtn.textSpan && !autoBusy) {
@@ -5753,6 +5761,7 @@ export const OVERLAY_SCRIPT = String.raw`
         if (autoLangSwitch) {
           if (autoLangSwitch.__tr) autoLangSwitch.__tr.classList.toggle("active", autoWizard.lang === "tr");
           if (autoLangSwitch.__en) autoLangSwitch.__en.classList.toggle("active", autoWizard.lang === "en");
+          if (autoLangSwitch.__bg) autoLangSwitch.__bg.classList.toggle("active", autoWizard.lang === "bg");
         }
         if (autoCountryBox && autoCountryBox.children) {
           if (autoCountryBox.children[0]) autoCountryBox.children[0].textContent = autoText("countryTitle");
@@ -5760,8 +5769,9 @@ export const OVERLAY_SCRIPT = String.raw`
         }
         if (autoCountrySearch) autoCountrySearch.setAttribute("placeholder", autoText("countrySearch"));
       };
+      var autoRefreshing = false;
       var autoRefresh = function () {
-        if (!autoShell) return;
+        if (!autoShell || autoRefreshing) return;
         var issued = PAYLOAD.issued === true;
         var login = false;
         var langStage = false;
@@ -5772,16 +5782,48 @@ export const OVERLAY_SCRIPT = String.raw`
             if (node && node.style) node.style.display = "none";
           });
           autoSyncLabels();
+          // Once the policy is issued there is nothing left to cancel: the
+          // saved screen stays up while the PDFs print and the visit completes
+          // itself.
+          if (autoCancelBtn) autoCancelBtn.style.display = issued ? "none" : "inline-flex";
+          if (autoConfirmBox && issued) autoConfirmBox.classList.add("auto-hidden");
           login = !issued && autoIsLoginPage();
           langStage = !issued && !login && autoWizard.stage === "lang";
           countryStage = !issued && !login && autoWizard.stage === "country";
+          // A page that has not finished loading yet (the dom-ready injection
+          // runs before the portal's form is complete) - or a portal page with
+          // no controls at all (the menu / redirect pages the kiosk's automatic
+          // login and form opening pass through): the dark veil and its spinner
+          // stay up, so the customer never sees half-built, empty or "no fields"
+          // screens between the reading screen and the form. A page that stays
+          // control-less for a few seconds shows its cards (the empty hint)
+          // instead, so a visit can never hide behind the spinner for ever.
+          var waiting = PAYLOAD.ready !== true && !issued && !login;
+          if (!waiting && !issued && !login && !langStage && !countryStage) {
+            var hasControls = false;
+            try { hasControls = autoControls().length > 0; } catch (e) { hasControls = true; }
+            if (!hasControls) {
+              if (!state.noControlsSince) state.noControlsSince = Date.now();
+              waiting = Date.now() - state.noControlsSince < 4000;
+            } else {
+              state.noControlsSince = 0;
+            }
+          } else if (issued || login || langStage || countryStage) {
+            state.noControlsSince = 0;
+          }
+          if (autoShell && autoShell.classList) {
+            autoShell.classList.toggle("auto-waiting", waiting);
+          }
+          // The same words as the preload's first-paint cover while a page is
+          // preparing; "Loading…" while a step's postback runs.
+          if (autoBusyText) autoBusyText.textContent = autoText(waiting ? "preparing" : "loading");
           if (autoTopStep) {
             autoTopStep.textContent = issued
               ? autoText("savedTitle")
               : login
                 ? autoText("preparing")
                 : langStage
-                  ? "Dil Seçimi / Language"
+                  ? "Dil Seçimi / Language / Език"
                   : countryStage
                     ? autoText("stepCountry")
                     : autoPageTitle();
@@ -5826,10 +5868,33 @@ export const OVERLAY_SCRIPT = String.raw`
         }
         try {
           if (PAYLOAD.ready === true) autoApplyCountry();
+          // The visit's values are typed into the portal BEFORE the cards are
+          // drawn: the first paint of a step already holds them, and a
+          // same-document step swap (a changed control signature) is filled the
+          // same way - no empty -> value flash. A fill that is already on its
+          // retry cycle (state.fillTimer) is left to its retries, so a value
+          // that can never be typed cannot start a fresh pass on every sync.
+          var stepChanged = Boolean(autoFieldsBox) && autoFieldSignature() !== autoSignature;
+          if (
+            PAYLOAD.ready === true &&
+            (PAYLOAD.fill || PAYLOAD.scan) &&
+            !state.cleared &&
+            !PAYLOAD.issued &&
+            !state.fillTimer &&
+            !portalHasError() &&
+            (stepChanged || autoAnythingAwaiting())
+          ) {
+            autoRefreshing = true;
+            try {
+              runFill();
+            } finally {
+              autoRefreshing = false;
+            }
+          }
           var rebuilt = autoRenderFields();
           // A same-document postback (an UpdatePanel step) swaps the fields in
-          // place: the new cards are drawn, so the navigation veil comes off.
-          if (rebuilt) autoHideNavVeil();
+          // place: the veil comes off once the new cards carry their values.
+          if ((rebuilt || !state.navBusy) && !autoAnythingAwaiting()) autoHideNavVeil();
         } catch (err) {
           autoShowError(err);
         }
@@ -5877,10 +5942,6 @@ export const OVERLAY_SCRIPT = String.raw`
       // non-Turk tick belongs to it, so try again with the same passes the
       // defaults use.
       ensureNonTurk();
-      applyDatePickers();
-      if (shadow.__insuranceDates && shadow.__insuranceDates.sync) {
-        shadow.__insuranceDates.sync();
-      }
       if (shadow.__insuranceNav && shadow.__insuranceNav.sync) {
         shadow.__insuranceNav.sync();
       }
@@ -5933,7 +5994,6 @@ export const OVERLAY_SCRIPT = String.raw`
         if (PAYLOAD.fill) runFill();
         applyVehicleDefaults();
         applySuggestionPickers();
-        applyDatePickers();
       });
     }
 
