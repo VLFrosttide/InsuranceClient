@@ -51,6 +51,18 @@ const POLICY = {
   VehicleKind: "Otomobil",
 };
 
+check("invalid calendar days never auto-price an issued policy", () => {
+  eq(portalPolicyFacts({ ...POLICY, ContractEnd: "31.04.2026" }).ok, false);
+  eq(portalPolicyFacts({ ...POLICY, ContractBegin: "2026-02-29" }).ok, false);
+});
+
+check("issued facts and PDF fields must agree after formatting", () => {
+  eq(CTX.issuedNumbersConflict({ CarNumber: "34 AB 123" }, { carNumber: "34ab123" }), false);
+  eq(CTX.issuedNumbersConflict({ CarNumber: "34 AB 123" }, { carNumber: "34AB124" }), true);
+  eq(CTX.issuedNumbersConflict({ PolicyNumber: "12345678" }, { policyNumber: "12345679" }), true);
+  eq(CTX.issuedNumbersConflict({}, { conflict: true }), true);
+});
+
 check("a full record maps to the form's own values", () => {
   const facts = portalPolicyFacts(POLICY);
   eq(facts.ok, true, "ok");

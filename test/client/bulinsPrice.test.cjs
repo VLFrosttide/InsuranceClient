@@ -55,6 +55,7 @@ const PRICING = {
   });
 
   await check("an unknown duration is not guessed", () => {
+    eq(durationDaysFromRecord({ ContractBegin: "31.02.2024", ValidityMonths: "1" }), 0);
     eq(durationDaysFromRecord({}), 0);
     eq(durationDaysFromRecord({ ValidityMonths: "12" }), 0);
   });

@@ -199,6 +199,27 @@ function open(row, response, onDone) {
     eq(e.specValue("CurrencyType"), "EUR", "currency");
   });
 
+  await check("a worker can change the currency of a walk-in only", async () => {
+    CTX.userRole = "2";
+    try {
+      open(storedRow());
+      const walkInCurrency = lastSpec.find((s) => s.key === "CurrencyType");
+      eq(walkInCurrency.disabled, false, "walk-in currency is editable");
+
+      open({ ...storedRow(), BrokerId: 7, Broker: "Euroins" });
+      const brokerCurrency = lastSpec.find((s) => s.key === "CurrencyType");
+      eq(brokerCurrency.disabled, true, "an email policy's currency is locked");
+      eq(brokerCurrency.value, "EUR", "and keeps its stored value");
+
+      CTX.userRole = "1";
+      open({ ...storedRow(), BrokerId: 7, Broker: "Euroins" });
+      const adminCurrency = lastSpec.find((s) => s.key === "CurrencyType");
+      eq(adminCurrency.disabled, false, "an admin may still correct it");
+    } finally {
+      CTX.userRole = "1";
+    }
+  });
+
   await check("admins get the author and broker dropdowns, workers do not", async () => {
     CTX.userRole = "1";
     const e = open({

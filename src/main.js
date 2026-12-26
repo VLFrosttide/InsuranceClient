@@ -25,6 +25,7 @@ import dnsLookup from "node:dns";
 import crypto from "node:crypto";
 import electronUpdater from "electron-updater";
 import { Outbox } from "./outbox.js";
+import { ScanLifecycle, scanIdentity, scanSignature } from "./scanLifecycle.js";
 import { BulinsController } from "./bulins.js";
 import {
   ScanWatcher,
@@ -34,10 +35,23 @@ import {
   scanWordHits,
 } from "./scans.js";
 import { analyzeScan, orientScan, flipPlan } from "./scanOrient.js";
-import { splitScan } from "./scanSplit.js";
+import { panelCrops } from "./scanSplit.js";
+import {
+  analyzeLeftPanel,
+  analyzeRightPanel,
+  readLeftPanel,
+  readRightPanel,
+  pageWords,
+  grayLevels,
+  engineScale,
+  panelReadText,
+  loadLearned,
+  saveLearned,
+  learnFromAnswers,
+  learnAnswersFromRecord,
+} from "./scanPanels.js";
 import {
   pdfFields,
-  policyPdfName,
   policyNumberLooksRight,
   blankNumberLooksRight,
 } from "./pdfFields.js";
@@ -48,9 +62,25 @@ import {
   desktopPdfIdentity,
   desktopPdfPrintOrder,
   desktopPdfShouldPrint,
+  pdfSignature,
+  registerVisitPdf,
+  visitPolicyPdf,
 } from "./desktopPdfWatch.js";
 import { API } from "./config.js";
 import { runDocumentArchive, defaultArchiveDir } from "./documentArchive.js";
+import {
+  AUTONOMOUS_SETTINGS_FILE,
+  describeDisplays,
+  kioskBounds,
+  kioskWorkAreaBounds,
+  loadAutonomousSettings,
+  pickAutonomousDisplay,
+  saveAutonomousSettings,
+} from "./autonomous.js";
+import {
+  AutonomousCredentialStore,
+  AUTONOMOUS_CREDENTIALS_FILE,
+} from "./autonomousCredentials.js";
 const { autoUpdater } = electronUpdater;
 let win;
 // True while the page on screen walks its own pages with the mouse side
@@ -150,6 +180,8 @@ const CreateWindow = () => {
   // The same for the email-info and attachment windows opened from the form.
   win.on("closed", () => CloseEmailInfoWindow());
   win.on("closed", () => CloseAttachmentWindows());
+  // The kiosk window must not outlive the app's own window.
+  win.on("closed", () => CloseAutonomousWindow());
 
   // Keep the release number visible in the title bar even after a page sets
   // its own document title (e.g. "Insurance - Login").
@@ -542,6 +574,11 @@ const SetupOutbox = () => {
     if (!raw.startsWith("enc:v1:")) return raw;
     return safeStorage.decryptString(Buffer.from(raw.slice("enc:v1:".length), "base64"));
   };
+  try {
+    scanLifecycle = new ScanLifecycle(path.join(app.getPath("userData"), "scan-state.json"), SealOutbox, UnsealOutbox);
+  } catch (err) {
+    console.error("[Scans] Could not restore issued scans. Automatic opening disabled.", err);
+  }
   outbox = new Outbox({
     dir: path.join(app.getPath("userData"), "outbox"),
     baseUrl: OUTBOX_DEFAULT_ORIGIN,
@@ -550,10 +587,27 @@ const SetupOutbox = () => {
     seal: SealOutbox,
     unseal: UnsealOutbox,
     onChange: (state) => BroadcastToWindows("OutboxState", state),
+    onScanQueued: (id, outboxId) => {
+      const scan = pendingScans.find((entry) => entry.id === id);
+      if (scan) scanLifecycle.remember(scan, "queued", { outboxId });
+    },
+    onScanSaved: (id) => {
+      const scan = scanLifecycle?.items.get(id) || pendingScans.find((entry) => entry.id === id);
+      if (!scan) return;
+      RetireScan(id);
+      scanLifecycle.remember(scan, "cleanup");
+      void DeleteScanFile(scan);
+    },
     onDelivered: (item, result) =>
       BroadcastToWindows("OutboxDelivered", { item, result }),
   });
-  outboxReady = outbox.init().catch((err) => {
+  outboxReady = outbox.init().then(() => {
+    // Reconcile a crash between the two durable writes (outbox and scan state).
+    for (const item of outbox.items) {
+      const row = item.scanId && scanLifecycle?.items.get(item.scanId);
+      if (row?.state === "issued") scanLifecycle.remember(row, "queued", { outboxId: item.id });
+    }
+  }).catch((err) => {
     console.error("[Outbox] Failed to load the saved queue:", err);
   });
 
@@ -608,7 +662,23 @@ const SanitizeOutboxRequest = (req) => {
 ipcMain.handle("OutboxSubmit", async (event, req, waitMs) => {
   await outboxReady;
   const wait = Math.min(Math.max(Number(waitMs) || 0, 0), 60000);
-  return outbox.submit(SanitizeOutboxRequest(req), wait);
+  const request = SanitizeOutboxRequest(req);
+  if (!req.scanId || req.path !== "/worker/insurances") return outbox.submit(request, wait);
+  const scan = pendingScans.find((entry) => entry.id === req.scanId && entry.active);
+  if (!scan || scan.saving || scan.username !== request.username) throw new Error("This scan is no longer available for submission.");
+  scan.saving = true;
+  request.scanId = scan.id;
+  try {
+    const result = await outbox.submit(request, wait);
+    if (result.queued) RetireScan(scan.id);
+    if (result.status === "failed") {
+      if (scan.issued) scanLifecycle.remember(scan, "issued");
+      else scanLifecycle.forget(scan.id);
+    }
+    return result;
+  } finally {
+    scan.saving = false;
+  }
 });
 ipcMain.handle("OutboxGetState", async () => {
   await outboxReady;
@@ -624,7 +694,17 @@ ipcMain.handle("OutboxRetry", async (event, id) => {
 });
 ipcMain.handle("OutboxDiscard", async (event, id) => {
   await outboxReady;
-  return outbox.discard(id);
+  const scanId = outbox.find(id)?.scanId;
+  const removed = await outbox.discard(id);
+  const row = scanLifecycle?.items.get(scanId);
+  if (removed && row?.state === "queued" && row.outboxId === id) {
+    if (row.fields) {
+      scanLifecycle.remember(row, "issued");
+      if (win && !win.isDestroyed()) win.webContents.send("ScanRecoveryChanged");
+    }
+    else scanLifecycle.forget(scanId);
+  }
+  return removed;
 });
 ipcMain.handle("OutboxAcknowledge", async (event, id) => {
   await outboxReady;
@@ -1187,19 +1267,8 @@ ipcMain.handle("WsHandshakeProbe", () => probeWsHandshake());
 // every second for PDFs downloaded after that moment and queue paper copies in
 // the background (see the print queue below).
 //
-// Only files that belong to THIS form are touched. Anything already sitting on
-// the Desktop when the watch starts is left alone, however old it is, and
-// nothing that predates the click is ever printed, uploaded or deleted. Two
-// signals decide that together:
-//   - a snapshot of the Desktop's PDFs taken when the watch starts: a file that
-//     is not in it appeared after the form was opened, so it is ours;
-//   - the file's creation time, for the one case the snapshot cannot see: a PDF
-//     downloaded in the gap between the click and the form finishing loading
-//     (it is in the snapshot, but created after the click).
-// The timestamp alone is not enough: a downloader may keep the server's
-// (older) timestamp, and a filesystem without a usable creation time reports
-// the modification time instead — either would make a fresh PDF look old and
-// leave it on the Desktop forever.
+// Only completed portal downloads registered to this visit may be processed.
+// A Desktop timestamp or filename alone never establishes ownership.
 //
 // Email / request mode: both PDFs are pushed to the form at once and deleted
 // from the Desktop; the policy PDF ("BG_02_ FI<policy>.pdf") is uploaded but
@@ -1213,7 +1282,7 @@ ipcMain.handle("WsHandshakeProbe", () => probeWsHandshake());
 // WalkInPolicyWaitMs) - and each Desktop file is deleted only after its print
 // has settled - printed, cancelled or failed - so a file this watch took over
 // is never left behind.
-let DesktopPdfWatch = null; // { mode, sinceMs, timer, existing, emitted, sizes, foundPolicy, foundOther, foundCount, printedCount, pendingPrints, policyWaitTimer, fields }
+let DesktopPdfWatch = null; // One visit's registered downloads, print jobs and extracted numbers.
 
 function DesktopPdfDirectory() {
   try {
@@ -1224,38 +1293,6 @@ function DesktopPdfDirectory() {
   }
 }
 
-// Every PDF already on the Desktop when a watch starts, with the size and
-// creation time it had at that moment. A file that is not in here was written
-// after the watch started, so it can only belong to the form being opened.
-// Which of these files may then be handled is decided by
-// desktopPdfBelongsToForm (./desktopPdfWatch.js).
-function DesktopPdfSnapshot(dir) {
-  const snapshot = new Map();
-  let entries;
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch (err) {
-    console.error("[DesktopPdfWatch] Failed to list the Desktop:", err);
-    return snapshot;
-  }
-  for (const entry of entries) {
-    if (!entry.isFile()) continue;
-    if (path.extname(entry.name).toLowerCase() !== ".pdf") continue;
-    const filePath = path.join(dir, entry.name);
-    try {
-      snapshot.set(filePath, desktopPdfIdentity(fs.statSync(filePath)));
-    } catch (err) {
-      // Vanished or unreadable: leave it out. When it does turn up it is treated
-      // like any other new file.
-    }
-  }
-  return snapshot;
-}
-
-// True when this PDF may have been downloaded for the form that opened the
-// watch, so it may be uploaded, printed and deleted. The rules - and why the
-// snapshot and the click time are both needed - live in ./desktopPdfWatch.js.
-
 // Windows keeps a freshly downloaded PDF locked for a moment (the downloader,
 // antivirus or a viewer may still hold it open), so a single unlink can fail
 // with EBUSY/EPERM and the file would stay on the Desktop. Retry with a growing
@@ -1263,9 +1300,10 @@ function DesktopPdfSnapshot(dir) {
 const DesktopPdfDeleteAttempts = 8;
 const DesktopPdfDeleteRetryMs = 250;
 
-async function DeleteDesktopPdfFile(filePath, logTag = "[DesktopPdfWatch]") {
+async function DeleteDesktopPdfFile(filePath, logTag = "[DesktopPdfWatch]", signature = "") {
   for (let attempt = 1; attempt <= DesktopPdfDeleteAttempts; attempt += 1) {
     try {
+      if (signature && pdfSignature(fs.statSync(filePath)) !== signature) return false;
       await fs.promises.unlink(filePath);
       return true;
     } catch (err) {
@@ -1289,7 +1327,7 @@ async function DeleteDesktopPdfFile(filePath, logTag = "[DesktopPdfWatch]") {
 // on the Desktop, so the Desktop still stays clean.
 const DesktopPdfKeepDirName = "Insurance (not printed)";
 
-async function KeepUnprintedPdf(filePath) {
+async function KeepUnprintedPdf(filePath, signature) {
   const base = path.basename(filePath);
   const dir = path.join(
     DesktopPdfDirectory() || path.dirname(filePath),
@@ -1303,6 +1341,7 @@ async function KeepUnprintedPdf(filePath) {
       const ext = path.extname(base);
       file = path.join(dir, `${path.basename(base, ext)}-${Date.now()}${ext}`);
     }
+    if (pdfSignature(fs.statSync(filePath)) !== signature) return "";
     await fs.promises.rename(filePath, file);
     console.log(`[DesktopPdfWatch] Kept "${base}" (not printed) at ${file}.`);
     LogPrint("[DesktopPdfWatch]", `Kept "${base}" (not printed) at ${file}.`);
@@ -1319,7 +1358,7 @@ async function KeepUnprintedPdf(filePath) {
   }
 }
 
-function StopDesktopPdfWatch() {
+function StopDesktopPdfWatch(cancelled = false) {
   const watch = DesktopPdfWatch;
   // `stopping` also keeps the final pass below from re-entering this function
   // (a scan that finds both PDFs calls it as usual).
@@ -1339,7 +1378,7 @@ function StopDesktopPdfWatch() {
   // see. For a walk-in it only reads stats and queues prints (no `await`), so
   // the files are picked up before the watch is dropped: do not add an await
   // before QueueWalkInPrint in that branch.
-  if (watch.mode === "walkin") {
+  if (watch.mode === "walkin" && !cancelled) {
     LogPrint("[DesktopPdfWatch]", "Final scan before the watch stops.");
     try {
       // The walk-in part of the pass is synchronous (stats + queueing), so it
@@ -1378,7 +1417,7 @@ function StopDesktopPdfWatch() {
   const held = watch.pendingPrints;
   DesktopPdfWatch = null;
   LogPrint("[DesktopPdfWatch]", `Stopped (${watch.mode} mode).`);
-  if (held && held.length) EnqueueWalkInPrints(held, null);
+  if (!cancelled && held && held.length) EnqueueWalkInPrints(held, null);
 }
 
 // Give up loading a document for printing after this long (did-finish-load
@@ -1722,7 +1761,10 @@ function SendDesktopPdfFields(watch, filename, bytes) {
       rejected.push(`${key}=${value} (does not fit the field)`);
       continue;
     }
-    if (watch.fields[key]) continue;
+    if (watch.fields[key]) {
+      if (watch.fields[key] !== value) watch.fields.conflict = found.conflict = true;
+      continue;
+    }
     // The same number can never be both: one of them would be wrong.
     const otherKey = key === "policyNumber" ? "blancNumber" : key === "blancNumber" ? "policyNumber" : "";
     if (otherKey && watch.fields[otherKey] === value) {
@@ -1774,14 +1816,14 @@ function SendDesktopPdfFields(watch, filename, bytes) {
       `file=${conflict.file} · printed=${conflict.printed}`
     );
   }
-  if (!Object.keys(found).length) return;
+  if (!Object.keys(found).length && !(watch.foundPolicy && watch.foundOther)) return;
 
   console.log(`[DesktopPdfWatch] "${filename}" -> ${describe(found)}`);
   // A flow watch has no form listening yet; StartDesktopPdfWatch sends these
   // buffered values when the form attaches.
   if (watch.attached === false) return;
   if (win && !win.isDestroyed()) {
-    win.webContents.send("DesktopPdfFields", found);
+    win.webContents.send("DesktopPdfFields", { ...found, readBoth: watch.foundPolicy && watch.foundOther });
   }
 }
 
@@ -1805,19 +1847,11 @@ async function ScanDesktopPdfsOnce({ final = false } = {}) {
   if (!watch) return;
   const isWalkIn = watch.mode === "walkin";
 
-  let entries;
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch (err) {
-    console.error("[DesktopPdfWatch] Failed to list the Desktop:", err);
-    return;
-  }
-
-  for (const entry of entries) {
-    if (!entry.isFile()) continue;
-    if (path.extname(entry.name).toLowerCase() !== ".pdf") continue;
-
-    const filePath = path.join(dir, entry.name);
+  // The Desktop is a destination, not an inbox. The portal registers only
+  // completed print links; never enumerate unrelated files, even on shutdown.
+  for (const [filePath, download] of watch.downloads) {
+    if (path.dirname(filePath) !== dir || watch !== DesktopPdfWatch) continue;
+    const entry = { name: download.filename };
 
     // The policy PDF ("BG_02_ FI<policy>.pdf") is auto-attached like every
     // other PDF. A broker policy (email card, broker request) never prints it -
@@ -1826,7 +1860,7 @@ async function ScanDesktopPdfsOnce({ final = false } = {}) {
     // paper copies, policy first (see QueueWalkInPrint). `/^BG_02_\s*FI/i`
     // lives in pdfFields.js as policyPdfName so this and the field reader
     // cannot drift.
-    const isPolicyPdf = policyPdfName(entry.name);
+    const isPolicyPdf = visitPolicyPdf(entry.name);
 
     let stat;
     try {
@@ -1835,6 +1869,7 @@ async function ScanDesktopPdfsOnce({ final = false } = {}) {
       continue; // transient (still being written) — retry next poll
     }
     const identity = desktopPdfIdentity(stat);
+    identity.signature = pdfSignature(stat);
 
     // Already handled in this watch - unless the file at that name has been
     // written again since (same name, new download), which must be handled too
@@ -1843,34 +1878,8 @@ async function ScanDesktopPdfsOnce({ final = false } = {}) {
       continue;
     }
 
-    // Only PDFs downloaded for this form are touched. Files that were already
-    // on the Desktop before it was opened - including leftovers from an earlier
-    // walk-in - are left exactly where they are. A policy PDF ignored here is
-    // what used to make "nothing printed" impossible to diagnose, so it leaves
-    // one line in the print log (once per file and watch).
-    if (!desktopPdfBelongsToForm(watch, filePath, identity)) {
-      if (isPolicyPdf) {
-        if (!watch.ignored) watch.ignored = new Set();
-        if (!watch.ignored.has(filePath)) {
-          watch.ignored.add(filePath);
-          LogPrint(
-            "[DesktopPdfWatch]",
-            `Ignoring "${entry.name}" (created before this flow).`
-          );
-        }
-      }
-      continue;
-    }
-
-    // A download may still be in progress (its size keeps growing). Accept the
-    // file only once its size has held steady across one poll cycle. The final
-    // pass (see StopDesktopPdfWatch) is the last chance to take it: the worker
-    // has already saved, so the file is taken as it is.
-    if (!final && watch.sizes.get(filePath) !== stat.size) {
-      watch.sizes.set(filePath, stat.size);
-      continue;
-    }
-    watch.sizes.delete(filePath);
+    if (!desktopPdfBelongsToForm(watch, filePath, identity)) continue;
+    if (isPolicyPdf ? watch.foundPolicy : watch.foundOther) continue;
 
     let bytes;
     try {
@@ -1893,7 +1902,7 @@ async function ScanDesktopPdfsOnce({ final = false } = {}) {
     // that is the watcher's half of "both PDFs are downloaded" and it enables
     // the "Mark as completed" button even when Chromium's download manager
     // reported nothing.
-    if (watch.flow === true && bulins) {
+    if (watch.flow === true && bulins && bulins.visitId === watch.visitId) {
       try {
         bulins.noteDesktopFile(entry.name, isPolicyPdf);
       } catch (err) {
@@ -1922,6 +1931,7 @@ async function ScanDesktopPdfsOnce({ final = false } = {}) {
         filename: entry.name,
         filePath,
         isPolicy: isPolicyPdf,
+        signature: identity.signature,
       });
 
       // Both downloads are in hand: stop polling so unrelated PDFs saved to
@@ -1954,15 +1964,16 @@ async function ScanDesktopPdfsOnce({ final = false } = {}) {
     if (desktopPdfShouldPrint(entry.name)) {
       enqueueDesktopPrint(base64, entry.name, {
         filePath,
+        signature: identity.signature,
         deleteAfterPrint: true,
       });
     } else {
       // A PDF that was just downloaded is often still locked for a moment, so the
       // delete retries instead of leaving the file on the Desktop.
-      await DeleteDesktopPdfFile(filePath);
+      await DeleteDesktopPdfFile(filePath, undefined, identity.signature);
     }
 
-    if (watch.foundPolicy && watch.foundOther) {
+    if (watch === DesktopPdfWatch && watch.foundPolicy && watch.foundOther) {
       StopDesktopPdfWatch();
       break;
     }
@@ -1994,6 +2005,7 @@ function QueueWalkInPrint(watch, job) {
   if (job.isPolicy) {
     enqueueDesktopPrint(job.base64, job.filename, {
       filePath: job.filePath,
+      signature: job.signature,
       deleteAfterPrint: true,
       onSettled: () => CountWalkInPrint(watch),
     });
@@ -2045,6 +2057,7 @@ function EnqueueWalkInPrints(jobs, watch) {
   for (const job of desktopPdfPrintOrder(jobs)) {
     enqueueDesktopPrint(job.base64, job.filename, {
       filePath: job.filePath,
+      signature: job.signature,
       deleteAfterPrint: true,
       onSettled: watch ? () => CountWalkInPrint(watch) : null,
     });
@@ -2090,7 +2103,7 @@ function enqueueDesktopPrint(base64, filename, options = {}) {
   // must not be dropped outright: its Desktop source still has to be removed
   // once the queued print settles, so the delete is merged into that job
   // instead (dropping it left the file on the Desktop forever).
-  const queued = DesktopPrintQueue.find((job) => job.filename === filename);
+  const queued = DesktopPrintQueue.find((job) => job.filename === filename && job.signature === options.signature);
   if (queued) {
     if (options.filePath && !queued.filePath) queued.filePath = options.filePath;
     if (options.deleteAfterPrint === true) queued.deleteAfterPrint = true;
@@ -2107,6 +2120,7 @@ function enqueueDesktopPrint(base64, filename, options = {}) {
     filename,
     // Walk-in jobs keep the Desktop source around until this print settles.
     filePath: options.filePath || "",
+    signature: options.signature,
     deleteAfterPrint: options.deleteAfterPrint === true,
     onSettled:
       typeof options.onSettled === "function" ? options.onSettled : null,
@@ -2151,16 +2165,16 @@ async function drainDesktopPrintQueue() {
       // losing the file in every outcome is what forced the workers to fetch the
       // policy again just to print it. A freshly downloaded file is often still
       // locked, so the delete retries for a few seconds.
-      if (job.deleteAfterPrint && job.filePath) {
+      if (job.deleteAfterPrint && job.filePath && PdfStillCurrent(job)) {
         const printed =
           !!result && result.ok === true && result.unconfirmed !== true;
         if (printed) {
-          const deleted = await DeleteDesktopPdfFile(job.filePath);
+          const deleted = await DeleteDesktopPdfFile(job.filePath, undefined, job.signature);
           if (deleted) {
             console.log(`[DesktopPdfWatch] Deleted "${job.filename}" after printing.`);
           }
         } else {
-          await KeepUnprintedPdf(job.filePath);
+          await KeepUnprintedPdf(job.filePath, job.signature);
         }
       }
 
@@ -2432,10 +2446,13 @@ function PrintDocument(base64, filename, ext = ".pdf", logTag = "[DesktopPdfWatc
   });
 }
 
-// One Desktop watch, built in one place: the renderer's StartDesktopPdfWatch and
-// the walk-in flow watch (started from the portal's saved page) must agree on
-// every field.
-function CreateDesktopPdfWatch({ mode, sinceMs, flow = false, attached = true } = {}) {
+// A print dialog can outlive its visit. Do not move or delete a replacement.
+function PdfStillCurrent(job) {
+  try { return job.signature === pdfSignature(fs.statSync(job.filePath)); }
+  catch { return false; }
+}
+
+function CreateDesktopPdfWatch({ mode, sinceMs, visitId, flow = false, attached = true } = {}) {
   const dir = DesktopPdfDirectory();
   if (!dir) return null;
 
@@ -2443,6 +2460,8 @@ function CreateDesktopPdfWatch({ mode, sinceMs, flow = false, attached = true } 
   const since = Number(sinceMs) || Date.now();
   DesktopPdfWatch = {
     mode,
+    visitId,
+    downloads: new Map(),
     sinceMs: since,
     // A "flow" watch belongs to the portal visit: it prints a walk-in's two
     // PDFs while the worker is still on the site. `attached` stays false until
@@ -2451,15 +2470,8 @@ function CreateDesktopPdfWatch({ mode, sinceMs, flow = false, attached = true } 
     flow: flow === true,
     attached: attached !== false,
     timer: setInterval(ScanDesktopPdfs, 1000),
-    // The Desktop as it is right now: anything in here predates the form and is
-    // never touched (see desktopPdfBelongsToForm in ./desktopPdfWatch.js).
-    existing: DesktopPdfSnapshot(dir),
     // path -> { size, createdMs } of the files already handled in this watch.
     emitted: new Map(),
-    sizes: new Map(),
-    // Policy PDFs that were left alone because they predate this flow; they
-    // are logged once each (see ScanDesktopPdfsOnce).
-    ignored: new Set(),
     // Set while the watch is being torn down, so the final scan cannot re-enter
     // StopDesktopPdfWatch (see above).
     stopping: false,
@@ -2475,23 +2487,13 @@ function CreateDesktopPdfWatch({ mode, sinceMs, flow = false, attached = true } 
     // the renderer once, the first time it is found (see SendDesktopPdfFields).
     fields: {},
   };
-  console.log(
-    `[DesktopPdfWatch] Watching the Desktop (${mode}${flow ? " flow" : ""} mode); ` +
-      `${DesktopPdfWatch.existing.size} older PDF(s) ignored.`
-  );
-  LogPrint(
-    "[DesktopPdfWatch]",
-    `Watching (${mode}${flow ? " flow" : ""} mode) from ${new Date(since).toISOString()}; ` +
-      `${DesktopPdfWatch.existing.size} PDF(s) already there.`
-  );
+  LogPrint("[DesktopPdfWatch]", `Waiting for confirmed downloads (${mode} mode).`);
   return DesktopPdfWatch;
 }
 
 // The portal has just confirmed the policy (BorderStatusStep-Save.isc). For a
 // walk-in, the two PDFs must come out while the worker is still on the site, so
-// the Desktop watch starts here - before the links are clicked. The snapshot is
-// taken now, on the saved page, so a preview PDF downloaded earlier is not
-// mistaken for the issued policy.
+// the Desktop watch starts here, before the issued print links are requested.
 function StartWalkInFlowPrintWatch(info) {
   if (!info || info.mode !== "walkin") return;
   // The form can open the portal again over itself ("Bulins →"). Its own watch
@@ -2501,6 +2503,7 @@ function StartWalkInFlowPrintWatch(info) {
   if (
     DesktopPdfWatch &&
     DesktopPdfWatch.mode === "walkin" &&
+    DesktopPdfWatch.visitId === info.visitId &&
     DesktopPdfWatch.attached !== false
   ) {
     DesktopPdfWatch.flow = true;
@@ -2513,6 +2516,7 @@ function StartWalkInFlowPrintWatch(info) {
   const watch = CreateDesktopPdfWatch({
     mode: "walkin",
     sinceMs: info.issuedAt || Date.now(),
+    visitId: info.visitId,
     flow: true,
     attached: false,
   });
@@ -2535,7 +2539,7 @@ ipcMain.handle("StartDesktopPdfWatch", (event, sinceMs, options) => {
   const since = Number(sinceMs) || Date.now();
 
   const current = DesktopPdfWatch;
-  if (current && current.flow === true && mode === "walkin") {
+  if (current && current.flow === true && mode === "walkin" && current.visitId === opts.visitId && !current.attached) {
     // The visit's own watch is already printing. Attach the form to it instead
     // of starting a second watch (which would print the same files again) and
     // hand it the values already read out of the two PDFs.
@@ -2553,16 +2557,16 @@ ipcMain.handle("StartDesktopPdfWatch", (event, sinceMs, options) => {
       "[DesktopPdfWatch]",
       `Attached to the walk-in flow watch (${Object.keys(fields).length} value(s) read).`
     );
-    return { ok: true, attached: true, fields };
+    return { ok: true, attached: true, fields, readBoth: current.foundPolicy && current.foundOther };
   }
 
-  const watch = CreateDesktopPdfWatch({ mode, sinceMs: since, attached: true });
+  const watch = CreateDesktopPdfWatch({ mode, sinceMs: since, visitId: opts.visitId, attached: true });
   if (!watch) return { ok: false };
   return { ok: true, fields: { ...(watch.fields || {}) } };
 });
 
-ipcMain.handle("StopDesktopPdfWatch", () => {
-  StopDesktopPdfWatch();
+ipcMain.handle("StopDesktopPdfWatch", (event, visitId) => {
+  if (DesktopPdfWatch?.visitId === visitId) StopDesktopPdfWatch();
   return { ok: true };
 });
 
@@ -2599,14 +2603,512 @@ const GuardWindowClose = (window) => {
 };
 
 // ---------------------------------------------------------------------------
+// Autonomous mode (kiosk on a second monitor)
+// ---------------------------------------------------------------------------
+// An admin-only switch in the Settings tab (renderer/WorkPage). While it is on,
+// a kiosk window runs a walk-in insurance on the chosen screen (the second
+// monitor by default) by itself: a scan in Desktop\Scans shows a loading
+// animation, opens the Bulins portal in touch/dark "wizard" mode (see the
+// injected script in ./bulinsFields.js), fills it from the OCR, and - when the
+// customer reaches the saved page and both PDFs are here - completes and saves
+// the policy with no worker involved. The kiosk opens full screen; F12 shrinks
+// it to an ordinary framed window (title bar) that can be dragged to any
+// monitor, and the screen it was left on is remembered. Everything else (the
+// admin's app window, email cards, broker requests) is untouched. See
+// docs/autonomous-mode.md.
+let autonomousWindow = null;
+let autonomousSettings = { enabled: false, displayId: "" };
+// True only while the dashboard has told main the signed-in account is an admin
+// (role 1). The kiosk runs for admin accounts only: a worker's sign-in closes
+// it and nothing can re-open it until an admin signs in again.
+let autonomousAdmin = false;
+let AppQuitting = false;
+// True while main itself is moving / full-screening the kiosk: the window's
+// "moved" events are then ignored (they are not the admin dragging it).
+let autonomousPositioning = false;
+// The kiosk's own Bulins login (never expires; see ./autonomousCredentials.js).
+// Created in SetupAutonomous; the getter is only called at runtime.
+let autonomousCredentials = null;
+// True when the portal refused the saved kiosk login: the kiosk shows its login
+// screen again until a new pair is saved (or the saved one deleted).
+let autonomousLoginRejected = false;
+
+const AutonomousSettingsFile = () =>
+  path.join(app.getPath("userData"), AUTONOMOUS_SETTINGS_FILE);
+
+const AutonomousSettingsSnapshot = () => ({
+  enabled: autonomousSettings.enabled === true,
+  displayId: String(autonomousSettings.displayId || ""),
+});
+
+const AutonomousCredentialsSnapshot = () => {
+  const pair = autonomousCredentials ? autonomousCredentials.get() : null;
+  return {
+    saved: Boolean(pair),
+    username: pair ? pair.username : "",
+    rejected: autonomousLoginRejected === true,
+  };
+};
+
+// The pair the Bulins portal signs in with on the kiosk (or null).
+const AutonomousCredentialPair = () => {
+  const pair = autonomousCredentials ? autonomousCredentials.get() : null;
+  return pair ? { username: pair.username, password: pair.password } : null;
+};
+
+const PersistAutonomousSettings = () => {
+  autonomousSettings = saveAutonomousSettings(
+    AutonomousSettingsFile(),
+    autonomousSettings
+  );
+};
+
+// The kiosk window while it is open, otherwise null.
+function ActiveAutonomousWindow() {
+  if (!autonomousWindow || autonomousWindow.isDestroyed()) return null;
+  return autonomousWindow;
+}
+
+// The displays as the Settings picker lists them: [{ id, label, primary }].
+function AutonomousDisplayList() {
+  try {
+    const primary = screen.getPrimaryDisplay();
+    return describeDisplays(screen.getAllDisplays(), primary ? primary.id : null);
+  } catch (err) {
+    return [];
+  }
+}
+
+// Where the kiosk belongs: the chosen display while it is attached, otherwise
+// the second monitor (or the primary one when there is only one).
+function ResolveAutonomousDisplay() {
+  let displays = [];
+  try {
+    displays = screen.getAllDisplays();
+  } catch (err) {
+    displays = [];
+  }
+  return pickAutonomousDisplay(displays, autonomousSettings.displayId);
+}
+
+// Whether a window rectangle touches any attached display's work area.
+function IsBoundsOnAnyDisplay(bounds) {
+  try {
+    const box = bounds || {};
+    return screen.getAllDisplays().some((display) => {
+      const area = display.workArea || display.bounds;
+      if (!area) return false;
+      return (
+        box.x < area.x + area.width &&
+        box.x + box.width > area.x &&
+        box.y < area.y + area.height &&
+        box.y + box.height > area.y
+      );
+    });
+  } catch (err) {
+    return true;
+  }
+}
+
+// The admin dragged the kiosk to a screen in window mode: remember that screen
+// as the kiosk's own (the Settings picker follows; "Automatic" stays automatic
+// while the window sits on the screen Automatic already means).
+function RememberAutonomousDisplayFromWindow(kiosk) {
+  try {
+    if (!kiosk || kiosk.isDestroyed() || kiosk.isFullScreen()) return;
+    const display = screen.getDisplayMatching(kiosk.getBounds());
+    if (!display) return;
+    const id = String(display.id);
+    const current = String(autonomousSettings.displayId || "");
+    if (current === id) return;
+    if (current === "") {
+      const autoPick = pickAutonomousDisplay(screen.getAllDisplays(), "");
+      if (autoPick && String(autoPick.id) === id) return;
+    }
+    autonomousSettings.displayId = id;
+    PersistAutonomousSettings();
+    BroadcastToWindows("AutonomousSettingsChanged", AutonomousSettingsSnapshot());
+    console.log(`[Autonomous] kiosk moved to display ${id}; screen remembered.`);
+  } catch (err) {
+    console.error("[Autonomous] could not remember the kiosk's screen:", err);
+  }
+}
+
+// F12 toggles the kiosk between full screen and an ordinary framed window (the
+// title bar can be dragged to any monitor). Entering full screen uses the
+// monitor the window is on now - the admin may have dragged it there - and
+// leaving it fills that monitor's work area so the taskbar can be reached.
+// It never turns autonomous mode off.
+function ToggleAutonomousFullScreen() {
+  const kiosk = ActiveAutonomousWindow();
+  if (!kiosk) return;
+  try {
+    const display =
+      screen.getDisplayMatching(kiosk.getBounds()) || ResolveAutonomousDisplay();
+    autonomousPositioning = true;
+    if (kiosk.isFullScreen()) {
+      kiosk.setFullScreen(false);
+      if (display) {
+        setTimeout(() => {
+          if (!kiosk.isDestroyed() && !kiosk.isFullScreen()) {
+            try {
+              kiosk.setBounds(kioskWorkAreaBounds(display));
+            } catch (err) {}
+          }
+          autonomousPositioning = false;
+        }, 150);
+      } else {
+        autonomousPositioning = false;
+      }
+    } else {
+      // Remember where the admin left the window, then fill that screen.
+      RememberAutonomousDisplayFromWindow(kiosk);
+      if (display) {
+        try {
+          kiosk.setBounds(kioskBounds(display));
+        } catch (err) {}
+      }
+      kiosk.setFullScreen(true);
+      setTimeout(() => {
+        autonomousPositioning = false;
+      }, 500);
+    }
+  } catch (err) {
+    autonomousPositioning = false;
+    console.error("[Autonomous] could not toggle full screen:", err);
+  }
+}
+
+// The kiosk follows its screen when monitors are plugged in or out. Full
+// screen it moves to the display it belongs on (leaving and re-entering full
+// screen only when it really is somewhere else, so display events do not make
+// it flicker). A windowed kiosk is rescued when its monitor is gone; `force`
+// (the Settings picker, or a new monitor in Automatic mode) always moves it.
+function RepositionAutonomousWindow(force = false) {
+  const kiosk = ActiveAutonomousWindow();
+  if (!kiosk) return;
+  const display = ResolveAutonomousDisplay();
+  if (!display) return;
+  try {
+    if (!kiosk.isFullScreen()) {
+      if (!force && IsBoundsOnAnyDisplay(kiosk.getBounds())) return;
+      autonomousPositioning = true;
+      kiosk.setBounds(kioskWorkAreaBounds(display));
+      setTimeout(() => {
+        autonomousPositioning = false;
+      }, 350);
+      return;
+    }
+    const current = screen.getDisplayMatching(kiosk.getBounds());
+    if (!force && current && String(current.id) === String(display.id)) return;
+    autonomousPositioning = true;
+    kiosk.setFullScreen(false);
+    setTimeout(() => {
+      if (kiosk.isDestroyed()) {
+        autonomousPositioning = false;
+        return;
+      }
+      try {
+        kiosk.setBounds(kioskBounds(display));
+        kiosk.setFullScreen(true);
+      } catch (err) {}
+      setTimeout(() => {
+        autonomousPositioning = false;
+      }, 400);
+    }, 150);
+  } catch (err) {
+    autonomousPositioning = false;
+    console.error("[Autonomous] could not move the kiosk window:", err);
+  }
+}
+
+// Close the kiosk window without touching the setting (app quit, mode off).
+function CloseAutonomousWindow() {
+  const kiosk = autonomousWindow;
+  autonomousWindow = null;
+  // A visit the kiosk was hosting ends with it: the portal view closes and the
+  // scan it was working on goes back to the waiting queue (not issued yet), so
+  // the worker's normal scanned walk-in can pick it up.
+  try {
+    if (bulins && bulins.isOpen && bulins.context && bulins.context.autonomous === true) {
+      const visitScanId = bulins.context.scanId;
+      void bulins.closeWithScrape("kiosk-closed");
+      if (visitScanId) {
+        const entry = pendingScans.find((scan) => scan.id === visitScanId);
+        if (entry && !entry.issued && !entry.saving) entry.active = false;
+      }
+    }
+  } catch (err) {
+    console.error("[Autonomous] could not end the kiosk's visit:", err);
+  }
+  if (kiosk && !kiosk.isDestroyed()) {
+    try {
+      kiosk.destroy();
+    } catch (err) {}
+  }
+}
+
+// Open the kiosk window when the mode is on, the signed-in account is an admin
+// and it is not up yet.
+function EnsureAutonomousWindow() {
+  if (!autonomousAdmin) return null;
+  if (!autonomousSettings.enabled) return null;
+  const existing = ActiveAutonomousWindow();
+  if (existing) return existing;
+  const display = ResolveAutonomousDisplay();
+  if (!display) return null;
+  try {
+    const kiosk = new BrowserWindow({
+      ...kioskBounds(display),
+      title: `Insurance ${APP_VERSION} — Autonomous mode`,
+      // A normal title bar: F12 shrinks the kiosk to a framed window the admin
+      // can drag to any monitor (full screen hides the frame).
+      frame: true,
+      show: false,
+      autoHideMenuBar: true,
+      backgroundColor: "#1e222a",
+      webPreferences: {
+        nodeIntegration: false,
+        sandbox: true,
+        contextIsolation: true,
+        preload: PreloadPath,
+        contentSecurityPolicy: API.csp,
+        additionalArguments: API.rendererArgs,
+      },
+    });
+    autonomousWindow = kiosk;
+    kiosk.loadFile("renderer/Autonomous/Autonomous.html").catch((err) => {
+      console.error("[Autonomous] could not load the kiosk page:", err);
+    });
+    // Open full screen on the chosen display (the second monitor by default).
+    // The window is first placed on that display, shown, and only then made
+    // full screen: creating it full screen in one go can land on the primary
+    // monitor instead of the screen its bounds point at.
+    let kioskShown = false;
+    const showKiosk = () => {
+      if (kioskShown || kiosk.isDestroyed()) return;
+      kioskShown = true;
+      autonomousPositioning = true;
+      try {
+        kiosk.setBounds(kioskBounds(display));
+        kiosk.show();
+        kiosk.setFullScreen(true);
+      } catch (err) {
+        console.error("[Autonomous] could not show the kiosk window:", err);
+      }
+      setTimeout(() => {
+        autonomousPositioning = false;
+      }, 500);
+    };
+    kiosk.once("ready-to-show", showKiosk);
+    setTimeout(showKiosk, 1500);
+    // F12 toggles full screen when the kiosk page itself has focus (the embedded
+    // portal view handles its own F12, see BulinsController).
+    kiosk.webContents.on("before-input-event", (event, input) => {
+      if (input.type === "keyDown" && (input.key === "F12" || input.code === "F12")) {
+        event.preventDefault();
+        ToggleAutonomousFullScreen();
+      }
+    });
+    kiosk.on("page-title-updated", (event) => event.preventDefault());
+    // Dragged to another monitor in window mode: that screen becomes the
+    // kiosk's own (the Settings picker follows), so the next full screen and
+    // the next run open there.
+    let kioskMoveTimer = null;
+    kiosk.on("moved", () => {
+      if (autonomousPositioning || kiosk.isDestroyed() || kiosk.isFullScreen()) return;
+      if (kioskMoveTimer) clearTimeout(kioskMoveTimer);
+      kioskMoveTimer = setTimeout(() => {
+        kioskMoveTimer = null;
+        if (kiosk.isDestroyed() || kiosk.isFullScreen()) return;
+        RememberAutonomousDisplayFromWindow(kiosk);
+      }, 350);
+    });
+    kiosk.on("closed", () => {
+      if (kioskMoveTimer) {
+        clearTimeout(kioskMoveTimer);
+        kioskMoveTimer = null;
+      }
+      if (autonomousWindow !== kiosk) return;
+      autonomousWindow = null;
+      // Closing the kiosk by hand turns the mode off; the Settings switch on the
+      // dashboard follows over AutonomousSettingsChanged.
+      if (autonomousSettings.enabled && !AppQuitting) {
+        autonomousSettings.enabled = false;
+        PersistAutonomousSettings();
+        BroadcastToWindows("AutonomousSettingsChanged", AutonomousSettingsSnapshot());
+      }
+    });
+    return kiosk;
+  } catch (err) {
+    console.error("[Autonomous] could not open the kiosk window:", err);
+    autonomousWindow = null;
+    return null;
+  }
+}
+
+// The window a portal visit is drawn in: the kiosk for an autonomous visit,
+// the app's own window for everything else.
+function BulinsHostWindow() {
+  const autonomous = Boolean(
+    bulins && bulins.context && bulins.context.autonomous === true
+  );
+  if (autonomous) {
+    const kiosk = ActiveAutonomousWindow();
+    if (kiosk) return kiosk;
+  }
+  return win;
+}
+const SetupAutonomous = () => {
+  autonomousSettings = loadAutonomousSettings(AutonomousSettingsFile());
+  // The kiosk's own Bulins login: encrypted with safeStorage (Windows DPAPI),
+  // no expiry, persisted across sessions. Without safeStorage nothing is stored
+  // (the kiosk asks again each launch) - never plaintext.
+  autonomousCredentials = new AutonomousCredentialStore({
+    file: path.join(app.getPath("userData"), AUTONOMOUS_CREDENTIALS_FILE),
+    seal: (text) => {
+      if (!safeStorage.isEncryptionAvailable()) {
+        throw new Error("safeStorage is not available");
+      }
+      return safeStorage.encryptString(String(text)).toString("base64");
+    },
+    unseal: (payload) =>
+      safeStorage.decryptString(Buffer.from(String(payload), "base64")),
+  });
+
+  ipcMain.handle("AutonomousGetSettings", () => AutonomousSettingsSnapshot());
+  ipcMain.handle("AutonomousCredentialsStatus", () => AutonomousCredentialsSnapshot());
+  // The kiosk's login screen (and the Settings tab) save the Bulins login here.
+  ipcMain.handle("AutonomousCredentialsSave", (event, username, password) => {
+    if (!autonomousCredentials) return { ok: false, error: "Unavailable." };
+    if (!autonomousCredentials.save(username, password)) {
+      return { ok: false, error: "Could not save the login." };
+    }
+    autonomousLoginRejected = false;
+    const state = AutonomousCredentialsSnapshot();
+    BroadcastToWindows("AutonomousCredentialsChanged", state);
+    console.log("[Autonomous] kiosk Bulins login saved.");
+    return { ok: true, ...state };
+  });
+  // The Settings tab's delete button: the kiosk asks for the login again.
+  ipcMain.handle("AutonomousCredentialsDelete", () => {
+    if (autonomousCredentials) autonomousCredentials.clear();
+    autonomousLoginRejected = false;
+    // Forget the portal's own session cookies too, so the deleted login really
+    // has to be entered again on the kiosk's next visit.
+    try {
+      if (bulins && typeof bulins.removeAuthCookies === "function") {
+        void bulins.removeAuthCookies();
+      }
+    } catch (err) {}
+    const state = AutonomousCredentialsSnapshot();
+    BroadcastToWindows("AutonomousCredentialsChanged", state);
+    console.log("[Autonomous] kiosk Bulins login deleted.");
+    return { ok: true, ...state };
+  });
+  ipcMain.handle("AutonomousDisplays", () => AutonomousDisplayList());
+  // The dashboard tells main whether the signed-in account is an admin. Only an
+  // admin account may run the kiosk: the moment a worker signs in (or the
+  // session ends) an open kiosk is closed and a new one is refused.
+  ipcMain.handle("AutonomousSetAdmin", (event, isAdmin) => {
+    if (!win || win.isDestroyed() || event.sender !== win.webContents) {
+      return { ok: false, ...AutonomousSettingsSnapshot() };
+    }
+    const next = isAdmin === true;
+    if (autonomousAdmin === next) {
+      return { ok: true, ...AutonomousSettingsSnapshot() };
+    }
+    autonomousAdmin = next;
+    if (!next) {
+      CloseAutonomousWindow();
+      BroadcastToWindows("AutonomousSettingsChanged", AutonomousSettingsSnapshot());
+    }
+    return { ok: true, ...AutonomousSettingsSnapshot() };
+  });
+  ipcMain.handle("AutonomousSetEnabled", (event, enabled) => {
+    if (enabled === true && !autonomousAdmin) {
+      return { ok: false, error: "Admins only.", ...AutonomousSettingsSnapshot() };
+    }
+    autonomousSettings.enabled = enabled === true;
+    PersistAutonomousSettings();
+    if (autonomousSettings.enabled) EnsureAutonomousWindow();
+    else CloseAutonomousWindow();
+    const state = AutonomousSettingsSnapshot();
+    BroadcastToWindows("AutonomousSettingsChanged", state);
+    return { ok: true, ...state };
+  });
+  ipcMain.handle("AutonomousSetDisplay", (event, displayId) => {
+    if (!autonomousAdmin) {
+      return { ok: false, ...AutonomousSettingsSnapshot() };
+    }
+    autonomousSettings.displayId =
+      displayId == null ? "" : String(displayId).slice(0, 64);
+    PersistAutonomousSettings();
+    if (autonomousSettings.enabled) {
+      EnsureAutonomousWindow();
+      // The admin picked a screen: the kiosk goes there at once, even when it
+      // was dragged somewhere else in window mode.
+      RepositionAutonomousWindow(true);
+    }
+    return { ok: true, ...AutonomousSettingsSnapshot() };
+  });
+  // The dashboard calls this after login (the kiosk needs the logged-in
+  // session): re-open the kiosk when the mode was left on from last time.
+  ipcMain.handle("AutonomousEnsure", () => {
+    if (!autonomousAdmin || !autonomousSettings.enabled) {
+      return { ok: false, ...AutonomousSettingsSnapshot() };
+    }
+    EnsureAutonomousWindow();
+    return { ok: Boolean(ActiveAutonomousWindow()), ...AutonomousSettingsSnapshot() };
+  });
+  // The kiosk finished a completed visit: the auto-save form opens in the
+  // admin's window exactly as the dashboard would open it (the kiosk page has
+  // already written the hand-off values to localStorage).
+  ipcMain.handle("AutonomousOpenAutoSave", (event) => {
+    const kiosk = ActiveAutonomousWindow();
+    if (!kiosk || event.sender !== kiosk.webContents) return { ok: false };
+    if (!win || win.isDestroyed()) return { ok: false };
+    LogScan("autonomous visit completed; opening the auto-save form.");
+    CloseCertificateWindow();
+    CloseEmailInfoWindow();
+    CloseAttachmentWindows(true);
+    HistoryNavClaimed = false;
+    win
+      .loadFile("renderer/AddInsurance/AddInsurance.html")
+      .then(() => {
+        if (win.isDestroyed()) return;
+        win.webContents.navigationHistory.clear();
+        try {
+          win.show();
+          win.focus();
+        } catch (err) {}
+      })
+      .catch((err) =>
+        console.error("[Autonomous] could not open the auto-save form:", err)
+      );
+    return { ok: true };
+  });
+
+  try {
+    screen.on("display-added", () => {
+      // With "Automatic", a newly attached second monitor is the screen the
+      // kiosk belongs on: go there at once. Otherwise only rescue the window
+      // when it is left on no screen at all.
+      RepositionAutonomousWindow(autonomousSettings.displayId === "");
+    });
+    screen.on("display-removed", () => RepositionAutonomousWindow());
+    screen.on("display-metrics-changed", () => RepositionAutonomousWindow());
+  } catch (err) {
+    console.error("[Autonomous] could not watch the displays:", err);
+  }
+};
+
+// ---------------------------------------------------------------------------
 // Scans folder (Desktop\Scans)
 // ---------------------------------------------------------------------------
 // Created on start when it is missing. Every scan dropped into it is read with
-// the Windows OCR engine in Turkish - every scan is assumed to be Turkish and
-// upright, though the quarter turn a phone photo keeps in EXIF is applied - and
-// the text is logged (see ./scans.js) and saved to Desktop\OCRScans.txt, which
-// each new scan overwrites. Each field is saved as its label, a tab, then its
-// data. The Turkish OCR language pack is checked on every start and installed
+// the Windows OCR engine in Turkish. Raw OCR output is not exported by the
+// client. The Turkish OCR language pack is checked on every start and installed
 // when missing, which makes Windows ask for permission.
 //
 // A scan also starts a walk-in form by itself: what the paper says is typed into
@@ -2619,28 +3121,66 @@ let scanWatcher = null;
 // time; anything older than the TTL is dropped, so a scan from an hour ago never
 // pops a form under the worker.
 const PENDING_SCAN_MAX = 5;
-// A scan is kept until its policy is saved (or the file is removed). The
-// dashboard opens it by itself; the entry is not taken out of the queue at
-// open, so an abandoned walk-in can be offered again.
+// Claims are exclusive. Only waiting scans are subject to the time limit.
 const PENDING_SCAN_TTL_MS = 2 * 60 * 60 * 1000;
 let pendingScans = [];
-let pendingScanSeq = 0;
+let scanLifecycle = null;
+
+function ScanForDashboard({ id, file, fields, suspicious, translations, conflicts, unreadable }) {
+  return { id, file, fields, suspicious, translations, conflicts, unreadable };
+}
+
+function RetireScan(id) {
+  pendingScans = pendingScans.filter((scan) => scan.id !== id);
+  ForgetScanWindows();
+}
+
+function DismissScan(id) {
+  const entry = pendingScans.find((scan) => scan.id === id && scan.active);
+  if (!entry || entry.issued || entry.saving || scanLifecycle.items.has(id)) return { ok: false };
+  scanLifecycle.remember(entry, "dismissed");
+  RetireScan(id);
+  if (DesktopPdfWatch?.visitId === entry.visitId) StopDesktopPdfWatch(true);
+  return { ok: true };
+}
+
+function RecordIssuedScan(context) {
+  const scan = pendingScans.find((item) => item.id === context.scanId && item.active);
+  if (!scan || scan.visitId !== context.visitId || scan.saving) return;
+  scan.issued = true;
+  const fields = {};
+  for (const key of ["PolicyNumber", "BlancNumber", "CarNumber", "ContractBegin", "ContractEnd",
+    "ValidityMonths", "Duration", "VehicleKind", "Otomobil", "StartDate", "CurrencyType"]) {
+    if (context.record?.[key]) fields[key] = context.record[key];
+  }
+  try {
+    const pdf = DesktopPdfWatch?.visitId === context.visitId ? DesktopPdfWatch.fields : {};
+    if (pdf.policyNumber) fields.PolicyNumber = pdf.policyNumber;
+    if (pdf.blancNumber) fields.BlancNumber = pdf.blancNumber;
+    if (pdf.carNumber) fields.CarNumber = pdf.carNumber;
+    scanLifecycle.remember(scan, "issued", {
+      fields, username: scan.username, branch: scan.branch, visitId: scan.visitId,
+      nonTurk: context.nonTurk === true, paymentType: context.paymentType || "Cash",
+    });
+  } catch (err) {
+    bulins.noteError("scan", "Could not save the recovery record for this issued policy.", String(err));
+  }
+}
 
 function TrimPendingScans() {
   const cutoff = Date.now() - PENDING_SCAN_TTL_MS;
   pendingScans = pendingScans.filter(
     (scan) =>
-      scan.at >= cutoff && (!scan.file || fs.existsSync(String(scan.file)))
+      scan.active || (scan.at >= cutoff && fs.existsSync(scan.file))
   );
   if (pendingScans.length > PENDING_SCAN_MAX) {
-    pendingScans = pendingScans.slice(-PENDING_SCAN_MAX);
+    pendingScans = pendingScans.filter((scan, i) => scan.active || i >= pendingScans.length - PENDING_SCAN_MAX);
   }
   ForgetScanWindows();
 }
 
-// Delete the scan a saved insurance came from. Only a file that really sits in
-// the scans folder is ever removed, whatever path the renderer sends.
-async function DeleteScanFile(file) {
+// Private to acknowledged outbox delivery. Re-check the file before every retry.
+async function DeleteScanFile({ file, id, signature }) {
   let target;
   try {
     const root = path.resolve(path.join(app.getPath("desktop"), "Scans"));
@@ -2649,7 +3189,8 @@ async function DeleteScanFile(file) {
     if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
       return { ok: false, error: "Not a scan file." };
     }
-    if (!SCAN_EXTENSIONS.has(path.extname(target).toLowerCase())) {
+    if (!signature || scanIdentity(target, signature) !== id || path.dirname(target) !== root ||
+        !SCAN_EXTENSIONS.has(path.extname(target).toLowerCase())) {
       return { ok: false, error: "Not a scan file." };
     }
   } catch (err) {
@@ -2659,21 +3200,17 @@ async function DeleteScanFile(file) {
   // A file a scanner or an indexer still holds cannot be removed this instant.
   for (let attempt = 1; attempt <= 8; attempt += 1) {
     try {
-      await fs.promises.unlink(target);
-      // The policy this scan produced is saved: its queue entry must not open a
-      // second form later.
-      pendingScans = pendingScans.filter(
-        (scan) => String(scan.file || "") !== target
-      );
-      ForgetScanWindows();
-      console.log(`[Scans] Removed the scan of a saved insurance: ${target}`);
+      const stat = fs.lstatSync(target);
+      if (!stat.isFile() || scanSignature(stat) !== signature) {
+        scanLifecycle.forget(id);
+        return { ok: false, error: "Scan has changed; kept its replacement." };
+      }
+      fs.unlinkSync(target);
+      scanLifecycle.forget(id);
       return { ok: true };
     } catch (err) {
       if (err && err.code === "ENOENT") {
-        pendingScans = pendingScans.filter(
-          (scan) => String(scan.file || "") !== target
-        );
-        ForgetScanWindows();
+        scanLifecycle.forget(id);
         return { ok: true };
       }
       if (attempt === 8) {
@@ -2740,7 +3277,7 @@ function ScanWindowLabels() {
  * (base64 JPEG): the worker sees the page the way the OCR engine saw it. When
  * it is empty the file itself is shown.
  */
-async function OpenScanWindow(file, name, picture = "") {
+async function OpenScanWindow(file, name, picture = "", scanId) {
   try {
     const root = path.resolve(path.join(app.getPath("desktop"), "Scans"));
     const target = path.resolve(String(file || ""));
@@ -2775,6 +3312,7 @@ async function OpenScanWindow(file, name, picture = "") {
       // The scanned document stays beside the app across page switches; the
       // worker can still read it while finishing the policy in the form.
       persistent: true,
+      scanId,
     });
     LogScan(
       `"${shownName}" side window: ${result && result.ok ? "opened" : "failed"}.`
@@ -2790,20 +3328,19 @@ async function OpenScanWindow(file, name, picture = "") {
   }
 }
 
-// Scans whose own window was already opened. The window belongs to the scan's
-// visit: it is created the moment the Bulins site opens for that scan (or the
-// in-app form that takes over when the portal is off or could not open), never
-// while the paper merely waits in the queue. One window per scan - reopening
-// the portal from the form, or a window the worker closed, never creates a
-// second one - and the mark goes with the queue entry, so a later scan can
-// have a window of its own.
+// One window per active scan. Closing the window releases its mark, so the
+// employee can reopen it from the portal or the in-app form.
 const scanWindowsShown = new Set();
 
 function ForgetScanWindows() {
   if (!scanWindowsShown.size) return;
-  const queued = new Set(pendingScans.map((scan) => String(scan.file || "")));
-  for (const file of Array.from(scanWindowsShown)) {
-    if (!queued.has(file)) scanWindowsShown.delete(file);
+  const queued = new Set(pendingScans.map((scan) => scan.id));
+  for (const id of Array.from(scanWindowsShown)) {
+    if (queued.has(id)) continue;
+    scanWindowsShown.delete(id);
+    for (const entry of attachmentWindows.values()) {
+      if (entry.payload.scanId === id && !entry.win.isDestroyed()) entry.win.close();
+    }
   }
 }
 
@@ -2817,29 +3354,32 @@ function ForgetScanWindows() {
 function OpenScanWindowForVisit(source) {
   const scan = source && typeof source === "object" ? source : {};
   const scanId = String(scan.scanId || scan.id || "");
-  const scanFile = String(scan.scanFile || scan.file || "");
-  if (!scanId && !scanFile) return Promise.resolve({ ok: false });
+  if (!scanId) return Promise.resolve({ ok: false });
   TrimPendingScans();
-  const entry =
-    (scanId ? pendingScans.find((item) => item.id === scanId) : null) ||
-    (scanFile
-      ? pendingScans.find((item) => String(item.file || "") === scanFile)
-      : null) ||
-    null;
-  const file = String((entry && entry.file) || scanFile || "");
-  if (!file) return Promise.resolve({ ok: false });
-  if (scanWindowsShown.has(file)) return Promise.resolve({ ok: true });
-  scanWindowsShown.add(file);
-  return Promise.resolve(
-    OpenScanWindow(
-      file,
-      (entry && entry.name) || path.basename(file),
-      (entry && entry.picture) || ""
-    )
-  ).then((result) => {
+  const entry = pendingScans.find((item) => item.id === scanId && item.active);
+  if (!entry) return Promise.resolve({ ok: false });
+  const file = entry.file;
+  if (scanWindowsShown.has(scanId)) {
+    for (const item of attachmentWindows.values()) {
+      if (item.payload.scanId === scanId && !item.win.isDestroyed()) item.win.showInactive();
+    }
+    return Promise.resolve({ ok: true });
+  }
+  if (!entry.picture && scanWatcher.signature(path.basename(file)) !== entry.signature) return Promise.resolve({ ok: false });
+  scanWindowsShown.add(scanId);
+  // After restart we have the file identity and the chosen transform, not a
+  // second stored copy of the certificate. Rebuild the same colour preview.
+  if (!entry.picture && entry.previewPlan) {
+    try {
+      const original = nativeImage.createFromPath(file);
+      const pixels = { ...original.getSize(), data: original.toBitmap() };
+      entry.picture = ScanPreview(pixels, entry.previewPlan);
+    } catch { /* the original is still available */ }
+  }
+  return OpenScanWindow(file, entry.name || path.basename(file), entry.picture || "", scanId).then((result) => {
     // A window that failed to open leaves no mark behind: the next call can
     // try again.
-    if (!result || result.ok !== true) scanWindowsShown.delete(file);
+    if (!result || result.ok !== true) scanWindowsShown.delete(scanId);
     return result;
   });
 }
@@ -2860,6 +3400,95 @@ function OpenScanWindowForVisit(source) {
 // the right way up and only gibberish in the one turned over.
 const SCAN_PICTURE_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".bmp"]);
 
+// The certificate's panels are read in ONE pass: a 5x upscaled greyscale copy
+// with the levels stretched (the best single pass in docs/scan-fields.md). The
+// OCR word rectangles come back in the scaled picture (halved/scaled by the
+// engine's own Read-Frame, see src/scanPanels.js engineScale).
+const PANEL_READ_SCALE = 5;
+
+// What the employees' submitted answers taught the panel reader (one local
+// table in the profile folder, like the name/address history). It is read on
+// first use, applied to every scan read and rewritten when a visit teaches it.
+let scanLearnedFile = "";
+let scanLearned = null;
+
+function ScanLearnedTable() {
+  if (!scanLearned) {
+    if (!scanLearnedFile) {
+      scanLearnedFile = path.join(app.getPath("userData"), "scans-learned.json");
+    }
+    scanLearned = loadLearned(scanLearnedFile);
+    if (fs.existsSync(scanLearnedFile)) {
+      try { saveLearned(scanLearnedFile, scanLearned); }
+      catch (err) { LogScan(`Could not migrate the translation dictionary: ${err.message}`); }
+    }
+  }
+  return scanLearned;
+}
+
+// The pixels of an encoded JPEG (in memory), or `fallback` when it cannot be
+// decoded. The tool pipeline (scanfix -> scantrim) measured its borders and cut
+// its panels on the saved fixed JPEG; decoding the same bytes here keeps the
+// client's panel boxes identical to the ones the readers were tuned on.
+function DecodeScanJpeg(bytes, fallback) {
+  try {
+    const decoded = nativeImage.createFromBuffer(bytes);
+    if (decoded.isEmpty()) return fallback;
+    const size = decoded.getSize();
+    return { width: size.width, height: size.height, data: decoded.toBitmap() };
+  } catch (err) {
+    return fallback;
+  }
+}
+
+// One panel's pixels as the readers were tuned on (tools/scantrim.cjs wrote
+// the panels as JPEG 92): the crop is encoded and decoded in memory once - a
+// few milliseconds - so the 5x pass and the grid see the same picture.
+function PanelPicture(panel) {
+  try {
+    const encoded = nativeImage
+      .createFromBitmap(Buffer.from(panel.data), {
+        width: panel.width,
+        height: panel.height,
+      })
+      .toJPEG(92);
+    return DecodeScanJpeg(encoded, panel);
+  } catch (err) {
+    return panel;
+  }
+}
+
+// One panel as the OCR engine reads it: greyscale + levels stretched, upscaled
+// PANEL_READ_SCALE times with nativeImage's best filter, JPEG 95 - in memory.
+function PanelScaledPicture(panel) {
+  const pixels = PanelPicture(panel);
+  const gray = grayLevels(pixels);
+  return nativeImage
+    .createFromBitmap(Buffer.from(gray.data), {
+      width: gray.width,
+      height: gray.height,
+    })
+    .resize({
+      width: Math.round(gray.width * PANEL_READ_SCALE),
+      height: Math.round(gray.height * PANEL_READ_SCALE),
+      quality: "best",
+    })
+    .toJPEG(95);
+}
+
+// The scale the OCR words of one panel pass are in: the panel's own upscale
+// times what the engine's Read-Frame did to the picture it was handed.
+function PanelWordScale(panel) {
+  const width = Math.round(panel.width * PANEL_READ_SCALE);
+  const height = Math.round(panel.height * PANEL_READ_SCALE);
+  return PANEL_READ_SCALE * engineScale(width, height);
+}
+
+function PageOcrText(page) {
+  const texts = page && page.texts ? page.texts : [];
+  return texts.map((entry) => entry.text || "").join(" ");
+}
+
 // How many of the certificate's printed words an OCR read of one picture finds.
 async function ScanPictureWords(file, image) {
   try {
@@ -2878,16 +3507,19 @@ async function ScanPictureWords(file, image) {
   }
 }
 
-/**
- * Straightens and crops a scan photograph in memory, as src/scanOrient.js
- * plans it. Resolves with { image, base64, width, height, plan }, where
- * `image` are the encoded bytes (JPEG) the OCR engine reads instead of the file
- * on disk and `plan` is a short note of what was done. Null when there is
- * nothing to do - another file type (a PDF or a TIFF, already upright), a
- * picture with no blue outline, or one that cannot be decoded - and the scan is
- * then read as it always was.
- */
+// The viewer gets one complete, upright colour page, never OCR panel bytes.
+function ScanPreview(image, plan) {
+  const trimmed = orientScan(image, plan, { trim: true });
+  const safe = trimmed.cropped && trimmed.width >= plan.size.width * 0.85 && trimmed.height >= plan.size.height * 0.85;
+  const page = safe ? trimmed : orientScan(image, plan);
+  return nativeImage.createFromBitmap(Buffer.from(page.data), {
+    width: page.width, height: page.height,
+  }).toJPEG(92).toString("base64");
+}
+
+// Leave unsupported documents to the original full-page OCR reader.
 async function PrepareScanPicture(file) {
+  let fallback = null;
   try {
     if (!SCAN_PICTURE_EXTENSIONS.has(path.extname(String(file || "")).toLowerCase())) {
       return null;
@@ -2908,54 +3540,173 @@ async function PrepareScanPicture(file) {
         .toJPEG(92);
 
     let chosenPlan = plan;
+    // Keep the original colours and centre spine. The trimmed preview must
+    // not change the pixels or coordinates used by the two OCR readers.
+    const preview = () => {
+      try { return ScanPreview(image, chosenPlan); }
+      catch { return bytes.toString("base64"); }
+    };
+    const previewPlan = () => {
+      const { crop, trim, angle, flip, size } = chosenPlan;
+      return { ok: true, crop, trim, angle, flip, size };
+    };
     let fixed = orientScan(image, plan);
     let bytes = encode(fixed);
+    fallback = () => ({ image: bytes, base64: preview(), previewPlan: previewPlan() });
     let orientation = plan.qr.method;
+    const name = path.basename(String(file || ""));
 
-    if (plan.qr.method === "none" || !plan.checks.qrBottomRight) {
+    // The two panels the certificate is printed in: outer blue border cut off
+    // and the whole spine band dropped (src/scanSplit.js panelCrops). A picture
+    // with no middle spine is a single-page document: NOT cut, read as before.
+    let panels = panelCrops(DecodeScanJpeg(bytes, fixed));
+    if (!panels.ok) {
+      if (plan.qr.method === "none" || !plan.checks.qrBottomRight) {
+        const turnedPlan = flipPlan(plan);
+        const turned = orientScan(image, turnedPlan);
+        const turnedBytes = encode(turned);
+        const [upright, flipped] = await Promise.all([
+          ScanPictureWords(file, bytes),
+          ScanPictureWords(file, turnedBytes),
+        ]);
+        const flippedBetter =
+          flipped.hits > upright.hits ||
+          (flipped.hits === upright.hits && flipped.length > upright.length + 60);
+        LogScan(
+          `"${name}" way up by OCR: ${upright.hits} -> ${flipped.hits} words${
+            flippedBetter ? " (turned over)" : ""
+          }`
+        );
+        if (flippedBetter) {
+          chosenPlan = turnedPlan;
+          fixed = turned;
+          bytes = turnedBytes;
+        }
+        orientation = `${orientation}+ocr`;
+      }
+      return {
+        image: bytes,
+        base64: preview(),
+        previewPlan: previewPlan(),
+        width: fixed.width,
+        height: fixed.height,
+        images: [],
+        sections: [],
+        plan: {
+          angle: chosenPlan.angle,
+          turn: chosenPlan.turn,
+          tilt: chosenPlan.tilt,
+          width: fixed.width,
+          height: fixed.height,
+          orientation,
+          qrText: chosenPlan.qr.text || "",
+          aspect: chosenPlan.checks.aspect,
+          split: { ok: false, reason: panels.reason },
+        },
+      };
+    }
+
+    // Read the panels: one 5x greyscale pass each. The QR picks the way up when
+    // it could be read; when it could not, the engine reads the left panel both
+    // ways up and the read that finds the certificate's printed words wins -
+    // that page is kept, so nothing is read twice.
+    let leftPage = null;
+    let rightPage = null;
+    const voteByOcr = plan.qr.method === "none" || !plan.checks.qrBottomRight;
+    if (voteByOcr) {
       const turnedPlan = flipPlan(plan);
       const turned = orientScan(image, turnedPlan);
       const turnedBytes = encode(turned);
-      const [upright, flipped] = await Promise.all([
-        ScanPictureWords(file, bytes),
-        ScanPictureWords(file, turnedBytes),
-      ]);
-      const flippedBetter =
-        flipped.hits > upright.hits ||
-        (flipped.hits === upright.hits && flipped.length > upright.length + 60);
-      LogScan(
-        `"${path.basename(String(file))}" way up by OCR: ${upright.hits} -> ${flipped.hits} words${
-          flippedBetter ? " (turned over)" : ""
-        }`
-      );
-      if (flippedBetter) {
-        chosenPlan = turnedPlan;
-        fixed = turned;
-        bytes = turnedBytes;
+      const turnedPanels = panelCrops(DecodeScanJpeg(turnedBytes, turned));
+      const uprightBytes = PanelScaledPicture(panels.left);
+      if (turnedPanels.ok) {
+        const flippedBytes = PanelScaledPicture(turnedPanels.left);
+        const probe = await recognizeFile(file, {
+          images: [uprightBytes, flippedBytes],
+          sections: ["left|upright", "left|flipped"],
+        });
+        const uprightHits = scanWordHits(PageOcrText(probe[0]));
+        const flippedHits = scanWordHits(PageOcrText(probe[1]));
+        const flippedBetter = flippedHits > uprightHits;
+        LogScan(
+          `"${name}" way up by OCR (left panel): ${uprightHits} -> ${flippedHits} words${
+            flippedBetter ? " (turned over)" : ""
+          }`
+        );
+        if (flippedBetter) {
+          chosenPlan = turnedPlan;
+          fixed = turned;
+          bytes = turnedBytes;
+          panels = turnedPanels;
+          orientation = `${orientation}+ocr`;
+          leftPage = probe[1];
+        } else {
+          leftPage = probe[0];
+          orientation = `${orientation}+ocr`;
+        }
+      } else {
+        // The turned picture has no panels to vote on: keep the upright read.
+        const upright = await recognizeFile(file, {
+          images: [uprightBytes],
+          sections: ["left"],
+        });
+        leftPage = upright[0];
+        orientation = `${orientation}+ocr`;
       }
-      orientation = `${orientation}+ocr`;
+      const rightBytes = PanelScaledPicture(panels.right);
+      const rightPages = await recognizeFile(file, {
+        images: [rightBytes],
+        sections: ["right"],
+      });
+      rightPage = rightPages[0];
+    } else {
+      const pictures = [PanelScaledPicture(panels.left), PanelScaledPicture(panels.right)];
+      const pages = await recognizeFile(file, {
+        images: pictures,
+        sections: ["left", "right"],
+      });
+      leftPage = pages[0];
+      rightPage = pages[1];
     }
 
-    // The certificate page prints two panels (vehicle data on the left, owner /
-    // notary on the right) separated by a thick blue spine. Split along that
-    // spine so each panel is read as its own OCR page and carries its section
-    // (see src/scanSplit.js). A picture with no middle spine is a single-page
-    // document: it is NOT cut and is read as one page, as before.
-    const split = splitScan(fixed);
-    let images = [];
-    let sections = [];
-    if (split.ok) {
-      images = [encode(split.left), encode(split.right)];
-      sections = ["left", "right"];
-    }
+    // Place the OCR words into the printed grids and read the mapped fields.
+    const leftPixels = PanelPicture(panels.left);
+    const rightPixels = PanelPicture(panels.right);
+    const leftGrid = analyzeLeftPanel(leftPixels);
+    const rightGrid = analyzeRightPanel(rightPixels);
+    const learned = ScanLearnedTable();
+    const leftRead = readLeftPanel(leftGrid, pageWords(leftPage), PanelWordScale(leftPixels), learned);
+    const rightRead = readRightPanel(
+      rightGrid,
+      pageWords(rightPage),
+      PanelWordScale(rightPixels),
+      rightPixels.width
+    );
+    const panelRead = { left: leftRead, right: rightRead };
+    LogScan(
+      `"${name}" panels: left grid ${leftGrid.rulesOnGrid}/13, dividers ${leftGrid.dividersFound}/11` +
+        `${leftRead.ok ? "" : " (no grid)"}; right grid ${rightGrid.rulesOnGrid}/4` +
+        `${rightRead.ok ? "" : " (no grid)"}.`
+    );
+
+    // The pages carry their section so a side whose grid was not found can
+    // still fall back to the label mapping in scanRecord.
+    const pages = [
+      { ...leftPage, section: "left" },
+      { ...rightPage, section: "right" },
+    ];
 
     return {
       image: bytes,
-      base64: bytes.toString("base64"),
+      base64: preview(),
+      previewPlan: previewPlan(),
       width: fixed.width,
       height: fixed.height,
-      images,
-      sections,
+      images: [],
+      sections: [],
+      pages: pages,
+      panelRead: panelRead,
+      panelText: panelReadText(panelRead),
       plan: {
         angle: chosenPlan.angle,
         turn: chosenPlan.turn,
@@ -2965,9 +3716,11 @@ async function PrepareScanPicture(file) {
         orientation,
         qrText: chosenPlan.qr.text || "",
         aspect: chosenPlan.checks.aspect,
-        split: split.ok
-          ? { ok: true, cut: split.cut, spineWidth: split.spine.width }
-          : { ok: false, reason: split.reason },
+        split: { ok: true, cut: panels.cut, spineWidth: panels.spine.width },
+        grid: {
+          left: { ok: leftGrid.ok, rules: leftGrid.rulesOnGrid, dividers: leftGrid.dividersFound },
+          right: { ok: rightGrid.ok, rules: rightGrid.rulesOnGrid },
+        },
       },
     };
   } catch (err) {
@@ -2976,34 +3729,84 @@ async function PrepareScanPicture(file) {
         (err && err.message) || err
       )}`
     );
-    return null;
+    return fallback ? fallback() : null;
   }
+}
+
+// Only deliberate dropdown selections in this issued visit teach translations.
+function LearnFromScanVisit(context) {
+  if (!context || !context.scanFile) return;
+  if (context.issued !== true && context.completed !== true) return;
+  const entry = pendingScans.find((scan) => scan.id === context.scanId && scan.visitId === context.visitId);
+  if (!entry || !Array.isArray(entry.panelFields) || entry.panelFields.length === 0) return;
+  const answers = learnAnswersFromRecord(context.scanSelections);
+  if (Object.keys(answers).length === 0) return;
+  const table = ScanLearnedTable();
+  const name = path.basename(entry.file);
+  const summary = learnFromAnswers(
+    { [name]: answers },
+    { [name]: { fields: entry.panelFields } },
+    table
+  );
+  if (!summary.matched) return;
+  try {
+    saveLearned(scanLearnedFile, table);
+  } catch (err) {
+    LogScan(`could not save the learned answers: ${String((err && err.message) || err)}`);
+  }
+  LogScan(
+    `"${name}" learned ${summary.matched} answer(s) from the visit ` +
+      `(${summary.corrected} corrected, ${summary.agreed} agreed).`
+  );
 }
 
 const SetupScans = () => {
   try {
+    // The learned answers table lives in the profile folder (like the
+    // name/address history): read once, applied to every scan read.
+    if (!scanLifecycle) {
+      dialog.showErrorBox("Insurance", "Could not restore scan history. Automatic scanning is disabled to prevent duplicate issuance.");
+      return;
+    }
+    for (const row of scanLifecycle.items.values()) {
+      if (row.state === "cleanup") void DeleteScanFile(row);
+    }
+    ScanLearnedTable();
     const desktop = app.getPath("desktop");
     scanWatcher = new ScanWatcher({
       dir: path.join(desktop, "Scans"),
-      outFile: path.join(desktop, "OCRScans.txt"),
+      outFile: null,
+      ignore: (file, signature) => scanLifecycle.items.has(scanIdentity(file, signature)),
       // A scan made moments before the app finished starting is still opened;
       // anything older is treated as an old file.
       startupGraceMs: 2 * 60 * 1000,
       // Straighten and crop a picture before the OCR engine reads it; the
       // upright crop is kept in memory only (see PrepareScanPicture).
       prepare: PrepareScanPicture,
+      // The autonomous kiosk shows its loading animation from this moment, while
+      // the picture is being straightened and read.
+      onBegin: (info) => {
+        const kiosk = ActiveAutonomousWindow();
+        if (!kiosk) return;
+        LogScan(`"${info.name}" read started; sent to the kiosk.`);
+        try {
+          kiosk.webContents.send("ScanProcessing", { name: info.name || "", at: Date.now() });
+        } catch (err) {}
+      },
       onScan: (scan) => {
-        pendingScanSeq += 1;
         const entry = {
           ...scan,
-          id: `${Date.now()}-${pendingScanSeq}`,
+          id: scanIdentity(scan.file, scan.signature),
           at: Date.now(),
         };
+        if (pendingScans.some((item) => item.id === entry.id)) return;
         pendingScans.push(entry);
         TrimPendingScans();
         const filled = Object.keys(scan.fields || {}).length;
         LogScan(
-          `"${scan.name}" read (${filled} field(s), ${scan.unreadable ? "no text" : "text"}).`
+          `"${scan.name}" read (${filled} field(s), ${scan.unreadable ? "no text" : "text"}${
+            Number.isFinite(scan.elapsedMs) ? `, ${scan.elapsedMs} ms` : ""
+          }).`
         );
         if (scan.oriented) {
           LogScan(
@@ -3016,12 +3819,17 @@ const SetupScans = () => {
         // the Bulins site for this scan (or the in-app form it falls back
         // to), never while the paper merely waits in this queue. It shows the
         // straightened crop the OCR engine read, not the sideways photograph.
-        BroadcastToWindows("ScanCaptured", entry);
+        // While the autonomous kiosk is on, the scan goes to the kiosk only:
+        // the dashboard must not open its own walk-in for it.
+        const kiosk = ActiveAutonomousWindow();
+        if (kiosk) {
+          LogScan(`"${entry.name}" read; sent to the kiosk.`);
+          kiosk.webContents.send("ScanCaptured", ScanForDashboard(entry));
+        } else if (win && !win.isDestroyed()) win.webContents.send("ScanCaptured", ScanForDashboard(entry));
       },
       onError: (info) => {
         // The document could not be read, but it is still a new scan: show it
         // and open a blank walk-in form, so the worker can type it by hand.
-        pendingScanSeq += 1;
         const entry = {
           file: info.file || "",
           name: info.name || "scan",
@@ -3034,13 +3842,17 @@ const SetupScans = () => {
           error: info.error || "",
           oriented: info.oriented || null,
           picture: info.picture || "",
-          id: `${Date.now()}-${pendingScanSeq}`,
+          previewPlan: info.previewPlan,
+          id: scanIdentity(info.file, info.signature),
+          signature: info.signature,
           at: Date.now(),
         };
         pendingScans.push(entry);
         TrimPendingScans();
         LogScan(`"${entry.name}" could not be read: ${entry.error}`);
-        BroadcastToWindows("ScanCaptured", entry);
+        const kiosk = ActiveAutonomousWindow();
+        if (kiosk) kiosk.webContents.send("ScanCaptured", ScanForDashboard(entry));
+        else if (win && !win.isDestroyed()) win.webContents.send("ScanCaptured", ScanForDashboard(entry));
       },
     });
     scanWatcher.start();
@@ -3054,30 +3866,46 @@ const SetupScans = () => {
 
 ipcMain.handle("ScansListPending", () => {
   TrimPendingScans();
-  return pendingScans;
-});
-
-ipcMain.handle("ScansTakePending", (event, id) => {
-  TrimPendingScans();
-  const index = pendingScans.findIndex((scan) => scan.id === id);
-  if (index === -1) return null;
-  const entry = pendingScans.splice(index, 1)[0];
-  ForgetScanWindows();
-  return entry;
+  return pendingScans.filter((scan) => !scan.active).map(ScanForDashboard);
 });
 
 // The dashboard started this scan's walk-in: keep the entry alive while the
 // worker is in the portal (it is not removed until the policy is saved).
-ipcMain.handle("ScansTouchPending", (event, id) => {
+ipcMain.handle("ScansTouchPending", (event, id, details = {}) => {
   TrimPendingScans();
+  if (pendingScans.some((scan) => scan.active) || bulins?.isOpen) return { ok: false };
+  if (details.recover) {
+    const row = scanLifecycle.recover(details.username, details.branch).find((item) => item.id === id);
+    if (!row) return { ok: false };
+    pendingScans.push({ ...row, issued: true, name: path.basename(row.file) });
+  }
   const entry = pendingScans.find((scan) => scan.id === id);
-  if (entry) entry.at = Date.now();
+  if (entry && !details.recover && scanWatcher.signature(entry.name) !== entry.signature) {
+    RetireScan(id);
+    return { ok: false };
+  }
+  if (entry) Object.assign(entry, { active: true, at: Date.now(), username: details.username,
+    branch: details.branch, visitId: details.visitId });
   return { ok: Boolean(entry) };
 });
 
-ipcMain.handle("ScansDismissPending", (event, id) => {
-  pendingScans = pendingScans.filter((scan) => scan.id !== id);
-  ForgetScanWindows();
+ipcMain.handle("ScansDismissPending", (event, id) => DismissScan(id));
+ipcMain.handle("ScansRecover", async (event, username, branch) => {
+  await outboxReady;
+  return scanLifecycle?.recover(username, branch) || [];
+});
+ipcMain.handle("ScansDeferIssued", (event, id, details) => {
+  const scan = pendingScans.find((entry) => entry.id === id && entry.active && entry.issued && !entry.saving);
+  if (!scan) return { ok: false };
+  const current = scanLifecycle.items.get(id);
+  if (!current || current.state !== "issued") return { ok: false };
+  const fields = {};
+  for (const key of ["CarNumber", "PolicyNumber", "BlancNumber", "Duration", "Otomobil", "StartDate", "CurrencyType"]) {
+    if (typeof details.fields?.[key] === "string") fields[key] = details.fields[key];
+  }
+  scanLifecycle.remember(scan, "issued", { fields,
+    paymentType: details.paymentType, nonTurk: details.nonTurk });
+  RetireScan(id);
   return { ok: true };
 });
 
@@ -3092,7 +3920,6 @@ ipcMain.handle("ScansShowWindow", (event, scan) => {
   });
 });
 
-ipcMain.handle("DeleteScanFile", (event, file) => DeleteScanFile(file));
 
 // ---------------------------------------------------------------------------
 // Daily document archive (after a shift is closed).
@@ -3149,23 +3976,44 @@ ipcMain.handle("DocumentArchive", async (event, payload) => {
 app.whenReady().then(() => {
   // A second launch quit above: it must not open a window of its own.
   if (!HasSingleInstanceLock) return;
+  // No viewer is open yet. Remove only generated viewer files left after a crash.
+  const viewerDir = path.join(app.getPath("temp"), "insurance-attachment-windows");
+  try {
+    for (const name of fs.readdirSync(viewerDir)) {
+      if (/^attachment-\d+-[a-z0-9]+\.(html|pdf)$/.test(name)) {
+        fs.promises.unlink(path.join(viewerDir, name)).catch(() => {});
+      }
+    }
+  } catch (err) {
+    if (err.code !== "ENOENT") console.warn("[Scans] Viewer cleanup failed:", err);
+  }
   SetupOutbox();
   CreateWindow();
   SetupBulins();
   SetupScans();
+  SetupAutonomous();
   Menu.setApplicationMenu(null);
   SetupAutoUpdater();
 });
 
 ipcMain.on("LoadPage", (event, page) => {
-  // Leaving the form (its policy saved, or the form cancelled) ends the
-  // certificate's reason to be on screen. The attachment windows opened from
-  // the form belong to the same page and go with it.
   CloseCertificateWindow();
   CloseEmailInfoWindow();
-  // Broker attachments belong to the page that opened them; a scan window is
-  // the document itself and stays until the worker closes it.
+  // A sign-out ends the admin session: the kiosk must not outlive it. A new
+  // admin sign-in tells main again from the dashboard (AutonomousSetAdmin).
+  if (String(page).endsWith("renderer/LoginPage/index.html")) {
+    autonomousAdmin = false;
+    CloseAutonomousWindow();
+  }
+  // A scan viewer follows the hand-off to the form; broker attachments do not.
   CloseAttachmentWindows(true);
+  // A sign-out or shift shortcut can bypass the form's Back button. Never
+  // keep a stale claim (or its viewer) over the next employee's dashboard.
+  if (!String(page).endsWith("AddInsurance/AddInsurance.html")) {
+    for (const scan of pendingScans) {
+      if (scan.active && !scan.saving) RetireScan(scan.id);
+    }
+  }
   // The page being replaced no longer owns the mouse side buttons; the new page
   // claims them itself if it walks its own pages (the dashboard does).
   HistoryNavClaimed = false;
@@ -3240,36 +4088,105 @@ function OpenFlowInfoWindow(context, result) {
 
 const SetupBulins = () => {
   bulins = new BulinsController({
-    getWindow: () => win,
+    // An autonomous (kiosk) visit is drawn on the kiosk window; every other
+    // visit on the app's own window (see BulinsHostWindow).
+    getWindow: () => BulinsHostWindow(),
     // The portal's own persistent session (partition "persist:bulins"). It is
     // reachable even before the view is created, so an account switch can remove
     // the previous worker's portal cookies (see BulinsController.bindClientUser).
     getSession: () => session.fromPartition("persist:bulins"),
     onScraped: (entry) => BroadcastToWindows("BulinsScraped", entry),
     onClosed: (context) => {
-      BroadcastToWindows("BulinsClosed", context);
+      if (context.scanId && context.issued) RecordIssuedScan(context);
+      // A walk-in started from a scan that was issued teaches the panel reader
+      // what the employee submitted (see LearnFromScanVisit).
+      try {
+        LearnFromScanVisit(context);
+      } catch (err) {
+        LogScan(`learning from the visit failed: ${String((err && err.message) || err)}`);
+      }
+      delete context.scanSelections;
+      if (context.autonomous === true) {
+        LogScan(
+          `autonomous visit closed: reason=${context.reason || "?"} completed=${context.completed === true} issued=${context.issued === true}.`
+        );
+        if (context.reason === "login-failed") {
+          // The portal refused the saved kiosk login: the kiosk shows its login
+          // screen again so the admin can enter it anew. The saved pair is not
+          // deleted here - only the Settings button deletes it.
+          autonomousLoginRejected = true;
+          BroadcastToWindows(
+            "AutonomousCredentialsChanged",
+            AutonomousCredentialsSnapshot()
+          );
+        } else if (context.completed === true) {
+          autonomousLoginRejected = false;
+        }
+        // A visit that ended without issuing hands its scan back to the waiting
+        // queue (the kiosk's idle poll or the worker's normal walk-in takes it).
+        if (context.completed !== true && !context.issued && context.scanId) {
+          const entry = pendingScans.find((scan) => scan.id === context.scanId);
+          if (entry && !entry.saving) entry.active = false;
+        }
+      }
+      // The autonomous kiosk owns its visit's end (its Done / error screens and
+      // the auto-save hand-off), so it is told directly; the dashboard ignores
+      // an autonomous close (see setupBulinsHandlers in WorkPage.js).
+      const kiosk = ActiveAutonomousWindow();
+      if (kiosk && context.autonomous === true) {
+        try {
+          kiosk.webContents.send("BulinsClosed", context);
+        } catch (err) {}
+      }
+      if (context.scanId && win && !win.isDestroyed()) win.webContents.send("BulinsClosed", context);
+      else BroadcastToWindows("BulinsClosed", context);
       // The window belongs to the visit: the form under it is back in view.
       CloseEmailInfoWindow();
     },
+    // F12 inside an autonomous visit toggles the kiosk window's full screen.
+    onToggleFullScreen: () => ToggleAutonomousFullScreen(),
+    // The kiosk's own Bulins login (never expires; the kiosk's login screen
+    // saves it, the Settings tab can delete it).
+    getAutonomousCredentials: () => AutonomousCredentialPair(),
     // The visit's error list: every page (the form, the dashboard) lists the
     // same errors the portal page shows in its error box.
     onErrors: (list) => BroadcastToWindows("BulinsErrors", list),
     // The portal's "policy saved" page: a walk-in's two PDFs are printed from
     // there, while the worker is still on the site.
-    onSavedPage: (info) => StartWalkInFlowPrintWatch(info),
+    onSavedPage: (info) => {
+      if (info.scanId) RecordIssuedScan(info);
+      StartWalkInFlowPrintWatch(info);
+    },
+    onVisitPdf: (download) => {
+      const watch = DesktopPdfWatch;
+      if (!registerVisitPdf(watch, download)) return false;
+      void ScanDesktopPdfs().catch((err) => bulins.noteError("download", "Could not process the downloaded PDF.", String(err)));
+      if (bulins.context?.scanId) RecordIssuedScan({ ...bulins.context, record: bulins.visitRecord() });
+      return true;
+    },
     // The ✓/• marks and the tick the flow-info window mirrors.
     onOverlayState: (state) => SendBulinsInfoState(state),
     log: (tag, message) => LogPrint(tag, message),
   });
 
   ipcMain.handle("BulinsOpen", (event, context) => {
+    if (context?.scanId && !pendingScans.some((scan) => scan.active && scan.id === context.scanId &&
+        scan.visitId === context.visitId && !scan.issued && !scan.saving)) {
+      return { ok: false, error: "This scan is no longer available for issuance." };
+    }
     const result = bulins.open(context);
     OpenFlowInfoWindow(context, result);
-    // A scan's own window opens with its visit, not when the paper was read:
-    // the dashboard hands the scan's id/file with this context. When the
-    // portal could not open the in-app form takes over, and the paper is
-    // needed beside that form just the same.
-    void OpenScanWindowForVisit(context);
+    if (context && context.autonomous === true) {
+      // The autonomous kiosk is self-service: no worker rings, no extra scan
+      // window over the app (it would pop up on the admin's screen).
+      LogScan(`autonomous visit opened (scan ${context.scanId || "-"}): ${result && result.ok ? "ok" : (result && result.error) || "failed"}.`);
+    } else {
+      // A scan's own window opens with its visit, not when the paper was read:
+      // the dashboard hands the scan's id/file with this context. When the
+      // portal could not open the in-app form takes over, and the paper is
+      // needed beside that form just the same.
+      void OpenScanWindowForVisit(context);
+    }
     return result;
   });
   // The email certificate step: the file is printed by the renderer first, so
@@ -3305,6 +4222,18 @@ const SetupBulins = () => {
     }
     return bulins.overlayAction(kind === "clear" ? "clear" : "fill");
   });
+  // The Bulins view's preload asks, synchronously, whether the open visit is
+  // the autonomous kiosk's: only then does it cover the page from first paint
+  // so the real portal never flashes between two pages of the wizard.
+  ipcMain.on("BulinsViewAutonomous", (event) => {
+    const wc = bulins && bulins.view && bulins.view.webContents;
+    event.returnValue = Boolean(
+      wc &&
+      !wc.isDestroyed() &&
+      event.sender === wc &&
+      bulins.isAutonomousVisit()
+    );
+  });
   // The office's non-Turk tick from the portal's client page.
   ipcMain.on("BulinsSetNonTurk", (event, value) =>
     bulins.setNonTurk(value === true)
@@ -3321,9 +4250,10 @@ const SetupBulins = () => {
   // What the worker typed straight into the portal page. It is kept for the
   // rest of the visit, so moving between the portal's pages (and back to the
   // form) never loses it (see BulinsController.rememberInputs).
-  ipcMain.on("BulinsRememberInputs", (event, list) =>
-    bulins.rememberInputs(list)
-  );
+  ipcMain.on("BulinsRememberInputs", (event, list, visitId) => {
+    if (event.sender !== bulins.view?.webContents || !bulins.isOpen || visitId !== bulins.visitId) return;
+    bulins.rememberInputs(list);
+  });
   // A completed client name/address edit, kept on this PC for the next visit.
   ipcMain.on("BulinsSuggestValue", (event, payload) =>
     bulins.suggestValue(payload)
@@ -3352,12 +4282,40 @@ const SetupBulins = () => {
   ipcMain.on("BulinsDismissError", (event, id) => bulins.dismissError(id));
   // A "ФАЙЛ ЗА ПРИНТИРАНЕ" link on the saved page: downloaded through the
   // session's manager, straight to the Desktop.
-  ipcMain.on("BulinsViewDownload", (event, url) => bulins.download(url));
+  ipcMain.on("BulinsViewDownload", (event, url) => {
+    if (event.sender === bulins.view?.webContents) bulins.download(url);
+  });
   // Sent from the "← Insurance" button injected into the Bulins page (top-left,
   // like the in-app form's own back button). The page is read once more before
   // it closes, exactly like the dashboard's BulinsClose.
   ipcMain.on("BulinsViewCloseRequest", () => {
     void bulins.closeWithScrape();
+  });
+  ipcMain.on("BulinsShowScan", (event) => {
+    if (event.sender === bulins.view?.webContents && bulins.isOpen) void OpenScanWindowForVisit(bulins.context);
+  });
+  let confirming = false;
+  ipcMain.on("BulinsCancelScan", async (event) => {
+    const context = bulins.context;
+    if (confirming || event.sender !== bulins.view?.webContents || !bulins.isOpen ||
+        !context?.scanId || context.mode !== "walkin" || bulins.issued || bulins.closingPromise) return;
+    confirming = true;
+    try {
+      const labels = context.labels;
+      const { response } = await dialog.showMessageBox(win, {
+        type: "question", message: labels.cancelPrompt,
+        buttons: [labels.continueWorking, labels.cancelScan], defaultId: 0, cancelId: 0,
+      });
+      // The portal can finish issuing while the confirmation is visible.
+      if (response !== 1 || context !== bulins.context || bulins.issued || bulins.closingPromise) return;
+      if (event.sender.isLoadingMainFrame()) {
+        bulins.noteError("scan", "Wait for the page to finish loading before cancelling.");
+        return;
+      }
+      if (DismissScan(context.scanId).ok) bulins.close("scan-cancelled");
+    } catch (err) {
+      bulins.noteError("scan", "Could not cancel this scan.", String(err));
+    } finally { confirming = false; }
   });
 };
 
@@ -4828,6 +5786,7 @@ async function ShowAttachmentWindow(payload) {
   });
   w.on("closed", () => {
     const entry = attachmentWindows.get(key);
+    if (payload.scanId) scanWindowsShown.delete(payload.scanId);
     attachmentWindows.delete(key);
     if (entry && entry.file) fs.promises.unlink(entry.file).catch(() => {});
   });
@@ -4849,7 +5808,10 @@ async function ShowAttachmentWindow(payload) {
   attachmentWindowSeq += 1;
   try {
     w.setTitle(filename);
-    w.show();
+    if (payload.scanId) {
+      if (!scanWindowsShown.has(payload.scanId)) { w.close(); return { ok: false }; }
+      w.showInactive();
+    } else w.show();
   } catch (err) {
     console.error("[AttachmentWindow] The window was closed while loading:", err);
     return { ok: false, error: "The attachment window was closed." };
@@ -5018,7 +5980,11 @@ ipcMain.handle("PrintAttachmentWindow", async (event, turnedSrc) => {
 
 // A normal window that stayed behind would keep the app alive on its own.
 app.on("before-quit", () => {
+  AppQuitting = true;
+  CloseAutonomousWindow();
   CloseCertificateWindow();
   CloseEmailInfoWindow();
   CloseAttachmentWindows();
 });
+
+

@@ -2,26 +2,8 @@
 // Which Desktop PDFs belong to the insurance form that is open right now, and
 // the order their paper copies are printed in.
 //
-// While a worker processes a policy, an external tool downloads the policy PDFs
-// to the Desktop (see the Desktop PDF watcher in main.js). Everything else on
-// the Desktop - policies from earlier visits, a plane ticket, a bank statement -
-// must be left alone: never printed, never uploaded, never deleted. Only the
-// files downloaded for THIS form are picked up.
-//
-// Two facts decide that together, because neither is reliable on its own:
-//
-//   1. A snapshot of the Desktop's PDFs, taken when the watch starts. A file
-//      that is not in it was written after the form was opened, so it is ours.
-//   2. The file's creation time, for the one case the snapshot cannot see - a
-//      PDF downloaded in the gap between the worker's click and the form
-//      finishing loading. It is already on the Desktop when the watch starts,
-//      but it was created after the click.
-//
-// The creation time alone would not be enough: a downloader may keep the
-// server's (older) timestamp, and a filesystem without a usable creation time
-// reports the modification time instead. A fresh PDF can therefore look old,
-// be skipped, and stay on the Desktop forever - the very leak this module is
-// there to prevent.
+// A completed portal download binds one exact Desktop file to a visit. A
+// timestamp or a policy-like name is never enough to claim another file.
 //
 // No Electron or fs access (the caller passes stat results), so the rules can be
 // tested with plain Node (see test/client/desktopPdfWatch.test.cjs).
@@ -30,7 +12,23 @@
 // same rule pdfFields.js reads the policy number with; reusing it keeps the
 // print order, the print rule and the field reader from disagreeing about the
 // files.
-import { policyPdfName } from "./pdfFields.js";
+import { policyPdfName, blankNumberLooksRight, policyNumberFromFilename } from "./pdfFields.js";
+
+// The portal sometimes gives the slip the policy prefix with a six-digit blank.
+export function visitPolicyPdf(filename) {
+  return policyPdfName(filename) && !blankNumberLooksRight(policyNumberFromFilename(filename));
+}
+
+export function pdfSignature(stat) {
+  return `${stat.dev}:${stat.ino}:${stat.birthtimeMs}:${stat.size}:${stat.mtimeMs}`;
+}
+
+// Only completed downloads registered by the issuing visit are candidates.
+export function registerVisitPdf(watch, download) {
+  if (!watch?.visitId || download.visitId !== watch.visitId || !download.savePath || !download.signature) return false;
+  watch.downloads.set(download.savePath, download);
+  return true;
+}
 
 // The moment a PDF was created, falling back to its modification time on
 // filesystems that report no usable creation time (birthtime 0).
@@ -59,23 +57,11 @@ export function desktopPdfAlreadyHandled(handled, identity) {
   return handled.size === identity.size && handled.createdMs === identity.createdMs;
 }
 
-// True when this PDF may have been downloaded for the form that opened the
-// watch, so it may be uploaded, printed and deleted:
-//   - it was not on the Desktop when the watch started, or
-//   - it was already there but has been written since (its size or creation
-//     time no longer matches the snapshot), or
-//   - it was already there unchanged, but was created after the form was
-//     opened - a download that landed between the click and the form loading.
-// A PDF that was on the Desktop before the click matches none of these and is
-// never touched, however old it is.
+// Reject a new file even when it replaces a registered download by name.
 export function desktopPdfBelongsToForm(watch, filePath, identity) {
-  if (!watch || !identity) return false;
-  const before = watch.existing ? watch.existing.get(filePath) : null;
-  if (!before) return true;
-  if (before.size !== identity.size || before.createdMs !== identity.createdMs) {
-    return true;
-  }
-  return Number(identity.createdMs) >= Number(watch.sinceMs);
+  const download = watch?.downloads?.get(filePath);
+  return Boolean(download && identity?.signature && download.visitId === watch.visitId &&
+    download.signature === identity.signature);
 }
 
 // The order the paper copies of one walk-in insurance are printed in: the
@@ -98,7 +84,7 @@ export function desktopPdfPrintOrder(jobs) {
   const policy = [];
   const others = [];
   for (const job of jobs || []) {
-    if (job && policyPdfName(job.filename)) policy.push(job);
+    if (job && visitPolicyPdf(job.filename)) policy.push(job);
     else others.push(job);
   }
   return policy.concat(others);
@@ -116,5 +102,5 @@ export function desktopPdfPrintOrder(jobs) {
 //   desktopPdfShouldPrint("8a15af00.pdf")          -> true  (invoice)
 //   desktopPdfShouldPrint("BG_02_ FI26192158.pdf") -> false (policy)
 export function desktopPdfShouldPrint(filename) {
-  return !policyPdfName(filename);
+  return !visitPolicyPdf(filename);
 }

@@ -300,6 +300,44 @@ function fakePage() {
     }
   });
 
+  await check("scan markers respect employee edits, dropdown conflicts, OCR and defaults", () => {
+    const page = fakePage();
+    const options = [{ text: "--- изберете ---", value: "0" }, { text: "Бял", value: "1" }];
+    const colour = page.makeInput("Цвят", { tag: "select", value: "0", options });
+    const fuel = page.makeInput("Гориво", { tag: "select", value: "0", options: [options[0], { text: "Дизел", value: "2" }] });
+    const seats = page.makeInput("Брой места", { name: "vehicle.seats" });
+    const plate = page.makeInput("ДКН", { name: "vehicle.dkn" });
+    const serial = page.makeInput("Номер на свидетелство", { name: "vehicle.RegistrationNumber" });
+    const source = (el) => el.getAttribute("data-insurance-source");
+    const payload = overlayPayload({ mode: "walkin", source: "scan",
+      fields: { CarNumber: "34ABC123", Fuel: "Дизел", RegistrationNumber: "20250101123456789" },
+      conflicts: { Colour: "Бял (7), Бял перла (5)" }, translations: { Fuel: "DIZEL" },
+    }, { ready: true, fill: true });
+    runOverlay(page, payload);
+    eq(source(fuel), "translated");
+    eq(source(plate), "scanned");
+    eq(serial.value, "20250101123456789", "a numeric registration serial is not a VIN");
+    eq(source(seats), "office");
+    eq(colour.value, "0", "no default for an ambiguous colour");
+    eq(source(colour), "conflict");
+    colour.value = "1";
+    page.document.dispatch("change", colour, true);
+    eq(source(colour), "employee");
+    plate.value = "";
+    page.document.dispatch("input", plate, true);
+    seats.value = "";
+    page.document.dispatch("input", seats, true);
+    runOverlay(page, payload);
+    eq(plate.value, "", "a deliberate clear beats OCR");
+    eq(seats.value, "", "a deliberate clear beats defaults");
+    eq(source(colour), "employee", "manual choice clears warning");
+    page.inputNodes.splice(page.inputNodes.indexOf(plate), 1);
+    plate.isConnected = false;
+    const redrawn = page.makeInput("ДКН", { name: "vehicle.dkn" });
+    runOverlay(page, payload);
+    eq(redrawn.value, "", "a portal redraw does not undo a clear");
+  });
+
   await check("the payload carries the values, the flags and the panel rows", async () => {
     const payload = overlayPayload(
       {
@@ -557,7 +595,7 @@ function fakePage() {
 
 
 
-  await check("only a walk-in draws the info panel, folded unless it came from a scan", async () => {
+  await check("scans have only compact controls and no OCR panel", async () => {
     const labels = {
       hide: "Hide info",
       show: "Show info",
@@ -598,8 +636,7 @@ function fakePage() {
     buttonToggle.click();
     eq(buttonPanel.style.display, "none", "and folds it again");
 
-    // A walk-in started from a scan opens shown: the values just read from the
-    // paper are there to check.
+    // A scan has no info panel, including when OCR found values.
     const scan = fakePage();
     runOverlay(
       scan,
@@ -608,16 +645,20 @@ function fakePage() {
         { fill: false }
       )
     );
-    eq(
-      scan.document.getElementById("panel").style.display,
-      "block",
-      "the scan walk-in panel is shown"
-    );
-    eq(
-      scan.document.getElementById("toggle").textContent,
-      "Hide info",
-      "the toggle folds it"
-    );
+    eq(scan.document.getElementById("panel"), null, "no OCR panel");
+    eq(scan.document.getElementById("toggle"), null, "no toggle");
+    ok(scan.document.getElementById("fillAgain"), "fill");
+    ok(scan.document.getElementById("clear"), "clear");
+    const cancel = scan.document.getElementById("cancelScan");
+    eq(cancel.textContent, "Отказ", "short button");
+    let cancelled = 0;
+    scan.sandbox.window.bulinsBridge = { cancelScan: () => cancelled++ };
+    cancel.click();
+    eq(cancelled, 1, "the employee can request cancellation");
+    runOverlay(scan, overlayPayload({ mode: "walkin", source: "scan" }, { issued: true }));
+    eq(cancel.hidden, true, "hidden at PDF 0/2");
+    cancel.click();
+    eq(cancelled, 1, "cannot cancel after issue");
 
     // Nothing to list: the neutral title.
     const empty = fakePage();

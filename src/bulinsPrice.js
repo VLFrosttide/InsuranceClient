@@ -33,15 +33,13 @@ function dayNumber(value) {
   const text = String(value == null ? "" : value).trim();
   if (!text) return 0;
   const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (iso) {
-    return Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3])) / 86400000;
-  }
-  const parts = text.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
+  const parts = iso ? [text, iso[3], iso[2], iso[1]] : text.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
   if (!parts) return 0;
   const day = Number(parts[1]);
   const month = Number(parts[2]);
   if (day < 1 || day > 31 || month < 1 || month > 12) return 0;
-  return Date.UTC(Number(parts[3]), month - 1, day) / 86400000;
+  const time = Date.UTC(Number(parts[3]), month - 1, day);
+  return new Date(time).getUTCDate() === day ? time / 86400000 : 0;
 }
 
 /** The form's duration option's day count, with the same tolerance as the form. */
@@ -49,6 +47,7 @@ export function durationDaysFromRecord(record) {
   const source = record && typeof record === "object" ? record : {};
   const start = dayNumber(source.ContractBegin || source.StartDate);
   const end = dayNumber(source.ContractEnd);
+  if (((source.ContractBegin || source.StartDate) && !start) || (source.ContractEnd && !end)) return 0;
   if (start && end) {
     const days = Math.round(end - start);
     if (days > 0) {

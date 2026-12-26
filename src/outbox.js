@@ -178,6 +178,10 @@ export class Outbox {
     this.baseUrl = String(opts.baseUrl || "").replace(/\/+$/, "");
     this.onChange = opts.onChange || (() => {});
     this.onDelivered = opts.onDelivered || (() => {});
+    // Private hooks run for both foreground and background delivery. Do not
+    // expose the scan reference in publicItem or send it in the HTTP body.
+    this.onScanQueued = opts.onScanQueued;
+    this.onScanSaved = opts.onScanSaved;
     this.log = opts.log || console;
     // Encrypt the two files written per queued request (metadata contains the
     // bearer token; the body contains the policy and its attachments). The main
@@ -324,6 +328,7 @@ export class Outbox {
       kind: String(req.kind || ""),
       messageId: req.messageId ? String(req.messageId) : null,
       verify: req.verify || null,
+      scanId: req.scanId || null,
       size: Buffer.byteLength(req.body, "utf8"),
       createdAt: Date.now(),
       status: "pending",
@@ -338,6 +343,10 @@ export class Outbox {
     await this.writeSealed(this.bodyFile(id), req.body);
     await this.saveMeta(meta);
     this.items.push(meta);
+    if (meta.scanId && this.onScanQueued) {
+      try { this.onScanQueued(meta.scanId, meta.id); }
+      catch (err) { this.log.error("[Outbox] Scan handoff failed:", err); }
+    }
     this.sortItems();
     this.emit();
     this.kick(true);
@@ -715,7 +724,7 @@ export class Outbox {
     if (fresh === false) return false;
     // Undecidable: an earlier attempt of this very item may have landed, so
     // rely on the server's duplicate guard (previous behaviour).
-    return Boolean(meta.maybeDelivered);
+    return !meta.scanId && Boolean(meta.maybeDelivered);
   }
 
   // -------------------------------------------------------------------------
@@ -828,7 +837,7 @@ export class Outbox {
       // A 409 on the first attempt can never be our own work: it stays an
       // error even if a policy with the same identity is already there.
       if (err.status === 409 && meta.maybeDelivered) {
-        const ours = meta.verify ? await this.verifyConflict(meta, verified) : true;
+        const ours = meta.verify ? await this.verifyConflict(meta, verified) : !meta.scanId;
         if (ours) {
           this.log.warn(
             `[Outbox] ${meta.label || meta.id}: duplicate after an unanswered attempt - treating as delivered`
@@ -876,6 +885,10 @@ export class Outbox {
   }
 
   async markSent(meta, result) {
+    if (meta.scanId && this.onScanSaved) {
+      try { this.onScanSaved(meta.scanId); }
+      catch (err) { this.log.error("[Outbox] Scan cleanup failed:", err); }
+    }
     const safeResult =
       result && typeof result === "object" ? JSON.parse(JSON.stringify(result)) : null;
     // Tell the UI when a request that was QUEUED (nobody is waiting on it any

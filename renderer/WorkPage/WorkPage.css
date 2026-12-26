@@ -278,6 +278,24 @@ body {
   margin: 10px 0 0;
   font-size: 13px;
 }
+.settings-card > h3 {
+  margin: 0 0 10px;
+  font-size: 15px;
+}
+/* Autonomous mode's monitor picker (admins only): a labelled select under the
+   switch, the same width as the card's other controls. */
+.settings-autonomous-display {
+  margin-top: 14px;
+  gap: 8px 12px;
+}
+.settings-autonomous-display .settings-label {
+  flex: 1 0 100%;
+  font-size: 13px;
+  color: var(--muted);
+}
+.settings-autonomous-display .settings-select {
+  max-width: 340px;
+}
 
 #Content {
   padding: 22px;

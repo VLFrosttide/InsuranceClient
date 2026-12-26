@@ -232,6 +232,39 @@ setTimeout(() => {
 
   console.log("outbox");
 
+  await check("a scan is retired on enqueue and cleaned only on verified delivery, even after restart", async () => {
+    const dir = tmpDir();
+    const port = await deadPort();
+    const calls = [];
+    const hooks = {
+      onScanQueued: (id) => calls.push(`queued:${id}`),
+      onScanSaved: (id) => calls.push(`saved:${id}`),
+    };
+    const first = makeOutbox(dir, port, hooks);
+    await first.init();
+    const result = await first.submit(policyReq("1002", { scanId: "scan-a" }), 2000);
+    first.stop();
+    eq(result.queued, true);
+    eq(calls, ["queued:scan-a"]);
+    const { server, state } = createServer();
+    await listen(server, port);
+    const second = makeOutbox(dir, port, hooks);
+    try {
+      await second.init();
+      await until(() => second.getState().items.length === 0);
+      eq(calls, ["queued:scan-a", "saved:scan-a"]);
+      state.mode = "400";
+      eq((await second.submit(policyReq("1003", { scanId: "scan-b" }), 2000)).status, "failed");
+      eq(calls.at(-1), "queued:scan-b", "rejection keeps original");
+      state.mode = "ok";
+      eq((await second.submit(policyReq("1004", { scanId: "scan-b" }), 2000)).status, "sent");
+      eq(calls.at(-1), "saved:scan-b");
+    } finally {
+      second.stop();
+      await close(server);
+    }
+  });
+
   await check("sameValue compares numbers and strings", () => {
     ok(sameValue("0123", 123));
     ok(sameValue(" 55 ", "55"));

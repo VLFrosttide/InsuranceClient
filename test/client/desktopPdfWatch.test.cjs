@@ -77,11 +77,11 @@ function eq(actual, expected, label) {
 
   // --- files that are already on the Desktop --------------------------------
 
-  check("a PDF downloaded after the form was opened is handled", () => {
+  check("a new PDF without visit ownership is left untouched", () => {
     const w = watch();
     eq(
       desktopPdfBelongsToForm(w, "C:/Desktop/new.pdf", { size: 10, createdMs: CLICK + 5 }),
-      true,
+      false,
       "new file"
     );
   });
@@ -98,14 +98,12 @@ function eq(actual, expected, label) {
     eq(desktopPdfBelongsToForm(w, "C:/Desktop/8a15af00.pdf", left), false, "yesterday's leftover");
   });
 
-  check("a PDF downloaded between the click and the form loading is handled", () => {
-    // It is already on the Desktop when the watch starts, but created after the
-    // click: this is the one case the snapshot alone cannot see.
+  check("a policy-like name and timestamp alone do not count", () => {
     const gap = { size: 754_613, createdMs: CLICK + 800 };
     const w = watch([["C:/Desktop/BG_02_ FI26192158.pdf", gap]]);
     eq(
       desktopPdfBelongsToForm(w, "C:/Desktop/BG_02_ FI26192158.pdf", gap),
-      true,
+      false,
       "gap download"
     );
   });
@@ -118,19 +116,31 @@ function eq(actual, expected, label) {
     eq(desktopPdfBelongsToForm(w, "C:/Desktop/old.pdf", old), false, "old creation time");
   });
 
-  check("an old PDF re-downloaded under the same name is handled", () => {
+  check("an old PDF with a new size is still not owned", () => {
     // Windows keeps the original creation time when a file is overwritten, so
     // the size is what gives the new download away.
     const before = { size: 10, createdMs: CLICK - 120_000 };
     const after = { size: 20, createdMs: CLICK - 120_000 };
     const w = watch([["C:/Desktop/BG_02_ FI1.pdf", before]]);
-    eq(desktopPdfBelongsToForm(w, "C:/Desktop/BG_02_ FI1.pdf", after), true, "size changed");
+    eq(desktopPdfBelongsToForm(w, "C:/Desktop/BG_02_ FI1.pdf", after), false, "size changed");
   });
 
-  check("a file created exactly at the click counts (the boundary is inclusive)", () => {
+  check("a file created exactly at the click is still not owned", () => {
     const same = { size: 10, createdMs: CLICK };
     const w = watch([["C:/Desktop/same.pdf", same]]);
-    eq(desktopPdfBelongsToForm(w, "C:/Desktop/same.pdf", same), true, "same millisecond");
+    eq(desktopPdfBelongsToForm(w, "C:/Desktop/same.pdf", same), false, "same millisecond");
+  });
+
+  check("only the issuing visit may print its completed, unchanged download", () => {
+    const w = { visitId: "visit1", downloads: new Map() };
+    const download = { visitId: "visit1", savePath: "C:/Desktop/a.pdf", signature: "original" };
+    eq(rules.registerVisitPdf(w, { ...download, visitId: "old" }), false);
+    eq(rules.registerVisitPdf(w, download), true);
+    eq(desktopPdfBelongsToForm(w, download.savePath, download), true);
+    eq(desktopPdfBelongsToForm(w, download.savePath, { signature: "replaced" }), false);
+    eq(desktopPdfBelongsToForm(w, "C:/Desktop/b.pdf", download), false);
+    eq(rules.visitPolicyPdf("BG_02_ FI123456.pdf"), false);
+    eq(rules.visitPolicyPdf("BG_02_ FI12345678.pdf"), true);
   });
 
   check("a missing watch or identity never claims a file", () => {

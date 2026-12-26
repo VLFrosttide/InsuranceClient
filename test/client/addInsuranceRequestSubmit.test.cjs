@@ -74,10 +74,11 @@ function submitBlock() {
  * Run the real submission block against a fake outbox.
  * `pendingEmail` / `pendingRequest` are the hand-offs the page loads.
  */
-async function submitAs({ pendingEmail = null, pendingRequest = null } = {}) {
+async function submitAs({ pendingEmail = null, pendingRequest = null, scanId = null } = {}) {
   const submitted = [];
   const context = {
     PendingEmail: pendingEmail,
+    ScanId: scanId,
     PendingRequest: pendingRequest,
     // The flags are captured once when the page loads, like the real page.
     OpenedFromEmail: Boolean(pendingEmail),
@@ -127,6 +128,12 @@ async function submitAs({ pendingEmail = null, pendingRequest = null } = {}) {
   await check("a walk-in reserves nothing", async () => {
     const { submitted } = await submitAs();
     eq(submitted[0].messageId, null, "there is no email to reserve");
+  });
+
+  await check("a scan reference stays with the local outbox, not the insurance payload", async () => {
+    const { submitted } = await submitAs({ scanId: "scan-1" });
+    eq(submitted[0].scanId, "scan-1");
+    eq(JSON.parse(submitted[0].body).scanId, undefined);
   });
 
   await check("the body still carries the request's approval", () => {

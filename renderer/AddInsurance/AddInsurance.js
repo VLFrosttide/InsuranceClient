@@ -499,6 +499,11 @@ const BulinsPrefill = (() => {
   }
 })();
 
+const ScanId = !OpenedFromEmail && !OpenedFromRequest && ScanFile && BulinsPrefill?.scanId;
+let pdfWatchReady = false;
+let pdfConflict = false;
+let confirmedPlate = Boolean(BulinsPrefill?.portalRecord?.CarNumber);
+
 // Today's date as YYYY-MM-DD in local time — the value format expected by
 // <input type="date">. Built from local components (not toISOString) so the
 // day never shifts around midnight.
@@ -1462,6 +1467,9 @@ function restoreFormDraftFields() {
   for (const [id, value] of Object.entries(draft.fields)) {
     const input = document.getElementById(id);
     if (!input || !input.isConnected) continue;
+    // The currency is the employee's to choose on a walk-in only: a broker
+    // policy keeps the currency from its request / the portal.
+    if (id === "CurrencyInput" && !isWalkInForm()) continue;
     // A draft keeps what THIS form held. A number that does not fit its field
     // (a draft made before the numbers were read correctly, or another
     // walk-in's) must not come back and block the PDFs' values.
@@ -3270,7 +3278,7 @@ function desktopWatchAvailable() {
 
 function stopDesktopPdfWatch() {
   if (!desktopWatchAvailable()) return;
-  window.bridge.StopDesktopPdfWatch().catch((err) => {
+  window.bridge.StopDesktopPdfWatch(BulinsVisitId).catch((err) => {
     console.error("[DesktopPdfWatch] Failed to stop watching the Desktop:", err);
   });
 }
@@ -3306,6 +3314,13 @@ function prefillNumbersFromFilename(filename) {
 // in the wrong box.
 function applyPdfFields(fields) {
   if (!fields) return;
+  if (fields.readBoth) pdfWatchReady = true;
+  if (ScanId && issuedNumbersConflict(BulinsPrefill?.portalRecord, fields)) {
+    pdfConflict = true;
+    setMessage(t("scans.mismatch"), true);
+    return;
+  }
+  if (fields.carNumber) confirmedPlate = true;
   if (autoFillNumberIfFits("PolicyNumberInput", fields.policyNumber)) {
     policyNumberFromPdf = true;
   }
@@ -3377,6 +3392,7 @@ function startDesktopPdfWatch() {
 
   window.bridge
     .StartDesktopPdfWatch(sinceMs, {
+      visitId: BulinsVisitId,
       // A broker request is its own mode (not "walkin"): like an email policy it
       // attaches both PDFs and prints only the invoice, and the two can drift
       // apart later without one changing the other.
@@ -3386,6 +3402,7 @@ function startDesktopPdfWatch() {
       // A walk-in's PDFs are read while the worker is still on the portal (the
       // flow watch); attaching to it hands over the values it already found.
       if (result && result.fields) applyPdfFields(result.fields);
+      if (result?.ok && result.attached && result.readBoth) pdfWatchReady = true;
     })
     .catch((err) => {
       console.error("[DesktopPdfWatch] Failed to start watching the Desktop:", err);
@@ -3400,6 +3417,7 @@ function restartDesktopPdfWatch() {
   if (!desktopWatchAvailable()) return;
   window.bridge
     .StartDesktopPdfWatch(Date.now(), {
+      visitId: BulinsVisitId,
       mode: OpenedFromRequest ? "request" : OpenedFromEmail ? "email" : "walkin",
     })
     .catch((err) => {
@@ -4205,10 +4223,24 @@ if (AutoTypeInput) {
   });
 }
 
-// Turkish lira is only allowed for Auto policies at the Lesovo / Kap Andreevo
-// border crossings. Everywhere else the policy is EUR only, so the TRY option
-// is disabled and any TRY selection is reset to EUR while it does not apply.
+// The employee chooses the currency on a WALK-IN only. An email policy or a
+// broker request gets its currency from the broker (the request's fields or the
+// portal's record), so its select is locked while the value is still filled and
+// sent. Turkish lira is only allowed for Auto policies at the Lesovo / Kap
+// Andreevo border crossings. Everywhere else a walk-in is EUR only, so the TRY
+// option is disabled and any TRY selection is reset to EUR while it does not
+// apply.
 const CurrencyInput = document.getElementById("CurrencyInput");
+
+// A walk-in form is one opened neither from an email card nor from a broker
+// request. `typeof` guards keep the block runnable on its own in the Node price
+// tests, which do not always define the flags.
+function isWalkInForm() {
+  const fromEmail = typeof OpenedFromEmail !== "undefined" && OpenedFromEmail;
+  const fromRequest =
+    typeof OpenedFromRequest !== "undefined" && OpenedFromRequest;
+  return !fromEmail && !fromRequest;
+}
 
 function tryCurrencyAllowed() {
   const branch = localStorage.getItem("branch") || "";
@@ -4222,10 +4254,18 @@ function tryCurrencyAllowed() {
 
 function syncCurrencyOptions() {
   if (!CurrencyInput) return;
+  const walkIn = isWalkInForm();
+  // Only a walk-in's currency is the employee's to choose.
+  CurrencyInput.disabled = !walkIn;
   const tryOption = Array.from(CurrencyInput.options).find((o) => o.value === "TRY");
-  const allowed = tryCurrencyAllowed();
+  // A broker policy keeps whatever currency it came with (a request can be in
+  // TRY), so its options stay offered - the locked select is what prevents a
+  // change. A walk-in only gets TRY where it applies.
+  const allowed = !walkIn || tryCurrencyAllowed();
   if (tryOption) tryOption.disabled = !allowed;
-  if (!allowed && CurrencyInput.value === "TRY") CurrencyInput.value = "EUR";
+  if (walkIn && !allowed && CurrencyInput.value === "TRY") {
+    CurrencyInput.value = "EUR";
+  }
 }
 
 if (CurrencyInput) {
@@ -4787,9 +4827,12 @@ const BULINS_HINT_LABELS = {
   EngineNumber: "bulinsField.engineNumber",
   ModelYear: "bulinsField.modelYear",
   RegistrationDate: "bulinsField.registrationDate",
+  RegistrationNumber: "bulinsField.registrationNumber",
   VehicleClass: "bulinsField.vehicleClass",
   Fuel: "bulinsField.fuel",
+  Purpose: "bulinsField.purpose",
   EngineCapacity: "bulinsField.engineCapacity",
+  Power: "bulinsField.power",
   VehicleTypeVolume: "requests.fields.vehicleTypeVolume",
   Coupe: "requests.fields.coupe",
   VehicleKind: "requests.fields.vehicleKind",
@@ -4946,7 +4989,19 @@ function bulinsSwitchContext() {
       body: requestMessageText(PendingRequest.body) || "",
     };
   }
-  if (ScanFile) context.scanFile = ScanFile;
+  if (ScanId) {
+    context.scanFile = ScanFile;
+    context.scanId = ScanId;
+    context.scanFields = BulinsPrefill.scanFields || BulinsPrefill.fields;
+    context.translations = BulinsPrefill.translations;
+    context.conflicts = BulinsPrefill.conflicts;
+    context.workerFields = [...workerTypedInputs].map((id) => BULINS_PREFILL_KEYS[id]).filter(Boolean);
+    for (const id of workerTypedInputs) {
+      const key = BULINS_PREFILL_KEYS[id];
+      if (key && !document.getElementById(id)?.value) delete context.fields[key];
+    }
+    context.hint = [];
+  }
   if (mode === "email" && PendingEmail) {
     // The same title/latest description the email window shows (the raw body
     // can carry the whole quoted thread).
@@ -4966,6 +5021,7 @@ function bulinsSwitchContext() {
 // types the policy as usual, and "← Insurance" brings the form back with the
 // result (see setupBulinsCloseWatcher) - no dashboard in between.
 async function openBulinsFromForm() {
+  if (ScanId && bulinsIssuedSeen) return;
   if (bulinsSwitchBusy || !bulinsSwitchAvailable()) return;
   bulinsSwitchBusy = true;
   if (BulinsButton) BulinsButton.disabled = true;
@@ -5019,6 +5075,12 @@ function setupBulinsCloseWatcher() {
     // The policy is already saved and the page is leaving: the broadcast of our
     // own defensive BulinsClose() must not touch the fields again.
     if (savedAndLeaving) return;
+    if (ScanId && context.scanId !== ScanId) return;
+    if (ScanId && context.cancelled) {
+      clearFormDraft(true);
+      window.bridge.LoadNewPage("renderer/WorkPage/WorkPage.html");
+      return;
+    }
     const fromCertificate = certificateOpened;
     if (!certificateOpened && !bulinsSwitchOpened) return; // another page opened it
     certificateOpened = false;
@@ -5029,6 +5091,7 @@ function setupBulinsCloseWatcher() {
     // The result of THIS visit replaces what this page wrote into the fields
     // itself (the earlier visit's numbers included); a value the worker typed
     // stays. It is also kept for the next switch.
+    if (ScanId) BulinsPrefill.portalRecord = context.record || {};
     bulinsRememberRecord(context.record || {});
     if (Array.isArray(context.suspicious) && context.suspicious.length) {
       bulinsSuspectKeys = [
@@ -5044,7 +5107,10 @@ function setupBulinsCloseWatcher() {
     // The portal said the policy is saved. Whether it gave a policy number is
     // checked when one is needed (the auto-save deadline, or pressing Save): the
     // PDFs may still be on their way here.
-    if (context.issued === true) bulinsIssuedSeen = true;
+    if (context.issued === true) {
+      bulinsIssuedSeen = true;
+      if (ScanId && BulinsButton) BulinsButton.hidden = true;
+    }
     // The worker may have chosen Cash / Card on the portal's saved page. Carry
     // that choice into this form (only a walk-in has the two controls).
     if (
@@ -5147,6 +5213,30 @@ function clearForm() {
 }
 
 async function goBack() {
+  if (ScanId) {
+    if (redirecting || SubmitFormButton.disabled) return;
+    if (AUTO_SAVE) revealAutoSaveForm();
+    const confirmed = await appConfirm(t(bulinsIssuedSeen ? "scans.issuedPrompt" : "scans.cancelPrompt"), {
+      confirmLabel: t(bulinsIssuedSeen ? "add.back" : "scans.cancel"),
+      cancelLabel: t("scans.continue"), danger: !bulinsIssuedSeen,
+    });
+    if (!confirmed || redirecting || SubmitFormButton.disabled) return;
+    try {
+      const result = bulinsIssuedSeen
+        ? await window.bridge.ScansDeferIssued(ScanId, { fields: bulinsFormValues(),
+            paymentType: CashInput.checked ? "Cash" : "Card", nonTurk: Boolean(NonTurkInput?.checked) })
+        : await window.bridge.ScansDismissPending(ScanId);
+      if (!result?.ok) throw new Error("Scan cannot be dismissed");
+    } catch (err) {
+      setMessage(t("scans.failed"), true);
+      return;
+    }
+    redirecting = true;
+    clearFormDraft(true);
+    stopDesktopPdfWatch();
+    window.bridge.LoadNewPage("renderer/WorkPage/WorkPage.html");
+    return;
+  }
   // Cancel: return the unread email as a card to every client. Wait for the
   // socket to authenticate, then flush the release frame before navigating.
   await waitForSocketAuth();
@@ -5234,6 +5324,7 @@ const OUTBOX_WAIT_MS = 20000;
 
 InsuranceForm.addEventListener("submit", async function (e) {
   e.preventDefault();
+  if (redirecting) return;
   autoSaveSubmitStarted = true;
 
   const FormObject = {};
@@ -5471,6 +5562,7 @@ InsuranceForm.addEventListener("submit", async function (e) {
       const outcome = await submitWithOutbox(
         {
           path: "/worker/insurances",
+          scanId: ScanId || undefined,
           body: JSON.stringify(outbound),
           kind: "insurance",
           label: [outbound.BlancNumber, outbound.CarNumber]
@@ -5542,20 +5634,7 @@ InsuranceForm.addEventListener("submit", async function (e) {
       }
       if (!savedNow) toast(flash.text, flash.type);
 
-      // The policy exists (saved or in the outbox), so the scan it was made from
-      // is done with: remove it. A cancelled form or a failed save keeps it.
-      if (ScanFile && !OpenedFromEmail) {
-        try {
-          const removed = await window.bridge.DeleteScanFile(ScanFile);
-          if (removed && removed.ok) {
-            localStorage.removeItem("pendingScanFile");
-          } else {
-            console.warn("The scan was not removed:", removed && removed.error);
-          }
-        } catch (err) {
-          console.error("Failed to remove the scan:", err);
-        }
-      }
+      // Main retires a queued scan; only acknowledged delivery removes its file.
 
       // The form is complete (email policy or walk-in): return the worker to the
       // dashboard with the unread email cards. The toast is handed over through
@@ -6077,7 +6156,7 @@ function setupAutoSave() {
   // The worker can always stop waiting and finish the policy by hand.
   manual.addEventListener("click", () => revealAutoSaveForm());
 
-  const facts = portalPolicyFacts((BulinsPrefill && BulinsPrefill.fields) || {});
+  const facts = portalPolicyFacts(BulinsPrefill?.portalRecord || {});
   const deadline = Date.now() + 25000;
 
   // Put a value into one of the form's own selects. The facts were validated
@@ -6095,7 +6174,8 @@ function setupAutoSave() {
   };
 
   const tick = () => {
-    if (revealed) return;
+    if (revealed || redirecting) return;
+    if (pdfConflict) { revealAutoSaveForm("scans.mismatch"); return; }
     if (!facts.ok) {
       revealAutoSaveForm("add.autoSaveNoFacts");
       return;
@@ -6108,7 +6188,7 @@ function setupAutoSave() {
     const blancNumber = normalizePolicyNumber(blancInput ? blancInput.value : "");
     const carNumber = String(carInput ? carInput.value : "").trim();
 
-    if (policyNumber.length !== 8 || blancNumber.length !== 6 || !carNumber) {
+    if (policyNumber.length !== 8 || blancNumber.length !== 6 || !carNumber || (ScanId && (!pdfWatchReady || !confirmedPlate))) {
       status.textContent = t("add.autoSaveWaitingPdf");
       if (Date.now() > deadline) {
         // A missing POLICY NUMBER is not "the PDF did not arrive": the Bulins
@@ -6196,6 +6276,7 @@ function setupAutoSave() {
 
 function bulinsLabels() {
   return {
+    ...scanControlLabels(),
     title: t("bulinsScan.title"),
     requestTitle: t("bulinsScan.requestTitle"),
     infoTitle: t("bulinsScan.infoTitle"),
@@ -6265,6 +6346,18 @@ setupBulinsSwitch();
 // The portal said the policy was saved: remember it, so a save without a policy
 // number is reported as the site's own failure.
 if (BulinsPrefill && BulinsPrefill.issued === true) bulinsIssuedSeen = true;
+if (ScanId) {
+  if (bulinsIssuedSeen && BulinsButton) BulinsButton.hidden = true;
+  const showScan = el("button", t("scans.show"), { type: "button", class: "secondary small" });
+  showScan.addEventListener("click", () => window.bridge.ScansShowWindow({ id: ScanId }));
+  BackButton.parentNode.appendChild(showScan);
+  if (BulinsPrefill.recovery || bulinsIssuedSeen) {
+    const fields = BulinsPrefill.recovery ? BulinsPrefill.fields : BulinsPrefill.portalRecord || {};
+    const facts = portalPolicyFacts(fields);
+    applyBulinsResult({ ...fields, StartDate: facts.startDate || fields.StartDate,
+      Duration: facts.durationOption || fields.Duration, Otomobil: facts.autoType || fields.Otomobil });
+  }
+}
 // The worker's own draft comes back on top of the pre-fills: a value typed
 // before a Back/reopen wins over the scan, the portal or the broker's original
 // values. It is restored after the baseline above, so a restored field is sent
@@ -6302,3 +6395,4 @@ window.addEventListener("pagehide", () => {
   // A page that goes away must not leave the portal over the next one.
   void closeBulinsPortal();
 });
+

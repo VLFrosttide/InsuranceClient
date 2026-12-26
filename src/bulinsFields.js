@@ -35,7 +35,7 @@ export const FILL_TARGETS = [
   ["OtherModel", ["друг модел", "other model"]],
   ["ModelYear", ["model yili", "model yılı", "model year", "year", "година"]],
   ["Colour", ["renk", "colour", "color", "цвят"]],
-  ["RegistrationDate", ["tescil tarihi", "ilk tescil", "registration date", "first registration", "дата на регистрация"]],
+  ["RegistrationDate", ["tescil tarihi", "ilk tescil", "registration date", "first registration", "дата на регистрация", "дата на първоначална регистрация"]],
   // The registration certificate's number. "Свидетелство" is unique: the plate
   // ("регистрационен номер") and the first-registration date ("дата на
   // регистрация") never carry it.
@@ -45,6 +45,9 @@ export const FILL_TARGETS = [
   ["VehicleClass", ["araç sınıfı", "arac sinifi", "sınıf", "sinif", "vehicle class"]],
   ["Fuel", ["yakit", "yakıt", "fuel", "гориво"]],
   ["EngineCapacity", ["motor hacmi", "hacim", "engine capacity", "cm3", "обем на двигателя"]],
+  // The engine power in kW printed on the registration certificate ("Мощност
+  // KW"): read as (P.2) MOTOR GÜCÜ and typed into the portal's own field.
+  ["Power", ["мощност", "power kw", "power"]],
   // The vehicle form's own selects, in the order the portal shows them.
   ["VehicleTypeVolume", ["вид мпс по обем", "тонаж", "vehicle type by volume"]],
   ["Coupe", ["купе", "coupe", "body type"]],
@@ -73,6 +76,16 @@ export const FILL_TARGETS = [
 // The panel's own words. The renderer passes the worker's language; these are
 // the fallback for a page that opened without it.
 const DEFAULT_LABELS = {
+  cancelScan: "Отказ",
+  scanFill: "Попълни",
+  scanClear: "Изчисти",
+  showScan: "Покажи талона",
+  scanned: "От скана",
+  translated: "Превод",
+  office: "Служебна стойност",
+  employee: "Въведено от служител",
+  check: "Проверете стойността",
+  conflict: "Противоречиви преводи. Изберете ръчно",
   title: "От скана / From the scan",
   requestTitle: "От заявката / From the request",
   infoTitle: "Инфо / Info",
@@ -107,6 +120,30 @@ const DEFAULT_LABELS = {
     "Бланка номер „{value}“ не изглежда като номер на бланка (6 цифри) - не е попълнен в портала. / The blank number \"{value}\" does not look like a blank number (6 digits) - it was not typed into the portal.",
   errorVin:
     "Стойността „{value}“ изглежда като VIN и не е попълнена в друго поле. / The value \"{value}\" looks like a VIN and was not typed into another field.",
+  // The autonomous (kiosk) wizard's own words. The customer at the touch
+  // screen may speak Bulgarian, Turkish or English, so the labels carry all
+  // three languages.
+  autoBrand: "Самообслужване / Self-service",
+  autoStepClient: "Данни на клиента / Client details",
+  autoStepVehicle: "Превозно средство / Vehicle",
+  autoStepPolicy: "Полица / Policy",
+  autoStepGeneric: "Гранична застраховка / Border insurance",
+  autoNext: "Напред / Next",
+  autoPrev: "Назад / Back",
+  autoIssue: "Напред / Next step",
+  autoSaving: "Изпращане… / Saving…",
+  autoPreparing: "Подготовка… / Preparing…",
+  autoSavedTitle: "Полицата е записана / Policy saved",
+  autoSavedHint: "Печатане на документите… / Printing your documents…",
+  autoSavedDone: "Готово / Done",
+  autoSavedWaiting: "Изтегляне на PDF: {n}/2 / Downloading PDFs: {n}/2",
+  autoDone: "Готово / Done",
+  autoSpace: "Интервал / Space",
+  autoClear: "Изчисти / Clear",
+  autoPickTitle: "Изберете / Choose",
+  autoKeyboardHint: "Докоснете поле, за да пишете / Tap a field to type",
+  autoUnavailable: "Моля, обърнете се към служител / Please ask an employee",
+  autoEmptyPage: "Няма полета за попълване на тази страница / No fields to fill on this page",
 };
 
 // The portal's own "the policy was successfully saved" page. It offers the two
@@ -212,21 +249,34 @@ export function overlayPayload(
     // "email" | "walkin" | "request": only a walk-in draws the info panel on
     // the page (an email or broker request shows its rows in its own window,
     // see the flow-info window). A walk-in started with the button opens it
-    // folded; one started from a scan opens it shown (see `scan` below).
+    // folded; a scan shows compact controls instead (see `scan` below).
     mode: typeof source.mode === "string" ? source.mode : "",
-    // True when this insurance started from a scan in Desktop\Scans (the
-    // dashboard sends `source: "scan"` and the scan file, and the form sends
-    // the scan file back when it reopens the portal). A scanned walk-in opens
-    // its info panel, the button one keeps it folded.
+    visitId: String(source.visitId || ""),
+    // Autonomous (kiosk) mode: the injected script draws its own touch wizard
+    // over the portal instead of the worker's bars and arrows (see the
+    // "Autonomous (kiosk) mode" section below). Only the kiosk visit sets it.
+    autonomous: source.autonomous === true,
+    // The kiosk landing page's language and country choice. With both set the
+    // wizard starts straight on the customer's form instead of asking again
+    // (see autoLoadWizard in the script below).
+    autoLang: source.autoLang === "tr" || source.autoLang === "en" ? source.autoLang : "",
+    autoCountry: /^[a-z]{2}$/i.test(String(source.autoCountry || ""))
+      ? String(source.autoCountry).toUpperCase()
+      : "",
+    // Scans have field markers and compact controls instead of a data panel.
     scan:
       Boolean(source.scanFile) ||
       source.source === "scan",
     fields: source.fields && typeof source.fields === "object" ? source.fields : {},
+    translations: source.translations || {},
+    conflicts: source.conflicts || {},
+    workerFields: source.workerFields || [],
+    scanFields: source.scanFields || source.fields || {},
     // Keys whose value does not look like what the field expects: outlined in
     // orange, still typed in (the worker checks it).
     suspicious: Array.isArray(source.suspicious) ? source.suspicious : [],
     // Rows shown in the panel: [{ label, value, key }].
-    hint: Array.isArray(source.hint) ? source.hint : [],
+    hint: !source.scanFile && source.source !== "scan" && Array.isArray(source.hint) ? source.hint : [],
     // What the worker typed straight into the portal on an earlier page of this
     // visit (see BulinsController.rememberInputs). The script types these back
     // into the matching empty controls, so moving between pages (or back from
@@ -309,8 +359,8 @@ export function overlayPayload(
 // ---------------------------------------------------------------------------
 // Injected into the Bulins page on every load. Runs in the page's main world:
 // draws the top-left "← Insurance" button, the fixed page arrows and - for a
-// walk-in only - the top-right info toggle/panel (folded unless the insurance
-// came from a scan). An email or a broker request draws no panel: its rows,
+// walk-in only - the top-right controls (no data panel for scanned work).
+// An email or a broker request draws no panel: its rows,
 // non-Turk tick and "Fill again" / "Clear filled" live in the flow-info window
 // beside the app. The script also types the values into the page's own empty
 // inputs and applies the declaration / country defaults. Deliberately
@@ -593,7 +643,7 @@ export const OVERLAY_SCRIPT = String.raw`
               notify(el);
               return true;
             }
-            if (partial === null && want.length > 2 && text.indexOf(want) !== -1) {
+            if (!PAYLOAD.translations[key] && partial === null && want.length > 2 && text.indexOf(want) !== -1) {
               partial = option;
             }
           }
@@ -621,7 +671,19 @@ export const OVERLAY_SCRIPT = String.raw`
     // in this payload. They are typed back into matching EMPTY controls, so a
     // value the portal drew itself is never overwritten.
     // ------------------------------------------------------------------
+    var namedTarget = function (el) {
+      var name = norm(el.name || el.id).replace(/_/g, ".");
+      return ({
+        "vehicle.dkn": "CarNumber", "vehicle.registrationnumber": "RegistrationNumber",
+        "vehicle.vehiclehp.id": "VehicleKind", "vehicle.coupe.id": "Coupe",
+        "vehicle.seats": "Seats", "border.clientfullname": "OwnerName",
+        "border.clientaddress": "OwnerAddress", "border.country.id": "Country"
+      })[name] || "";
+    };
+
     var rememberTarget = function (el) {
+      var known = namedTarget(el);
+      if (known) return known;
       var text = labelOf(el);
       var bestKey = "";
       var bestLen = 0;
@@ -720,6 +782,7 @@ export const OVERLAY_SCRIPT = String.raw`
         label: labelOf(el).slice(0, 200),
         value: String(el.value == null ? "" : el.value),
         selectedText: selectedText,
+        cleared: tag === "SELECT" && fieldIsEmpty(el),
         checked: checkboxLike ? el.checked === true : false,
         target: rememberTarget(el),
         group: type === "radio" && el.name ? "n:" + String(el.name) : "",
@@ -732,6 +795,86 @@ export const OVERLAY_SCRIPT = String.raw`
         el.classList.add(SUSPECT);
       } catch (e) {}
     };
+
+    // Draw in the overlay, not in the portal's table. A marker has no tab
+    // stop and never takes space from a field or its dropdown arrow.
+    var markers = shadow.__scanMarkers || new Map();
+    shadow.__scanMarkers = markers;
+    var workerOwns = function (el) {
+      return el.getAttribute("data-insurance-worker-edited") === "1" ||
+        el.getAttribute("data-insurance-worker-cleared") === "1" ||
+        el.getAttribute("data-insurance-remembered") === "1";
+    };
+    var positionMarkers = function () {
+      markers.forEach(function (icon, el) {
+        if (el.isConnected === false) {
+          icon.remove();
+          markers.delete(el);
+          return;
+        }
+        var box = el.getBoundingClientRect();
+        var x = box.left + box.width + 3;
+        var y = box.top + (box.height - 14) / 2;
+        var fits = visible(el) && !(x + 14 > window.innerWidth) && y >= 0 && y < window.innerHeight;
+        if (fits && document.elementsFromPoint) {
+          for (var i = 1; i < 14; i += 6) {
+            if ([1, 7, 13].some(function (dy) { return document.elementsFromPoint(x + i, y + dy).some(function (other) {
+              return /^(INPUT|SELECT|TEXTAREA|BUTTON|A|LABEL)$/.test(other.tagName);
+            }); })) { fits = false; break; }
+          }
+        }
+        icon.style.display = fits ? "block" : "none";
+        icon.style.left = x + "px";
+        icon.style.top = y + "px";
+        if (el.style) el.style.boxShadow = fits ? icon.originalShadow : "0 0 0 1px " + icon.style.color;
+        if (!fits && !icon.originalTitle) el.setAttribute("title", icon.title);
+        else if (fits && !icon.originalTitle) el.removeAttribute("title");
+      });
+    };
+    var markSource = function (el, source, detail) {
+      // The kiosk wizard has its own field cards: no badge icons float over it.
+      if (!PAYLOAD.scan || PAYLOAD.autonomous === true || !el) return;
+      var icon = markers.get(el);
+      if (source === "employee") el.classList.remove(SUSPECT);
+      if (!source || (source === "employee" && fieldIsEmpty(el))) {
+        if (icon) {
+          if (el.style) el.style.boxShadow = icon.originalShadow;
+          if (!icon.originalTitle) el.removeAttribute("title");
+          icon.remove();
+          markers.delete(el);
+        }
+        el.removeAttribute("data-insurance-source");
+        return;
+      }
+      var badges = { scanned: ["✓", "#188145"], translated: ["⇄", "#2464c9"],
+        office: ["◇", "#717680"], employee: ["✎", "#565e6a"],
+        check: ["⚠", "#c87900"], conflict: ["⚠", "#c87900"] };
+      if (!icon) {
+        icon = document.createElement("span");
+        icon.originalShadow = el.style && el.style.boxShadow || "";
+        icon.originalTitle = el.getAttribute("title");
+        icon.style.cssText = "position:fixed;z-index:2147483645;font:700 13px/14px system-ui;width:14px;text-align:center;cursor:help;pointer-events:auto";
+        shadow.appendChild(icon);
+        markers.set(el, icon);
+      }
+      el.setAttribute("data-insurance-source", source);
+      icon.textContent = badges[source][0];
+      icon.style.color = badges[source][1];
+      icon.title = PAYLOAD.labels[source] + (detail ? ": " + detail : "");
+      icon.setAttribute("aria-label", icon.title);
+      if (source === "conflict") el.classList.add(SUSPECT);
+      if (window.requestAnimationFrame) {
+        if (!state.markerFrame) state.markerFrame = window.requestAnimationFrame(function () {
+          state.markerFrame = null;
+          positionMarkers();
+        });
+      } else positionMarkers();
+    };
+    if (PAYLOAD.scan && !shadow.__markerSync && window.addEventListener) {
+      shadow.__markerSync = positionMarkers;
+      window.addEventListener("scroll", positionMarkers, true);
+      window.addEventListener("resize", positionMarkers);
+    }
 
     // Click a control the way the worker would: the portal often binds its
     // work to the click, not to a plain checked/value assignment.
@@ -772,6 +915,9 @@ export const OVERLAY_SCRIPT = String.raw`
     // form's own fill out of it, see runFill).
     var applyRemembered = function () {
       var list = PAYLOAD.remembered || [];
+      if (state.edits) {
+        list = list.filter(function (edit) { return !state.edits[edit.key]; }).concat(Object.values(state.edits));
+      }
       if (!list.length) return 0;
       var nodes = document.querySelectorAll("input, select, textarea");
       var applied = 0;
@@ -780,7 +926,7 @@ export const OVERLAY_SCRIPT = String.raw`
         if (!entry) continue;
         for (var i = 0; i < nodes.length; i += 1) {
           var el = nodes[i];
-          if (!rememberable(el)) continue;
+          if (!rememberable(el) || el.getAttribute("data-insurance-worker-edited") === "1") continue;
           if (
             el.getAttribute &&
             el.getAttribute("data-insurance-remembered") === "1"
@@ -827,7 +973,9 @@ export const OVERLAY_SCRIPT = String.raw`
               notify(el);
             }
             written = true;
-          } else if (fieldIsEmpty(el)) {
+          } else if (PAYLOAD.scan && String(el.value) === String(entry.value)) {
+            written = true;
+          } else if (fieldIsEmpty(el) || (PAYLOAD.scan && el.getAttribute("data-insurance-source") === "office")) {
             written = setValue(
               el,
               String(entry.value == null ? "" : entry.value),
@@ -840,6 +988,7 @@ export const OVERLAY_SCRIPT = String.raw`
           // Only a control that really took its remembered value is marked:
           // one the page has not drawn completely yet is retried by syncAll.
           if (written) {
+            if (type !== "radio" && type !== "checkbox") markSource(el, "employee");
             try {
               el.setAttribute("data-insurance-remembered", "1");
             } catch (e) {}
@@ -854,7 +1003,8 @@ export const OVERLAY_SCRIPT = String.raw`
     // Report the worker's edits to the app, batched (a keystroke is followed
     // by more keystrokes). Only trusted events count: our own fill dispatches
     // untrusted ones, so a value we typed is never mistaken for the worker's.
-    var rememberQueue = {};
+    var rememberQueue = shadow.__pendingEdits || {};
+    shadow.__pendingEdits = rememberQueue;
     var rememberTimer = null;
     var flushRemembered = function () {
       if (rememberTimer) {
@@ -865,16 +1015,16 @@ export const OVERLAY_SCRIPT = String.raw`
       for (var key in rememberQueue) {
         if (Object.prototype.hasOwnProperty.call(rememberQueue, key)) {
           list.push(rememberQueue[key]);
+          delete rememberQueue[key];
         }
       }
-      rememberQueue = {};
       if (!list.length) return;
       if (
         window.bulinsBridge &&
         typeof window.bulinsBridge.remember === "function"
       ) {
         try {
-          window.bulinsBridge.remember(list);
+          window.bulinsBridge.remember(list, PAYLOAD.visitId);
         } catch (e) {}
       }
     };
@@ -885,6 +1035,11 @@ export const OVERLAY_SCRIPT = String.raw`
       // change, not every keystroke), so a value the portal filled in itself
       // after the edit is captured too.
       entry.changed = changed === true;
+      if (PAYLOAD.scan && fillable(el)) {
+        entry.cleared = fieldIsEmpty(el);
+        state.edits = state.edits || {};
+        state.edits[entry.key] = entry;
+      }
       rememberQueue[entry.key] = entry;
       if (rememberTimer) clearTimeout(rememberTimer);
       rememberTimer = setTimeout(flushRemembered, 120);
@@ -905,6 +1060,7 @@ export const OVERLAY_SCRIPT = String.raw`
         state.credentialsSent = false;
         return;
       }
+      if (rememberable(el) && fillable(el)) markSource(el, "employee");
       try {
         el.setAttribute("data-insurance-worker-edited", "1");
       } catch (e) {}
@@ -918,7 +1074,8 @@ export const OVERLAY_SCRIPT = String.raw`
         }, 250);
       }
     };
-    if (document.addEventListener) {
+    if (document.addEventListener && !shadow.__workerListener) {
+      shadow.__workerListener = true;
       document.addEventListener("input", onWorkerEdit, true);
       document.addEventListener("change", onWorkerEdit, true);
     }
@@ -964,20 +1121,12 @@ export const OVERLAY_SCRIPT = String.raw`
     // the event we dispatch is not trusted. Keep it for the next page and in
     // the name/address history.
     var reportWorkerPick = function (el) {
+      markSource(el, "employee");
       try {
         el.setAttribute("data-insurance-worker-edited", "1");
       } catch (e) {}
-      var entry = rememberedEntry(el);
-      if (
-        entry &&
-        window.bulinsBridge &&
-        typeof window.bulinsBridge.remember === "function"
-      ) {
-        try {
-          entry.changed = true;
-          window.bulinsBridge.remember([entry]);
-        } catch (e) {}
-      }
+      queueRemember(el, true);
+      flushRemembered();
       reportSuggestionValue(el);
     };
 
@@ -1429,7 +1578,7 @@ export const OVERLAY_SCRIPT = String.raw`
         var el = nodes[i];
         if (String(el.type || "").toLowerCase() !== "checkbox") continue;
         if (el.disabled) continue;
-        if (el.getAttribute("data-insurance-ggo") === "1") continue;
+        if (el.getAttribute("data-insurance-ggo") === "1" || workerOwns(el)) continue;
         var text = nearLabel(el);
         var hit = false;
         for (var w = 0; w < GGO_BONUS_WORDS.length; w++) {
@@ -1514,8 +1663,9 @@ export const OVERLAY_SCRIPT = String.raw`
             break;
           }
         }
-        if (!hit || !fieldIsEmpty(el)) continue;
+        if (!hit || !fieldIsEmpty(el) || workerOwns(el)) continue;
         if (setCountryDefault(el)) {
+          markSource(el, "office");
           try {
             el.setAttribute("data-insurance-country", "1");
           } catch (e) {}
@@ -1534,8 +1684,9 @@ export const OVERLAY_SCRIPT = String.raw`
       if (!series) return;
       var el = findByNameOrTarget("border.Series", "BlancSeries");
       if (!el || !fillable(el) || !visible(el)) return;
-      if (!fieldIsEmpty(el)) return;
+      if (!fieldIsEmpty(el) || workerOwns(el)) return;
       if (!setValue(el, series, "BlancSeries")) return;
+      markSource(el, "office");
       try {
         el.setAttribute("data-insurance-series", "1");
       } catch (e) {}
@@ -1737,7 +1888,7 @@ export const OVERLAY_SCRIPT = String.raw`
 
     var latestRememberedForTarget = function (target) {
       var found = null;
-      (PAYLOAD.remembered || []).forEach(function (entry) {
+      (PAYLOAD.remembered || []).concat(Object.values(state.edits || {})).forEach(function (entry) {
         if (entry && entry.target === target) found = entry;
       });
       return found;
@@ -1751,17 +1902,13 @@ export const OVERLAY_SCRIPT = String.raw`
     var applyValueDefault = function (name, target, fallback) {
       var el = findByNameOrTarget(name, target);
       if (!el || !fillable(el) || !visible(el)) return;
-      if (
-        el.getAttribute &&
-        el.getAttribute("data-insurance-worker-cleared") === "1"
-      ) {
-        return;
-      }
+      if (workerOwns(el) || PAYLOAD.conflicts[target]) return;
+      if (PAYLOAD.scan && target === "VehicleKind" && Number(PAYLOAD.fields.Power) > 120) return;
       var remembered = latestRememberedForTarget(target);
       if (remembered && remembered.cleared === true) return;
       // The form's own value is still to be typed (runFill retries on pages
       // that draw their controls late): do not steal the field from it.
-      if (PAYLOAD.fields && PAYLOAD.fields[target] && !state.filled[target]) {
+      if (PAYLOAD.fields && PAYLOAD.fields[target] && (PAYLOAD.scan || !state.filled[target])) {
         return;
       }
       var aliases = Array.isArray(fallback) ? fallback : [fallback];
@@ -1774,7 +1921,7 @@ export const OVERLAY_SCRIPT = String.raw`
             remembered.selectedText || remembered.value || ""
           );
           if (desired && neutralChoice(el) && !choiceIs(el, desired)) {
-            if (setValue(el, desired, target)) return;
+            if (setValue(el, desired, target)) { markSource(el, "employee"); return; }
           }
         }
         if (!(fieldIsEmpty(el) || neutralChoice(el))) return;
@@ -1785,7 +1932,7 @@ export const OVERLAY_SCRIPT = String.raw`
         var wanted = String(aliases[i] == null ? "" : aliases[i]);
         if (!wanted) continue;
         if (isSelect && choiceIs(el, wanted)) return;
-        if (setValue(el, wanted, target)) return;
+        if (setValue(el, wanted, target)) { markSource(el, "office"); return; }
       }
     };
 
@@ -1797,7 +1944,7 @@ export const OVERLAY_SCRIPT = String.raw`
       // chosen. A remembered worker choice is applied here because
       // applyRemembered() does not call a neutral select "empty".
       var coupe = findByNameOrTarget("vehicle.coupe.id", "Coupe");
-      if (coupe && coupe.tagName === "SELECT") {
+      if (coupe && coupe.tagName === "SELECT" && !workerOwns(coupe)) {
         var rememberedCoupe = latestRememberedForTarget("Coupe");
         if (rememberedCoupe && rememberedCoupe.cleared === true) {
           // The worker cleared it deliberately: leave the neutral choice.
@@ -1807,7 +1954,7 @@ export const OVERLAY_SCRIPT = String.raw`
             : "";
           if (desired) {
             if (neutralChoice(coupe) && !choiceIs(coupe, desired)) {
-              setValue(coupe, desired, "Coupe");
+              if (setValue(coupe, desired, "Coupe")) markSource(coupe, "employee");
             }
           } else if (
             !(PAYLOAD.fields && PAYLOAD.fields.Coupe && !state.filled.Coupe)
@@ -1820,6 +1967,7 @@ export const OVERLAY_SCRIPT = String.raw`
             for (var c = 0; c < aliases.length; c += 1) {
               if (!aliases[c] || choiceIs(coupe, aliases[c])) break;
               if (neutralChoice(coupe) && setValue(coupe, aliases[c], "Coupe")) {
+                markSource(coupe, "office");
                 break;
               }
             }
@@ -1868,8 +2016,8 @@ export const OVERLAY_SCRIPT = String.raw`
         attachPicker(seats, seatPickerItems(), seatPick, { openOnFocus: true });
         var rememberedSeats = latestRememberedForTarget("Seats");
         if (rememberedSeats && rememberedSeats.cleared === true) return;
-        if (!fieldIsEmpty(seats)) return;
-        if (PAYLOAD.fields && PAYLOAD.fields.Seats && !state.filled.Seats) {
+        if (!fieldIsEmpty(seats) || workerOwns(seats)) return;
+        if (PAYLOAD.fields && PAYLOAD.fields.Seats && (PAYLOAD.scan || !state.filled.Seats)) {
           return;
         }
         var wantedSeat = rememberedSeats
@@ -1880,7 +2028,7 @@ export const OVERLAY_SCRIPT = String.raw`
             (PAYLOAD.defaults && PAYLOAD.defaults.seats) || "5"
           );
         }
-        if (wantedSeat) setValue(seats, wantedSeat, "Seats");
+        if (wantedSeat && setValue(seats, wantedSeat, "Seats")) markSource(seats, rememberedSeats ? "employee" : "office");
         attachPicker(seats, seatPickerItems(), seatPick, { openOnFocus: true });
       }
     };
@@ -2126,6 +2274,9 @@ export const OVERLAY_SCRIPT = String.raw`
 
     var runFill = function (isRetry) {
       if (!PAYLOAD.fields) return;
+      if (PAYLOAD.scan && PAYLOAD.issued) return;
+      if (isRetry && state.cleared) return;
+      if (!isRetry) state.cleared = false;
       if (portalHasError()) return;
       if (!isRetry) {
         // A fresh fill (the load pass, or "Fill again") starts a new sequence.
@@ -2139,7 +2290,7 @@ export const OVERLAY_SCRIPT = String.raw`
       var nodes = document.querySelectorAll("input, textarea, select");
       for (var i = 0; i < nodes.length; i++) {
         var el = nodes[i];
-        if (!fillable(el) || !visible(el)) continue;
+        if (!fillable(el) || !visible(el) || isLoginField(el)) continue;
         // The worker cleared this field in the portal: it stays empty, the
         // form's older value must not come back.
         if (
@@ -2149,11 +2300,21 @@ export const OVERLAY_SCRIPT = String.raw`
           continue;
         }
         if (el.getAttribute("data-insurance-filled") === "1") continue;
-        elements.push({ el: el, text: labelOf(el), used: false });
+        if (workerOwns(el)) continue;
+        var target = rememberTarget(el);
+        if (PAYLOAD.scan && PAYLOAD.conflicts[target] && el.tagName === "SELECT") {
+          markSource(el, "conflict", PAYLOAD.conflicts[target]);
+          continue;
+        }
+        if (PAYLOAD.scan && !PAYLOAD.fields[target] && (PAYLOAD.suspicious.indexOf(target) >= 0 ||
+            (target === "VehicleKind" && Number(PAYLOAD.fields.Power) > 120))) {
+          markSource(el, "check");
+        }
+        elements.push({ el: el, text: labelOf(el), named: namedTarget(el), used: false });
       }
       pairs.forEach(function (pair) {
         var value = PAYLOAD.fields[pair.key];
-        if (value == null || value === "") return;
+        if (value == null || value === "" || PAYLOAD.conflicts[pair.key]) return;
         // A number only goes into a field in its own shape, and a VIN never
         // goes anywhere but the VIN field: the portal shows what is typed and
         // would take a VIN as the number it sits in. The worker is told (the
@@ -2168,7 +2329,8 @@ export const OVERLAY_SCRIPT = String.raw`
           reportBulinsError("number", shapeText);
           return;
         }
-        if (pair.key !== "Vin" && looksLikeVin(value)) {
+        var certificateNumber = pair.key === "RegistrationNumber" && /^\d{10,20}$/.test(String(value));
+        if (!certificateNumber && pair.key !== "Vin" && looksLikeVin(value)) {
           var vinText = String(PAYLOAD.labels.errorVin).replace(
             "{value}",
             String(value).slice(0, 40)
@@ -2179,7 +2341,8 @@ export const OVERLAY_SCRIPT = String.raw`
         for (var j = 0; j < elements.length; j++) {
           var item = elements[j];
           if (item.used) continue;
-          if (!textHasKeyword(item.text, pair.keyword)) continue;
+          if (item.named ? item.named !== pair.key : !textHasKeyword(item.text, pair.keyword)) continue;
+          if (PAYLOAD.translations[pair.key] && item.el.tagName !== "SELECT") continue;
           if (pair.key === "Duration" && !looksLikePeriodField(item)) continue;
           // Never overwrite a value that is already there: it may be the
           // worker's own, or one the portal generated. A select still on its
@@ -2192,7 +2355,7 @@ export const OVERLAY_SCRIPT = String.raw`
           // real-looking value ("Да" / "- няма -"), so a request/scan value may
           // replace it.
           if (
-            !fieldIsEmpty(item.el) &&
+            !fieldIsEmpty(item.el) && item.el.getAttribute("data-insurance-source") !== "office" &&
             pair.key !== "Alarm" &&
             pair.key !== "Coupe"
           ) {
@@ -2201,7 +2364,12 @@ export const OVERLAY_SCRIPT = String.raw`
           // Where a select sat before we change it (its "choose..." option),
           // so "Clear filled" can put it back there.
           var previousIndex = Number(item.el.selectedIndex);
-          if (!setValue(item.el, String(value), pair.key)) continue;
+          if (!setValue(item.el, String(value), pair.key)) {
+            if (PAYLOAD.scan && item.el.tagName === "SELECT" && rememberTarget(item.el) === pair.key) {
+              markSource(item.el, "check");
+            }
+            continue;
+          }
           item.used = true;
           state.filled[pair.key] = true;
           // What the control now HOLDS - for a select that is the chosen
@@ -2216,10 +2384,17 @@ export const OVERLAY_SCRIPT = String.raw`
             item.el.setAttribute("data-insurance-filled", "1");
           } catch (e) {}
           markSuspect(item.el, pair.key);
+          var translation = PAYLOAD.translations[pair.key];
+          var source = PAYLOAD.workerFields.indexOf(pair.key) >= 0 ? "employee" :
+            PAYLOAD.suspicious.indexOf(pair.key) >= 0 ? "check" :
+            PAYLOAD.scanFields[pair.key] !== value ? "" : translation ? "translated" : "scanned";
+          markSource(item.el, source, source === "translated" ? translation : "");
           break;
         }
       });
       refreshRows();
+      // The kiosk wizard mirrors the values the fill pass just typed.
+      if (typeof __autonomousRefresh === "function") __autonomousRefresh();
 
       // The portal loads the model list AFTER the make is chosen, and only then
       // reveals the "other model" input. A single pass would therefore leave
@@ -2241,9 +2416,11 @@ export const OVERLAY_SCRIPT = String.raw`
     // Put back what was there before we typed. A field the worker has changed
     // since is left exactly as they left it.
     var clearFilled = function () {
+      state.cleared = true;
       state.touched.forEach(function (entry) {
         try {
-          if (String(entry.el.value || "") !== entry.value) return;
+          if (workerOwns(entry.el) || String(entry.el.value || "") !== entry.value) return;
+          markSource(entry.el, "");
           if (entry.el.tagName === "SELECT") {
             // Back to the option the select opened with (the portal's
             // "--- изберете ---"), never a blank select with nothing chosen.
@@ -2467,11 +2644,49 @@ export const OVERLAY_SCRIPT = String.raw`
     shadow.__insuranceErrors = renderErrors;
     renderErrors();
 
+    // Re-evaluate on every injection, including a saved page drawn in place.
+    if (PAYLOAD.scan && PAYLOAD.mode === "walkin") {
+      var cancelScan = shadow.getElementById("cancelScan");
+      if (!cancelScan && !PAYLOAD.issued) {
+        cancelScan = document.createElement("button");
+        cancelScan.id = "cancelScan";
+        cancelScan.type = "button";
+        cancelScan.textContent = PAYLOAD.labels.cancelScan;
+        cancelScan.style.cssText = "position:fixed;left:134px;top:10px;z-index:2147483647;padding:8px 12px;background:#7c3333;color:white;border:1px solid #7c3333;border-radius:6px;font:13px system-ui;cursor:pointer;pointer-events:auto";
+        cancelScan.addEventListener("click", function () {
+          if (window.bulinsBridge && !cancelScan.hidden) window.bulinsBridge.cancelScan();
+        });
+        shadow.appendChild(cancelScan);
+      }
+      if (cancelScan) cancelScan.hidden = PAYLOAD.issued;
+      if (!shadow.getElementById("bar")) {
+        var controls = document.createElement("div");
+        controls.id = "bar";
+        controls.style.cssText = "display:flex;gap:4px;position:fixed;top:10px;right:10px;z-index:2147483647;pointer-events:auto";
+        var action = function (id, text, fn) {
+          var btn = document.createElement("button");
+          btn.type = "button";
+          btn.id = id;
+          btn.textContent = text;
+          btn.style.cssText = "padding:6px 8px;background:#272d38;color:#e8ecf3;border:1px solid #3a4250;border-radius:5px;font:12px system-ui;cursor:pointer";
+          btn.addEventListener("click", fn);
+          controls.appendChild(btn);
+          return btn;
+        };
+        action("fillAgain", PAYLOAD.labels.scanFill, function () { shadow.__insuranceRunFill(); });
+        action("clear", PAYLOAD.labels.scanClear, function () { shadow.__insuranceClearFilled(); });
+        var showScan = action("showScan", "▣", function () { window.bulinsBridge.showScan(); });
+        showScan.title = PAYLOAD.labels.showScan;
+        showScan.setAttribute("aria-label", showScan.title);
+        shadow.appendChild(controls);
+      }
+    }
+
     // The info panel belongs to a walk-in only. An email or a broker request
     // shows the same rows, the non-Turk tick and the two buttons in its own
     // window beside the app, so nothing is attached to the portal page for it.
     if (
-      (PAYLOAD.mode === "walkin" || PAYLOAD.mode === "") &&
+      !PAYLOAD.scan && (PAYLOAD.mode === "walkin" || PAYLOAD.mode === "") &&
       !shadow.getElementById("bar")
     ) {
       // The info toggle and its panel stay top-right, out of the form's way.
@@ -2604,10 +2819,7 @@ export const OVERLAY_SCRIPT = String.raw`
       foot.appendChild(clear);
       if (rowNodes.length) panel.appendChild(foot);
 
-      // A scan walk-in opens with the panel on show (the worker has just
-      // scanned the document and checks the values); a walk-in started with
-      // the button keeps it folded until the worker asks for it.
-      var panelShown = PAYLOAD.scan === true;
+      var panelShown = false;
       var setPanel = function () {
         panel.style.display = panelShown ? "block" : "none";
         toggle.textContent = panelShown ? PAYLOAD.labels.hide : PAYLOAD.labels.show;
@@ -2663,8 +2875,14 @@ export const OVERLAY_SCRIPT = String.raw`
 
       var syncNav = function () {
         // A page that is still building (dom-ready) or one showing the portal's
-        // error must not offer a click that could send a partial postback.
-        var allowed = PAYLOAD.ready === true && !portalHasError() && !state.navBusy;
+        // error must not offer a click that could send a partial postback. In
+        // autonomous mode the kiosk wizard draws its own big Back/Next bar, so
+        // the small fixed arrows stay hidden.
+        var allowed =
+          PAYLOAD.autonomous !== true &&
+          PAYLOAD.ready === true &&
+          !portalHasError() &&
+          !state.navBusy;
         var prev = allowed ? findNavTarget("prev") : null;
         var next = allowed ? findNavTarget("next") : null;
         prevBtn.style.display = prev ? "inline-flex" : "none";
@@ -2915,6 +3133,8 @@ export const OVERLAY_SCRIPT = String.raw`
         completeButton.style.cursor = count < 2 ? "default" : "pointer";
       }
       renderCharge();
+      // The kiosk's own saved-page screen reads the same download state.
+      if (typeof __autonomousRefresh === "function") __autonomousRefresh();
     };
     if (PAYLOAD.issued && !completeBanner) {
       completeBanner = document.createElement("div");
@@ -3079,7 +3299,7 @@ export const OVERLAY_SCRIPT = String.raw`
       applyRemembered();
       applyAutoLogin();
       applyRememberMe();
-      if (PAYLOAD.fill) {
+      if ((PAYLOAD.fill || PAYLOAD.scan) && !state.cleared && !PAYLOAD.issued) {
         runFill();
       } else {
         refreshRows();
@@ -3092,11 +3312,1882 @@ export const OVERLAY_SCRIPT = String.raw`
       else refreshRows();
     }
 
+    // ------------------------------------------------------------------
+    // Autonomous (kiosk) mode: our own touch wizard drawn over the portal
+    // ------------------------------------------------------------------
+    // The portal page stays underneath, untouched: its own validation,
+    // postbacks and issuing still run. This layer is the only thing the
+    // customer sees - big touch controls that proxy the portal's real inputs,
+    // an on-screen keyboard in the bottom half of the screen for typing, and
+    // large Back / Next / Issue buttons that click the portal's own arrows and
+    // save control. Everything here is gated on PAYLOAD.autonomous, so every
+    // other flow keeps the worker's overlay unchanged.
+    var __autonomousRefresh = null;
+    if (PAYLOAD.autonomous === true) {
+      var autoHidePageChrome = function () {
+        try {
+          var pageStyle = document.getElementById("__insurance_auto_page_css__");
+          if (!pageStyle) {
+            pageStyle = document.createElement("style");
+            pageStyle.id = "__insurance_auto_page_css__";
+            pageStyle.textContent =
+              "html,body{overflow:hidden!important;background:#1e222a!important;}" +
+              "html,body,body *{scrollbar-width:none!important;}" +
+              "html::-webkit-scrollbar,body::-webkit-scrollbar," +
+              "html *::-webkit-scrollbar,body *::-webkit-scrollbar{display:none!important;width:0!important;height:0!important;}";
+            (document.head || document.documentElement).appendChild(pageStyle);
+          }
+          [document.documentElement, document.body].forEach(function (node) {
+            if (!node || !node.style) return;
+            if (typeof node.style.setProperty === "function") {
+              node.style.setProperty("overflow", "hidden", "important");
+              node.style.setProperty("background", "#1e222a", "important");
+            } else {
+              node.style.overflow = "hidden";
+              node.style.background = "#1e222a";
+            }
+          });
+        } catch (e) {}
+      };
+      autoHidePageChrome();
+      // Same thin rounded scrollbars as the employee app (renderer/app.css),
+      // scoped to the overlay's shadow tree. The standard scrollbar properties
+      // are reset to their initial (auto) values so the portal's inherited ones
+      // can never disable the -webkit- pill styling.
+      var AUTO_CSS = [
+        "*{box-sizing:border-box;}",
+        ".auto-shell,.auto-shell *{scrollbar-width:initial;scrollbar-color:initial;}",
+        ".auto-shell::-webkit-scrollbar,.auto-shell ::-webkit-scrollbar{width:12px;height:12px;}",
+        ".auto-shell::-webkit-scrollbar-track,.auto-shell ::-webkit-scrollbar-track,",
+        ".auto-shell::-webkit-scrollbar-corner,.auto-shell ::-webkit-scrollbar-corner{background:transparent;}",
+        ".auto-shell::-webkit-scrollbar-button,.auto-shell ::-webkit-scrollbar-button{display:none;width:0;height:0;}",
+        ".auto-shell::-webkit-scrollbar-thumb,.auto-shell ::-webkit-scrollbar-thumb{background-color:rgba(154,163,178,.28);",
+        "background-clip:content-box;border:3px solid transparent;border-radius:999px;}",
+        ".auto-shell::-webkit-scrollbar-thumb:hover,.auto-shell ::-webkit-scrollbar-thumb:hover{background-color:rgba(154,163,178,.5);}",
+        ".auto-shell::-webkit-scrollbar-thumb:active,.auto-shell ::-webkit-scrollbar-thumb:active{background-color:rgba(79,140,255,.55);}",
+        ".auto-shell.auto-nav-busy::after{content:'';position:fixed;left:0;top:0;right:0;bottom:0;",
+        "background:#1e222a;z-index:2147483646;}",
+        ".auto-shell{position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483600;display:flex;",
+        "flex-direction:column;background:#1e222a;color:#e8ecf3;",
+        "font-family:'Segoe UI',system-ui,-apple-system,sans-serif;}",
+        ".auto-top{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:14px 22px;",
+        "background:#2a303b;border-bottom:1px solid #3a4250;}",
+        ".auto-step{font-size:22px;font-weight:700;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
+        ".auto-top-right{display:flex;align-items:center;gap:14px;flex:0 0 auto;}",
+        ".auto-brand{font-size:12px;color:#9aa3b2;letter-spacing:.5px;text-transform:uppercase;}",
+        ".auto-lang-switch{display:inline-flex;gap:6px;}",
+        ".auto-lang-btn{min-height:42px;min-width:56px;padding:6px 12px;border-radius:10px;border:1px solid #3a4250;",
+        "background:#1b2029;color:#c7cfdb;font-size:15px;font-weight:700;cursor:pointer;touch-action:manipulation;}",
+        ".auto-lang-btn.active{background:#4f8cff;border-color:#4f8cff;color:#fff;}",
+        ".auto-body{flex:1;min-height:0;overflow-y:auto;padding:20px 22px;}",
+        ".auto-fields{display:flex;flex-direction:column;gap:14px;max-width:1100px;margin:0 auto;width:100%;}",
+        ".auto-card{display:flex;flex-direction:column;gap:6px;}",
+        ".auto-card-label{font-size:15px;font-weight:600;color:#c7cfdb;}",
+        ".auto-input-row{display:flex;align-items:stretch;gap:10px;width:100%;}",
+        ".auto-clear{flex:0 0 62px;min-height:56px;display:flex;align-items:center;justify-content:center;",
+        "border-radius:12px;border:1px solid #3a4250;background:#2a313d;color:#e8ecf3;font-size:32px;",
+        "font-weight:700;line-height:1;cursor:pointer;touch-action:manipulation;padding:0;}",
+        ".auto-clear:active{background:#3d4757;}",
+        ".auto-input{flex:1;min-width:0;width:100%;min-height:56px;font-size:20px;padding:12px 14px;background:#1b2029;",
+        "color:#e8ecf3;border:1px solid #3a4250;border-radius:12px;outline:none;}",
+        "textarea.auto-input{min-height:110px;resize:vertical;}",
+        ".auto-input:focus{border-color:#4f8cff;box-shadow:0 0 0 3px rgba(79,140,255,.25);}",
+        ".auto-pick{width:100%;min-height:56px;display:flex;align-items:center;justify-content:space-between;",
+        "text-align:left;font-size:20px;padding:12px 14px;background:#1b2029;color:#e8ecf3;",
+        "border:1px solid #3a4250;border-radius:12px;cursor:pointer;}",
+        ".auto-pick::after{content:'▾';color:#9aa3b2;font-size:18px;margin-left:10px;}",
+        ".auto-pick-value{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
+        ".auto-pick.auto-empty .auto-pick-value{color:#6b7688;}",
+        ".auto-check{display:flex;align-items:center;gap:14px;min-height:56px;padding:10px 14px;",
+        "background:#232a35;border:1px solid #3a4250;border-radius:12px;cursor:pointer;font-size:18px;}",
+        ".auto-check input{width:28px;height:28px;accent-color:#4f8cff;margin:0;}",
+        ".auto-hint{font-size:16px;color:#9aa3b2;text-align:center;padding:10px 0;}",
+        ".auto-choice{display:flex;flex-direction:column;gap:16px;max-width:1100px;margin:0 auto;width:100%;}",
+        ".auto-choice-title{font-size:28px;font-weight:800;text-align:center;margin-top:10px;}",
+        ".auto-choice-hint{font-size:17px;color:#9aa3b2;text-align:center;margin-bottom:8px;}",
+        ".auto-lang-choices{display:flex;flex-direction:column;gap:16px;align-items:stretch;max-width:620px;",
+        "margin:20px auto 0;width:100%;}",
+        ".auto-lang-choice{min-height:92px;display:flex;align-items:center;justify-content:center;gap:16px;",
+        "font-size:26px;font-weight:700;border-radius:16px;border:1px solid #3a4250;background:#1b2029;",
+        "color:#e8ecf3;cursor:pointer;touch-action:manipulation;}",
+        ".auto-lang-choice:active{background:#2a313d;}",
+        ".auto-lang-choice.selected{border-color:#4f8cff;background:rgba(79,140,255,.16);}",
+        ".auto-choice-flag{width:44px;height:32px;object-fit:cover;border-radius:4px;flex:0 0 auto;border:1px solid #3a4250;}",
+        ".auto-country-list{display:flex;flex-direction:column;gap:10px;max-width:1100px;margin:0 auto;width:100%;}",
+        ".auto-country-item{min-height:60px;display:flex;align-items:center;gap:16px;padding:10px 16px;",
+        "border-radius:12px;border:1px solid #3a4250;background:#1b2029;color:#e8ecf3;font-size:20px;",
+        "text-align:left;cursor:pointer;touch-action:manipulation;}",
+        ".auto-country-item:active{background:#2a313d;}",
+        ".auto-country-item.selected{border-color:#4f8cff;background:rgba(79,140,255,.16);}",
+        ".auto-country-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
+        ".auto-nav{display:flex;align-items:center;gap:14px;padding:14px 22px;background:#2a303b;",
+        "border-top:1px solid #3a4250;}",
+        ".auto-btn{flex:1;min-height:68px;display:flex;align-items:center;justify-content:center;gap:10px;",
+        "font-size:22px;font-weight:700;border-radius:14px;border:1px solid #3a4250;background:#3a4250;",
+        "color:#e8ecf3;cursor:pointer;touch-action:manipulation;}",
+        ".auto-btn:active{transform:scale(.98);}",
+        ".auto-btn-primary{background:#4f8cff;border-color:#4f8cff;color:#fff;}",
+        ".auto-btn-issue{background:#2b5aa7;border-color:#2b5aa7;color:#fff;}",
+        ".auto-btn[disabled]{opacity:.45;cursor:default;}",
+        ".auto-btn-icon{font-size:26px;line-height:1;}",
+        ".auto-hidden{display:none !important;}"
+      ].join("");
+      AUTO_CSS += [
+        ".auto-saved{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;",
+        "gap:14px;padding:24px;text-align:center;}",
+        ".auto-saved-title{font-size:34px;font-weight:800;color:#3fb950;}",
+        ".auto-saved-amount{font-size:44px;font-weight:800;}",
+        ".auto-saved-fee{font-size:16px;color:#9aa3b2;}",
+        ".auto-saved-hint{font-size:20px;color:#c7cfdb;}",
+        ".auto-payrow{display:flex;gap:14px;width:min(620px,92%);}",
+        ".auto-payrow .auto-btn{flex:1;}",
+        ".auto-pay-selected{background:#4f8cff !important;border-color:#4f8cff !important;color:#fff !important;}",
+        ".auto-prep{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;}",
+        ".auto-spinner{width:64px;height:64px;border-radius:50%;border:6px solid #3a4250;",
+        "border-top-color:#4f8cff;animation:auto-spin 900ms linear infinite;}",
+        "@keyframes auto-spin{to{transform:rotate(360deg);}}",
+        ".auto-pick-box{position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483647;",
+        "background:rgba(10,13,18,.72);display:flex;align-items:flex-end;justify-content:center;}",
+        ".auto-pick-panel{width:min(760px,96vw);max-height:70vh;background:#272d38;border:1px solid #3a4250;",
+        "border-radius:16px 16px 0 0;display:flex;flex-direction:column;overflow:hidden;}",
+        ".auto-pick-head{padding:14px 18px;font-size:18px;font-weight:700;border-bottom:1px solid #3a4250;",
+        "display:flex;justify-content:space-between;align-items:center;gap:12px;}",
+        ".auto-pick-panel .auto-input-row{padding:10px 12px 0;}",
+        ".auto-pick-search{min-height:48px;font-size:18px;}",
+        ".auto-pick-panel .auto-clear{flex:0 0 52px;min-height:48px;font-size:26px;}",
+        ".auto-pick-list{overflow-y:auto;padding:8px;display:flex;flex-direction:column;gap:8px;}",
+        ".auto-pick-item{min-height:56px;padding:12px 16px;font-size:19px;text-align:left;border-radius:10px;",
+        "border:1px solid #3a4250;background:#1b2029;color:#e8ecf3;cursor:pointer;}",
+        ".auto-pick-item.selected{border-color:#4f8cff;background:rgba(79,140,255,.16);}",
+        ".auto-pick-close{background:transparent;border:1px solid #3a4250;color:#e8ecf3;border-radius:8px;",
+        "min-height:44px;padding:6px 14px;font-size:16px;cursor:pointer;}"
+      ].join("");
+      var autoShell = null;
+      var autoTopStep = null;
+      var autoBrandNode = null;
+      var autoLangSwitch = null;
+      var autoBody = null;
+      var autoLangBox = null;
+      var autoCountryBox = null;
+      var autoCountrySearch = null;
+      var autoCountryList = null;
+      var autoFieldsBox = null;
+      var autoSavedBox = null;
+      var autoPrepBox = null;
+      var autoPrepText = null;
+      var autoNavBar = null;
+      var autoPrevBtn = null;
+      var autoNextBtn = null;
+      var autoIssueBtn = null;
+      var autoPickBox = null;
+      var autoCards = [];
+      var autoSignature = "";
+      var autoBusy = false;
+      var autoCountries = null;
+      var autoCountrySortLang = "";
+      var autoCountryLookup = null;
+      var autoCountryDisplay = {};
+
+      // The wizard's own words, in the two languages the customer chooses
+      // between at the start. Every label follows the chosen language.
+      var AUTO_TEXT = {
+        tr: {
+          brand: "Self Servis",
+          stepLang: "Dil Seçimi",
+          stepCountry: "Ülke Seçimi",
+          stepClient: "Müşteri Bilgileri",
+          stepVehicle: "Araç Bilgileri",
+          stepPolicy: "Poliçe",
+          stepGeneric: "Sınır Sigortası",
+          next: "İleri",
+          nextStep: "Sonraki Adım",
+          back: "Geri",
+          saving: "Kaydediliyor…",
+          preparing: "Hazırlanıyor…",
+          savedTitle: "Poliçe kaydedildi",
+          savedHint: "Belgeleriniz yazdırılıyor…",
+          savedWaiting: "PDF indiriliyor: {n}/2",
+          done: "Tamam",
+          pickTitle: "Seçin",
+          unavailable: "Lütfen bir görevliye başvurun",
+          emptyPage: "Bu sayfada doldurulacak alan yok",
+          nonTurk: "Türk değil (+5 €)",
+          cash: "Nakit",
+          card: "Kart",
+          cardFee: "+2 € kart ücreti dahil",
+          langTitle: "Dil Seçimi",
+          langHint: "Formu kullanacağınız dili seçin",
+          countryTitle: "Ülke Seçimi",
+          countryHint: "Türkiye varsayılan olarak seçilidir",
+          countrySearch: "Ülke ara...",
+          noCountry: "Ülke bulunamadı",
+          clear: "Temizle",
+          field: "Alan",
+          choose: "Seçin",
+          chooseMakeFirst: "Önce marka seçin",
+          noOptions: "Seçenek yok",
+          pickSearch: "Ara...",
+          pickNoMatch: "Sonuç bulunamadı"
+        },
+        en: {
+          brand: "Self-service",
+          stepLang: "Language",
+          stepCountry: "Select country",
+          stepClient: "Client details",
+          stepVehicle: "Vehicle",
+          stepPolicy: "Policy",
+          stepGeneric: "Border insurance",
+          next: "Next",
+          nextStep: "Next step",
+          back: "Back",
+          saving: "Saving…",
+          preparing: "Preparing…",
+          savedTitle: "Policy saved",
+          savedHint: "Printing your documents…",
+          savedWaiting: "Downloading PDFs: {n}/2",
+          done: "Done",
+          pickTitle: "Choose",
+          unavailable: "Please ask an employee",
+          emptyPage: "No fields to fill on this page",
+          nonTurk: "Non-Turk (+5 €)",
+          cash: "Cash",
+          card: "Card",
+          cardFee: "includes +2 € card fee",
+          langTitle: "Language",
+          langHint: "Choose the language for this form",
+          countryTitle: "Select country",
+          countryHint: "Turkey is selected by default",
+          countrySearch: "Search country...",
+          noCountry: "No country found",
+          clear: "Clear",
+          field: "Field",
+          choose: "Choose",
+          chooseMakeFirst: "Choose make first",
+          noOptions: "No options",
+          pickSearch: "Search...",
+          pickNoMatch: "No matches"
+        }
+      };
+      // The portal's own field names/labels are Bulgarian. The wizard shows
+      // these translations instead, keyed by the control's stable portal name
+      // or the app's own target key (the same targets the fill pass uses).
+      var AUTO_FIELD_TEXT = {
+        tr: {
+          clientName: "Ad Soyad",
+          clientAddress: "Adres",
+          country: "Ülke",
+          policyNumber: "Poliçe No",
+          blancNumber: "Blanko No",
+          blancSeries: "Seri",
+          startDate: "Başlangıç Tarihi",
+          endDate: "Bitiş Tarihi",
+          duration: "Süre",
+          carNumber: "Plaka (DKN)",
+          registrationNumber: "Tescil Belgesi No",
+          vin: "Şasi No (VIN)",
+          dknValidStart: "Plaka Geçerlilik Başlangıcı",
+          dknValidEnd: "Plaka Geçerlilik Bitişi",
+          vehicleKind: "Araç Cinsi",
+          typeVolume: "Araç Tipi (Hacim/Tonaj/Koltuk)",
+          coupe: "Kasa Tipi",
+          seats: "Koltuk Sayısı",
+          doors: "Kapı Sayısı",
+          alarm: "Alarm",
+          immobilizer: "İmmobilizer",
+          make: "Marka",
+          otherMark: "Diğer Marka",
+          model: "Model",
+          otherModel: "Diğer Model",
+          modelYear: "Model Yılı",
+          colour: "Renk",
+          registrationDate: "İlk Tescil Tarihi",
+          purpose: "Kullanım Amacı",
+          vehicleClass: "Araç Sınıfı",
+          fuel: "Yakıt",
+          engineCapacity: "Motor Hacmi",
+          power: "Motor Gücü (KW)",
+          engineNumber: "Motor No",
+          currency: "Döviz",
+          declaration: "Beyan",
+          ggoBonus: "GGO Bonusu"
+        },
+        en: {
+          clientName: "Full name",
+          clientAddress: "Address",
+          country: "Country",
+          policyNumber: "Policy number",
+          blancNumber: "Blank number",
+          blancSeries: "Series",
+          startDate: "Start date",
+          endDate: "End date",
+          duration: "Duration",
+          carNumber: "Plate (DKN)",
+          registrationNumber: "Registration certificate no.",
+          vin: "VIN",
+          dknValidStart: "Plate valid from",
+          dknValidEnd: "Plate valid to",
+          vehicleKind: "Vehicle kind",
+          typeVolume: "Vehicle type (volume/tonnage/seats)",
+          coupe: "Body type",
+          seats: "Number of seats",
+          doors: "Number of doors",
+          alarm: "Alarm",
+          immobilizer: "Immobilizer",
+          make: "Make",
+          otherMark: "Other brand",
+          model: "Model",
+          otherModel: "Other model",
+          modelYear: "Model year",
+          colour: "Colour",
+          registrationDate: "First registration date",
+          purpose: "Purpose",
+          vehicleClass: "Vehicle class",
+          fuel: "Fuel",
+          engineCapacity: "Engine capacity",
+          power: "Power (kW)",
+          engineNumber: "Engine number",
+          currency: "Currency",
+          declaration: "Declaration",
+          ggoBonus: "GGO Bonus"
+        }
+      };
+      var AUTO_FIELD_NAME_KEYS = {
+        "border.clientfullname": "clientName",
+        "border.clientaddress": "clientAddress",
+        "border.country.id": "country",
+        "result.policy": "policyNumber",
+        "result.blanc": "blancNumber",
+        "border.series": "blancSeries",
+        "border.validitymonths": "duration",
+        "contract.contractbegin": "startDate",
+        "contract.contractend": "endDate",
+        "vehicle.dkn": "carNumber",
+        "vehicle.registrationnumber": "registrationNumber",
+        "vehicle.rama": "vin",
+        "vehicle.dknvaliditystart": "dknValidStart",
+        "vehicle.dknvalidityend": "dknValidEnd",
+        "vehicle.vehiclehp.id": "vehicleKind",
+        "vehicle.type.id": "typeVolume",
+        "vehicle.coupe.id": "coupe",
+        "vehicle.seats": "seats"
+      };
+      var AUTO_TARGET_FIELD_KEYS = {
+        CarNumber: "carNumber",
+        Vin: "vin",
+        EngineNumber: "engineNumber",
+        Make: "make",
+        OtherMark: "otherMark",
+        Model: "model",
+        OtherModel: "otherModel",
+        ModelYear: "modelYear",
+        Colour: "colour",
+        RegistrationDate: "registrationDate",
+        RegistrationNumber: "registrationNumber",
+        Purpose: "purpose",
+        VehicleClass: "vehicleClass",
+        Fuel: "fuel",
+        EngineCapacity: "engineCapacity",
+        Power: "power",
+        VehicleTypeVolume: "typeVolume",
+        Coupe: "coupe",
+        VehicleKind: "vehicleKind",
+        Seats: "seats",
+        Doors: "doors",
+        Alarm: "alarm",
+        Immobilizer: "immobilizer",
+        OwnerName: "clientName",
+        OwnerAddress: "clientAddress",
+        PolicyNumber: "policyNumber",
+        BlancNumber: "blancNumber",
+        BlancSeries: "blancSeries",
+        StartDate: "startDate",
+        Duration: "duration",
+        CurrencyType: "currency",
+        Country: "country"
+      };
+      var autoEl = function (tag, cls, text) {
+        var node = document.createElement(tag);
+        if (cls) node.className = cls;
+        if (text != null) node.textContent = String(text);
+        return node;
+      };
+      var autoFold = function (value) {
+        var text = String(value == null ? "" : value).toLowerCase().trim();
+        try {
+          text = text.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+        } catch (e) {}
+        return text
+          .replace(/\u0307/g, "")
+          .replace(/\u0131/g, "i")
+          .replace(/[^a-z0-9\u0400-\u04ff]+/g, " ")
+          .replace(/\s+/g, " ")
+          .trim();
+      };
+      var autoLangKey = function () {
+        return autoWizard.lang === "tr" ? "tr" : "en";
+      };
+      var autoText = function (name) {
+        var table = AUTO_TEXT[autoLangKey()] || AUTO_TEXT.en;
+        var value = table[name];
+        if (typeof value === "string") return value;
+        var fallback = AUTO_TEXT.en[name];
+        if (typeof fallback === "string") return fallback;
+        var labels = PAYLOAD.labels || {};
+        var fromPayload = labels[name];
+        return typeof fromPayload === "string" ? fromPayload : "";
+      };
+      var autoWizardKey = "__insurance_auto_wizard__";
+      var autoStorage = function () {
+        try {
+          if (window.sessionStorage) return window.sessionStorage;
+        } catch (e) {}
+        try {
+          if (window.localStorage) return window.localStorage;
+        } catch (e) {}
+        return null;
+      };
+      var autoWizardSnapshot = function () {
+        return {
+          visitId: autoWizard.visitId,
+          lang: autoWizard.lang,
+          country: autoWizard.country,
+          stage: autoWizard.stage
+        };
+      };
+      var autoSaveWizard = function () {
+        var snapshot = autoWizardSnapshot();
+        try {
+          shadow.__insuranceAutoWizard = snapshot;
+        } catch (e) {}
+        try {
+          var store = autoStorage();
+          if (store) store.setItem(autoWizardKey, JSON.stringify(snapshot));
+        } catch (e) {}
+      };
+      var autoLoadWizard = function () {
+        var visitId = String(PAYLOAD.visitId || "");
+        var data = null;
+        try {
+          var store = autoStorage();
+          if (store) {
+            var raw = store.getItem(autoWizardKey);
+            if (raw) data = JSON.parse(raw);
+          }
+        } catch (e) {}
+        if (!data || typeof data !== "object") {
+          try {
+            data = shadow.__insuranceAutoWizard || null;
+          } catch (e) {
+            data = null;
+          }
+        }
+        if (!data || typeof data !== "object" || data.visitId !== visitId) {
+          // The kiosk landing page already asked for the language and the
+          // country: with both set the wizard opens straight on the form. A
+          // visit that arrives without them (an older caller) still asks.
+          var seedLang =
+            PAYLOAD.autoLang === "tr" || PAYLOAD.autoLang === "en"
+              ? PAYLOAD.autoLang
+              : "";
+          var seedCountry = String(PAYLOAD.autoCountry || "").toUpperCase();
+          if (!/^[A-Z]{2}$/.test(seedCountry)) seedCountry = "";
+          data = {
+            visitId: visitId,
+            lang: seedLang,
+            country: seedCountry || "TR",
+            stage: seedLang ? (seedCountry ? "form" : "country") : "lang"
+          };
+        }
+        if (data.lang !== "tr" && data.lang !== "en") data.lang = "";
+        if (!data.country) data.country = "TR";
+        if (data.stage !== "lang" && data.stage !== "country" && data.stage !== "form") {
+          data.stage = "lang";
+        }
+        if (!data.lang) data.stage = "lang";
+        return {
+          visitId: visitId,
+          lang: data.lang,
+          country: data.country,
+          stage: data.stage
+        };
+      };
+      var autoWizard = autoLoadWizard();
+      var autoIsLoginPage = function () {
+        var href = "";
+        try {
+          href = String((document.location && document.location.href) || "");
+        } catch (e) {}
+        if (/\/ims\/login\/index\.isc/i.test(href)) return true;
+        try {
+          var pw = document.querySelector ? document.querySelector('input[type="password"]') : null;
+          if (pw && visible(pw)) return true;
+        } catch (e) {}
+        return false;
+      };
+      var autoFieldLabel = function (el) {
+        var text = "";
+        try {
+          if (el.id) {
+            var lab = document.querySelector('label[for="' + el.id + '"]');
+            if (lab) text = String(lab.innerText || lab.textContent || "");
+          }
+          if (!text && el.closest) {
+            var wrap = el.closest("label");
+            if (wrap) text = String(wrap.innerText || wrap.textContent || "");
+          }
+        } catch (e) {}
+        if (!text) {
+          var attrs = ["aria-label", "placeholder", "title"];
+          for (var a = 0; a < attrs.length && !text; a += 1) {
+            try {
+              var v = el.getAttribute(attrs[a]);
+              if (v) text = String(v);
+            } catch (e) {}
+          }
+        }
+        if (!text) {
+          try {
+            var cell = el.closest ? el.closest("td, th") : null;
+            var prev = cell && cell.previousElementSibling ? cell.previousElementSibling : null;
+            if (prev) text = String(prev.innerText || prev.textContent || "");
+          } catch (e) {}
+        }
+        if (!text) {
+          try {
+            text = String(el.getAttribute("name") || el.id || "").replace(/[._]+/g, " ");
+          } catch (e) {}
+        }
+        text = String(text || "").replace(/\s+/g, " ").trim();
+        if (text.length > 90) text = text.slice(0, 90) + "…";
+        return text || "Поле";
+      };
+      var autoFieldText = function (key) {
+        var table = AUTO_FIELD_TEXT[autoLangKey()] || AUTO_FIELD_TEXT.en;
+        var value = table[key];
+        if (typeof value === "string") return value;
+        var fallback = AUTO_FIELD_TEXT.en[key];
+        return typeof fallback === "string" ? fallback : "";
+      };
+      var AUTO_FIELD_LABEL_RULES = [
+        [["ggo", "гго"], "ggoBonus"],
+        [["declar", "деклар", "beyan", "taahhut", "taahhüt"], "declaration"],
+        [["друга марка", "other mark", "other brand"], "otherMark"],
+        [["друг модел", "other model"], "otherModel"],
+        [["свидетелство", "registration certificate", "tescil belgesi"], "registrationNumber"],
+        [["първоначална регистрация", "first registration", "ilk tescil"], "registrationDate"],
+        [["номер на двигател", "motor no", "engine number"], "engineNumber"],
+        [["регистрационен номер", "plaka", "plate"], "carNumber"],
+        [["рама", "шаси", "şasi", "sasi", "vin"], "vin"],
+        [["марка", "make"], "make"],
+        [["модел", "model"], "model"],
+        [["година", "model year", "model yili"], "modelYear"],
+        [["цвят", "colour", "color", "renk"], "colour"],
+        [["предназначение", "purpose", "kullanim"], "purpose"],
+        [["гориво", "fuel", "yakit"], "fuel"],
+        [["обем на двигателя", "engine capacity", "motor hacmi"], "engineCapacity"],
+        [["мощност", "power", "motor gucu"], "power"],
+        [["вид мпс по обем", "тонаж", "vehicle type by volume"], "typeVolume"],
+        [["вид мпс", "vehicle kind", "arac cinsi"], "vehicleKind"],
+        [["купе", "coupe", "kasa tipi"], "coupe"],
+        [["брой места", "seats", "koltuk"], "seats"],
+        [["брой врати", "doors", "kapi"], "doors"],
+        [["аларма", "alarm"], "alarm"],
+        [["имобилайзер", "immobilizer", "immobiliser"], "immobilizer"],
+        [["име", "ad soyad", "adi soyadi", "isim", "owner", "собственик"], "clientName"],
+        [["адрес", "address", "adres"], "clientAddress"],
+        [["полица", "policy", "poliçe", "police"], "policyNumber"],
+        [["бланка", "blanc", "formul"], "blancNumber"],
+        [["серия", "series", "seri"], "blancSeries"],
+        [["период", "duration", "sure", "süre"], "duration"],
+        [["начална дата", "start", "baslangic"], "startDate"],
+        [["крайна дата", "end date", "bitis"], "endDate"],
+        [["валута", "currency", "doviz", "döviz"], "currency"],
+        [["държава", "country", "ulke", "ülke"], "country"]
+      ];
+      var autoFieldKeyFromText = function (portal, raw) {
+        var hay = autoFold(raw + " " + String((portal && (portal.name || portal.id)) || ""));
+        if (!hay) return "";
+        if (
+          hay.indexOf("дкн") !== -1 &&
+          (hay.indexOf("дата") !== -1 || hay.indexOf("date") !== -1 || hay.indexOf("tarih") !== -1)
+        ) {
+          return (
+            hay.indexOf("крайна") !== -1 || hay.indexOf("bitis") !== -1 ||
+            hay.indexOf("end") !== -1 || hay.indexOf("son") !== -1
+          ) ? "dknValidEnd" : "dknValidStart";
+        }
+        for (var i = 0; i < AUTO_FIELD_LABEL_RULES.length; i += 1) {
+          var words = AUTO_FIELD_LABEL_RULES[i][0];
+          for (var w = 0; w < words.length; w += 1) {
+            if (hay.indexOf(autoFold(words[w])) !== -1) return AUTO_FIELD_LABEL_RULES[i][1];
+          }
+        }
+        return "";
+      };
+      var autoFieldKeyFor = function (portal) {
+        var name = "";
+        try {
+          name = String((portal && (portal.name || portal.id)) || "")
+            .toLowerCase()
+            .replace(/_/g, ".");
+        } catch (e) {}
+        var key = AUTO_FIELD_NAME_KEYS[name] || "";
+        if (!key) {
+          var target = "";
+          try { target = rememberTarget(portal); } catch (e) {}
+          if (target && AUTO_TARGET_FIELD_KEYS[target]) key = AUTO_TARGET_FIELD_KEYS[target];
+        }
+        if (!key) key = autoFieldKeyFromText(portal, autoFieldLabel(portal));
+        return key;
+      };
+      var autoFieldLabelFor = function (portal) {
+        var raw = autoFieldLabel(portal);
+        var key = autoFieldKeyFor(portal);
+        if (key) {
+          var translated = autoFieldText(key);
+          if (translated) return translated;
+        }
+        if (autoFold(raw) === autoFold("Поле")) return autoText("field");
+        return raw;
+      };
+      var AUTO_COUNTRY_CODES = (
+        "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS XK YE YT ZA ZM ZW"
+      ).split(" ");
+      var AUTO_COUNTRY_NAME_FIX = {
+        TR: { tr: "Türkiye", en: "Turkey", bg: "Турция" },
+        GB: { tr: "Birleşik Krallık", en: "United Kingdom" },
+        US: { tr: "Amerika Birleşik Devletleri", en: "United States" }
+      };
+      var AUTO_COUNTRY_ALIASES = {
+        TR: ["turkiye", "turkey", "турция", "turkiye cumhuriyeti"],
+        US: ["usa", "us", "united states", "amerika", "abd", "сащ", "сша", "съединени американски щати"],
+        GB: ["uk", "united kingdom", "great britain", "england", "britain", "velikobritaniya", "angliya", "великобритания", "англия", "обединено кралство"],
+        NL: ["holland", "holanda", "hollanda", "холандия", "нидерландия"],
+        AE: ["uae", "united arab emirates", "bae", "oae", "оае"],
+        CZ: ["czech republic", "czechia", "чехия", "чешка"],
+        MK: ["macedonia", "north macedonia", "makedonya", "kuzey makedonya", "македония", "северна македония"],
+        XK: ["kosovo", "kosova", "косово"],
+        RU: ["russia", "russian federation", "rusya", "русия", "руска федерация"],
+        KR: ["south korea", "korea", "güney kore", "южна корея"],
+        KP: ["north korea", "kuzey kore", "северна корея"],
+        ZA: ["south africa", "юар", "южна африка"],
+        CD: ["dr congo", "drc", "др конго", "демократична република конго", "конго демократична република", "конго киншаса", "democratic republic of the congo"],
+        CG: ["congo", "конго", "конго бразавил", "republic of the congo"],
+        CI: ["ivory coast", "cote d ivoire", "кот д ивоар"],
+        SZ: ["swaziland", "eswatini", "свазиленд", "есватини"],
+        TL: ["east timor", "timor leste", "тимор лесте", "източен тимор"],
+        VA: ["vatican", "holy see", "ватикан", "свети престол"],
+        SY: ["syria", "сирия", "suriye"],
+        IR: ["iran", "иран"],
+        EG: ["egypt", "мисър", "egipt"],
+        MM: ["myanmar", "burma", "мианмар", "мианма", "мианмар бирма", "бирма"],
+        LA: ["laos", "лаос"],
+        VN: ["vietnam", "виетнам"],
+        MD: ["moldova", "молдова"],
+        BO: ["bolivia", "боливия"],
+        VE: ["venezuela", "венецуела"],
+        TZ: ["tanzania", "танзания"],
+        CY: ["cyprus", "кипър", "kibris"],
+        SA: ["saudi arabia", "саудитска арабия"],
+        PS: ["palestine", "палестина", "палестински територии", "палестински автономни територии"],
+        TW: ["taiwan", "тайван"]
+      };
+      var autoCountryName = function (code, lang) {
+        var key = lang === "tr" ? "tr" : lang === "bg" ? "bg" : "en";
+        var fixed = AUTO_COUNTRY_NAME_FIX[code];
+        if (fixed && fixed[key]) return fixed[key];
+        try {
+          if (typeof Intl !== "undefined" && Intl.DisplayNames) {
+            if (!autoCountryDisplay[key]) {
+              autoCountryDisplay[key] = new Intl.DisplayNames([key], { type: "region" });
+            }
+            var name = autoCountryDisplay[key].of(code);
+            if (name && name !== code) return String(name);
+          }
+        } catch (e) {}
+        if (key !== "en") return autoCountryName(code, "en");
+        return code;
+      };
+      var autoCountryLookupMap = function () {
+        if (autoCountryLookup) return autoCountryLookup;
+        autoCountryLookup = {};
+        var add = function (text, code) {
+          var key = autoFold(text);
+          if (!key) return;
+          if (!autoCountryLookup[key]) autoCountryLookup[key] = code;
+        };
+        AUTO_COUNTRY_CODES.forEach(function (code) {
+          add(code, code);
+          add(autoCountryName(code, "bg"), code);
+          add(autoCountryName(code, "tr"), code);
+          add(autoCountryName(code, "en"), code);
+          var aliases = AUTO_COUNTRY_ALIASES[code] || [];
+          aliases.forEach(function (alias) {
+            add(alias, code);
+          });
+        });
+        return autoCountryLookup;
+      };
+      var autoCountryCodeFor = function (text, value) {
+        var map = autoCountryLookupMap();
+        var t = autoFold(text);
+        var v = autoFold(value);
+        if (v && map[v] && map[v] === v.toUpperCase()) return map[v];
+        if (t && map[t]) return map[t];
+        if (t.length >= 3) {
+          var keys = Object.keys(map);
+          var best = "";
+          var bestCode = "";
+          for (var i = 0; i < keys.length; i += 1) {
+            var k = keys[i];
+            if (k.length < 4) continue;
+            if (t.indexOf(k) !== -1 || k.indexOf(t) !== -1) {
+              if (k.length > best.length) {
+                best = k;
+                bestCode = map[k];
+              }
+            }
+          }
+          if (bestCode) return bestCode;
+        }
+        return "";
+      };
+      var autoIsCountryControl = function (el) {
+        if (!el) return false;
+        var tag = String(el.tagName || "").toUpperCase();
+        if (tag !== "SELECT" && tag !== "INPUT") return false;
+        if (tag === "INPUT") {
+          var inputType = String(el.type || "text").toLowerCase();
+          if (inputType !== "text" && inputType !== "search") return false;
+        }
+        var nm = "";
+        var id = "";
+        try { nm = String(el.name || el.getAttribute("name") || "").toLowerCase(); } catch (e) {}
+        try { id = String(el.id || el.getAttribute("id") || "").toLowerCase(); } catch (e) {}
+        if (nm === "border.country.id" || id === "border.country.id") return true;
+        if (id === "border_country_id" || id === "border_countryid" || id === "border_country") return true;
+        try {
+          if (el.getAttribute("data-insurance-country") === "1") return true;
+        } catch (e) {}
+        var text = "";
+        try {
+          text = autoFold(autoFieldLabel(el) + " " + nearLabel(el));
+        } catch (e) {}
+        for (var w = 0; w < COUNTRY_WORDS.length; w += 1) {
+          var word = autoFold(COUNTRY_WORDS[w]);
+          if (word && text.indexOf(word) !== -1) return true;
+        }
+        return false;
+      };
+      var autoCountryControl = function () {
+        var nodes = document.querySelectorAll ? document.querySelectorAll("select, input") : [];
+        for (var i = 0; i < nodes.length; i += 1) {
+          if (autoIsCountryControl(nodes[i])) return nodes[i];
+        }
+        return null;
+      };
+      var autoControls = function () {
+        var out = [];
+        var nodes = document.querySelectorAll
+          ? document.querySelectorAll("input, select, textarea")
+          : [];
+        for (var i = 0; i < nodes.length; i += 1) {
+          var el = nodes[i];
+          if (!el) continue;
+          if (el.id === "__insurance_nonturk__") {
+            // The non-Turk tax is applied automatically from the country
+            // choice (not Turkey), never asked as a customer control.
+            continue;
+          }
+          if (autoIsCountryControl(el)) continue;
+          var tag = String(el.tagName || "").toUpperCase();
+          var type = String(el.type || "text").toLowerCase();
+          if (tag === "INPUT") {
+            if (
+              type === "hidden" || type === "submit" || type === "button" ||
+              type === "reset" || type === "image" || type === "file" ||
+              type === "password" || type === "radio"
+            ) {
+              continue;
+            }
+          }
+          if (isLoginField(el)) continue;
+          if (el.disabled) continue;
+          if (!visible(el)) continue;
+          if (tag === "INPUT" && type === "checkbox") {
+            out.push(el);
+            continue;
+          }
+          if (!fillable(el)) continue;
+          out.push(el);
+        }
+        return out;
+      };
+      var autoNumericControl = function (el) {
+        var type = String(el.type || "").toLowerCase();
+        if (type === "number") return true;
+        try {
+          var inputmode = String(el.getAttribute("inputmode") || "").toLowerCase();
+          if (inputmode === "numeric" || inputmode === "decimal" || inputmode === "tel") {
+            return true;
+          }
+        } catch (e) {}
+        var label = autoFieldLabel(el).toLowerCase();
+        if (/(kw|cm3|см3|места|брой|година|дата|date|tarih|seats|power|year|engine capacity)/.test(label) &&
+            !/(име|name|адрес|address|собственик|owner)/.test(label)) {
+          return true;
+        }
+        return false;
+      };
+      var autoBuildCountries = function () {
+        // Always the complete country list (ISO codes), never the portal's own
+        // option texts: those are Bulgarian and several do not match a known
+        // name, which left them untranslated at the end of the list.
+        var out = [];
+        AUTO_COUNTRY_CODES.forEach(function (code) {
+          out.push({ key: code, code: code, index: -1, text: "", value: "" });
+        });
+        return out;
+      };
+      var autoCountryLabel = function (item, lang) {
+        if (item.code) return autoCountryName(item.code, lang);
+        return item.text || "";
+      };
+      var autoCountryItems = function () {
+        if (!autoCountries) autoCountries = autoBuildCountries();
+        var lang = autoLangKey();
+        if (autoCountrySortLang !== lang) {
+          autoCountries.sort(function (a, b) {
+            if (a.code === "TR" && b.code !== "TR") return -1;
+            if (b.code === "TR" && a.code !== "TR") return 1;
+            var an = autoFold(autoCountryLabel(a, lang));
+            var bn = autoFold(autoCountryLabel(b, lang));
+            if (an < bn) return -1;
+            if (an > bn) return 1;
+            return 0;
+          });
+          autoCountrySortLang = lang;
+        }
+        return autoCountries;
+      };
+      var autoFindCountryOption = function (control, item) {
+        if (!control || !control.options) return -1;
+        var wanted = item && item.code ? item.code : "";
+        if (!wanted) return -1;
+        var options = control.options;
+        for (var i = 0; i < options.length; i += 1) {
+          var opt = options[i];
+          if (!opt) continue;
+          var text = String(opt.text || opt.value || "").replace(/\s+/g, " ").trim();
+          var value = String(opt.value == null ? "" : opt.value);
+          if (!text) continue;
+          if (EMPTY_VALUES.indexOf(norm(value)) !== -1 && bareChoiceText(text) === "") continue;
+          if (autoCountryCodeFor(text, value) === wanted) return i;
+        }
+        // A second pass on the names themselves: option texts that follow a
+        // naming scheme the lookup did not know.
+        var names = [];
+        ["bg", "tr", "en"].forEach(function (lang) {
+          var name = autoFold(autoCountryName(wanted, lang));
+          if (name) names.push(name);
+        });
+        (AUTO_COUNTRY_ALIASES[wanted] || []).forEach(function (alias) {
+          var name = autoFold(alias);
+          if (name) names.push(name);
+        });
+        var best = -1;
+        var bestScore = 0;
+        for (var j = 0; j < options.length; j += 1) {
+          var opt2 = options[j];
+          if (!opt2) continue;
+          var text2 = String(opt2.text || opt2.value || "").replace(/\s+/g, " ").trim();
+          if (!text2) continue;
+          var t = autoFold(text2);
+          if (autoFold(opt2.value == null ? "" : opt2.value) === autoFold(wanted)) return j;
+          for (var n = 0; n < names.length; n += 1) {
+            var name = names[n];
+            if (!name) continue;
+            var score = 0;
+            if (t === name) score = 1000 + name.length;
+            else if (name.length >= 4 && (t.indexOf(name) !== -1 || name.indexOf(t) !== -1)) {
+              score = 100 + Math.min(name.length, t.length);
+            }
+            if (score > bestScore) {
+              bestScore = score;
+              best = j;
+            }
+          }
+        }
+        return best;
+      };
+      // The office's non-Turk tax is not a customer toggle anymore: it applies
+      // by itself whenever the chosen country is not Turkey.
+      var autoApplyNonTurk = function () {
+        var wanted = String(autoWizard.country || "").trim().toUpperCase();
+        if (!wanted) return;
+        var isTurkey = wanted === "TR";
+        var items = autoCountryItems();
+        for (var i = 0; i < items.length; i += 1) {
+          if (items[i].key === wanted || (items[i].code && items[i].code === wanted)) {
+            isTurkey = items[i].code === "TR";
+            break;
+          }
+        }
+        var want = !isTurkey;
+        try {
+          if (!nonTurkBox) {
+            try { ensureNonTurk(); } catch (e) {}
+          }
+          if (!nonTurkBox) return;
+          if (nonTurkBox.checked === want) {
+            try { refreshNonTurkPanel(); } catch (e) {}
+            return;
+          }
+          try { nonTurkBox.click(); } catch (e) {}
+          if (nonTurkBox.checked !== want) {
+            try { nonTurkBox.checked = want; } catch (e) {}
+            nonTurkValue = want;
+            if (window.bulinsBridge && typeof window.bulinsBridge.nonTurk === "function") {
+              try { window.bulinsBridge.nonTurk(want); } catch (e) {}
+            }
+            try { refreshNonTurkPanel(); } catch (e) {}
+          }
+        } catch (e) {}
+      };
+      var autoApplyCountry = function () {
+        var wanted = String(autoWizard.country || "").trim();
+        if (!wanted) return;
+        var items = autoCountryItems();
+        var item = null;
+        for (var i = 0; i < items.length; i += 1) {
+          if (items[i].key === wanted || (items[i].code && items[i].code === wanted)) {
+            item = items[i];
+            break;
+          }
+        }
+        autoApplyNonTurk();
+        if (!item) return;
+        var control = autoCountryControl();
+        if (!control) return;
+        if (String(control.tagName || "").toUpperCase() !== "SELECT") {
+          var bgName = item.code ? autoCountryName(item.code, "bg") : item.text;
+          if (!bgName) return;
+          if (String(control.value || "") === bgName) return;
+          try { control.value = bgName; } catch (e) {}
+          notify(control);
+          try { control.setAttribute("data-insurance-worker-edited", "1"); } catch (e) {}
+          try { control.setAttribute("data-insurance-country", "1"); } catch (e) {}
+          queueRemember(control, true);
+          flushRemembered();
+          return;
+        }
+        var index = autoFindCountryOption(control, item);
+        if (index < 0) return;
+        if (Number(control.selectedIndex) === index) return;
+        try { control.selectedIndex = index; } catch (e) {}
+        notify(control);
+        try { control.setAttribute("data-insurance-worker-edited", "1"); } catch (e) {}
+        try { control.setAttribute("data-insurance-country", "1"); } catch (e) {}
+        queueRemember(control, true);
+        flushRemembered();
+      };
+      var autoClearButton = function (input, after) {
+        var btn = autoEl("button", "auto-clear", "✕");
+        btn.type = "button";
+        btn.setAttribute("aria-label", autoText("clear"));
+        btn.setAttribute("title", autoText("clear"));
+        btn.addEventListener("click", function () {
+          input.value = "";
+          if (typeof after === "function") after();
+        });
+        return btn;
+      };
+      // What the customer types in our field goes to the portal's real input
+      // with the same events a real edit sends, and is remembered for the
+      // visit (and marked as the worker's own edit, so a later fill pass never
+      // overwrites it).
+      var autoPushValue = function (portal, value, final) {
+        var text = String(value == null ? "" : value);
+        try { portal.value = text; } catch (e) {}
+        try { portal.dispatchEvent(new Event("input", { bubbles: true })); } catch (e) {}
+        if (final) {
+          try { portal.dispatchEvent(new Event("change", { bubbles: true })); } catch (e) {}
+        }
+        try {
+          portal.setAttribute("data-insurance-worker-edited", "1");
+          if (final && text === "") portal.setAttribute("data-insurance-worker-cleared", "1");
+          else portal.removeAttribute("data-insurance-worker-cleared");
+        } catch (e) {}
+        queueRemember(portal, final === true);
+        if (final) {
+          try {
+            if (typeof reportSuggestionValue === "function") reportSuggestionValue(portal);
+          } catch (e) {}
+        }
+      };
+
+      var autoBuildCard = function (portal) {
+        var tag = String(portal.tagName || "").toUpperCase();
+        var type = String(portal.type || "text").toLowerCase();
+        var wrap = autoEl("div", "auto-card");
+        var card = { el: portal, kind: "text", node: wrap, ourInput: null, valueEl: null, numeric: false };
+
+        if (portal.id === "__insurance_nonturk__" || (tag === "INPUT" && type === "checkbox")) {
+          card.kind = "checkbox";
+          var row = autoEl("label", "auto-check");
+          var box = document.createElement("input");
+          box.type = "checkbox";
+          box.checked = portal.checked === true;
+          var text =
+            portal.id === "__insurance_nonturk__"
+              ? autoText("nonTurk")
+              : autoFieldLabelFor(portal);
+          row.appendChild(box);
+          row.appendChild(autoEl("span", "auto-check-text", text));
+          box.addEventListener("change", function () {
+            var want = box.checked === true;
+            if (portal.checked !== want) {
+              try { portal.click(); } catch (e) {}
+              if (portal.checked !== want) {
+                try { portal.checked = want; } catch (e) {}
+                notify(portal);
+              }
+            }
+            try { portal.setAttribute("data-insurance-worker-edited", "1"); } catch (e) {}
+            if (portal.id === "__insurance_nonturk__") {
+              try { refreshNonTurkPanel(); } catch (e) {}
+            } else {
+              queueRemember(portal, true);
+            }
+            flushRemembered();
+            setTimeout(function () {
+              if (__autonomousRefresh) __autonomousRefresh();
+            }, 60);
+          });
+          card.ourInput = box;
+          wrap.appendChild(row);
+          return card;
+        }
+
+        wrap.appendChild(autoEl("div", "auto-card-label", autoFieldLabelFor(portal)));
+
+        if (tag === "SELECT") {
+          card.kind = "select";
+          var pick = autoEl("button", "auto-pick");
+          pick.type = "button";
+          var val = autoEl("span", "auto-pick-value", "");
+          pick.appendChild(val);
+          pick.addEventListener("click", function () { autoOpenPicker(card); });
+          card.valueEl = val;
+          wrap.appendChild(pick);
+          return card;
+        }
+
+        card.kind = "text";
+        card.numeric = autoNumericControl(portal);
+        var input = document.createElement(tag === "TEXTAREA" ? "textarea" : "input");
+        input.className = "auto-input";
+        if (tag !== "TEXTAREA") input.type = "text";
+        if (card.numeric) input.setAttribute("inputmode", "numeric");
+        input.value = String(portal.value == null ? "" : portal.value);
+        input.setAttribute("autocomplete", "off");
+        input.setAttribute("autocapitalize", "characters");
+        input.setAttribute("spellcheck", "false");
+        input.addEventListener("input", function () {
+          autoPushValue(portal, input.value, false);
+        });
+        input.addEventListener("blur", function () {
+          autoPushValue(portal, input.value, true);
+        });
+        card.ourInput = input;
+        var inputRow = autoEl("div", "auto-input-row");
+        inputRow.appendChild(
+          autoClearButton(input, function () {
+            autoPushValue(portal, "", true);
+            flushRemembered();
+            try {
+              if (typeof input.focus === "function") input.focus();
+            } catch (e) {}
+          })
+        );
+        inputRow.appendChild(input);
+        wrap.appendChild(inputRow);
+        return card;
+      };
+      var autoNodeSeq = 0;
+      var autoNodeUid = function (el) {
+        if (!el) return "";
+        try {
+          if (!el.__insuranceAutoUid) {
+            autoNodeSeq += 1;
+            el.__insuranceAutoUid = "u" + autoNodeSeq;
+          }
+          return el.__insuranceAutoUid;
+        } catch (e) {
+          return "";
+        }
+      };
+      var autoSelectOptions = function (portal) {
+        var out = [];
+        var list = portal && portal.options ? portal.options : [];
+        for (var i = 0; i < list.length; i += 1) {
+          var opt = list[i];
+          var text = String((opt && (opt.text || opt.value)) || "").replace(/\s+/g, " ").trim();
+          var value = String(opt && opt.value != null ? opt.value : "");
+          if (!text) continue;
+          if (EMPTY_VALUES.indexOf(norm(value)) !== -1 && bareChoiceText(text) === "") continue;
+          if (EMPTY_VALUES.indexOf(norm(text)) !== -1 && bareChoiceText(text) === "") continue;
+          out.push({ index: i, text: text });
+        }
+        return out;
+      };
+      var autoSyncCard = function (card) {
+        var portal = card.el;
+        if (card.kind === "checkbox") {
+          if (card.ourInput) card.ourInput.checked = portal.checked === true;
+          return;
+        }
+        if (card.kind === "select") {
+          var option = selectedOption(portal);
+          var text = option ? String(option.text || option.value || "") : "";
+          var empty = !option || fieldIsEmpty(portal);
+          var hasOptions = autoSelectOptions(portal).length > 0;
+          if (card.valueEl) {
+            if (!hasOptions) {
+              var key = autoFieldKeyFor(portal);
+              card.valueEl.textContent =
+                key === "model" ? autoText("chooseMakeFirst") : autoText("noOptions");
+              empty = true;
+            } else if (empty) {
+              card.valueEl.textContent = autoText("choose");
+            } else {
+              card.valueEl.textContent = text || "—";
+            }
+            var btn = card.valueEl.parentNode;
+            if (btn && btn.classList) {
+              if (empty) btn.classList.add("auto-empty");
+              else btn.classList.remove("auto-empty");
+            }
+          }
+          return;
+        }
+        if (card.ourInput) {
+          var value = String(portal.value == null ? "" : portal.value);
+          if (card.ourInput.value !== value) card.ourInput.value = value;
+        }
+      };
+
+      var autoClosePicker = function () {
+        if (autoPickBox && autoPickBox.parentNode) {
+          autoPickBox.parentNode.removeChild(autoPickBox);
+        }
+        autoPickBox = null;
+      };
+      var autoOpenPicker = function (card) {
+        autoClosePicker();
+        var portal = card.el;
+        var options = autoSelectOptions(portal);
+        autoPickBox = autoEl("div", "auto-pick-box");
+        var panel = autoEl("div", "auto-pick-panel");
+        var head = autoEl("div", "auto-pick-head");
+        head.appendChild(
+          autoEl("span", "", autoText("pickTitle") + " · " + autoFieldLabelFor(portal))
+        );
+        var closeBtn = autoEl("button", "auto-pick-close", "✕");
+        closeBtn.type = "button";
+        closeBtn.addEventListener("click", autoClosePicker);
+        head.appendChild(closeBtn);
+        panel.appendChild(head);
+        var listBox = autoEl("div", "auto-pick-list");
+        var currentIndex = Number(portal.selectedIndex);
+        var pickSearch = null;
+        var renderList = function () {
+          listBox.textContent = "";
+          var query = autoFold(pickSearch ? pickSearch.value : "");
+          var shown = 0;
+          options.forEach(function (entry) {
+            if (query && autoFold(entry.text).indexOf(query) === -1) return;
+            var item = autoEl(
+              "button",
+              "auto-pick-item" + (entry.index === currentIndex ? " selected" : ""),
+              entry.text
+            );
+            item.type = "button";
+            item.addEventListener("click", function () {
+              try { portal.selectedIndex = entry.index; } catch (e) {}
+              // The portal's own validation and postbacks run on the change, just
+              // as they do for a pick made in the portal page itself.
+              notify(portal);
+              try { portal.setAttribute("data-insurance-worker-edited", "1"); } catch (e) {}
+              queueRemember(portal, true);
+              flushRemembered();
+              autoClosePicker();
+              if (__autonomousRefresh) __autonomousRefresh();
+              setTimeout(function () {
+                if (__autonomousRefresh) __autonomousRefresh();
+              }, 400);
+              setTimeout(function () {
+                if (__autonomousRefresh) __autonomousRefresh();
+              }, 1200);
+            });
+            listBox.appendChild(item);
+            shown += 1;
+          });
+          if (!shown) {
+            var key = autoFieldKeyFor(portal);
+            var emptyText = options.length
+              ? autoText("pickNoMatch")
+              : key === "model" ? autoText("chooseMakeFirst") : autoText("noOptions");
+            listBox.appendChild(autoEl("div", "auto-hint", emptyText));
+          }
+        };
+        // A long list (e.g. the models) gets a filter input on top; a short one
+        // (10-20 options) is quick enough to scroll without one.
+        if (options.length > 20) {
+          var searchRow = autoEl("div", "auto-input-row auto-pick-search-row");
+          pickSearch = document.createElement("input");
+          pickSearch.className = "auto-input auto-pick-search";
+          pickSearch.type = "text";
+          pickSearch.setAttribute("autocomplete", "off");
+          pickSearch.setAttribute("spellcheck", "false");
+          pickSearch.setAttribute("placeholder", autoText("pickSearch"));
+          searchRow.appendChild(
+            autoClearButton(pickSearch, function () {
+              renderList();
+              try {
+                if (typeof pickSearch.focus === "function") pickSearch.focus();
+              } catch (e) {}
+            })
+          );
+          searchRow.appendChild(pickSearch);
+          panel.appendChild(searchRow);
+          pickSearch.addEventListener("input", renderList);
+        }
+        renderList();
+        panel.appendChild(listBox);
+        autoPickBox.appendChild(panel);
+        autoShell.appendChild(autoPickBox);
+      };
+      // Typing goes straight into a native input: the Windows on-screen
+      // keyboard (brought up by the system) types into it.
+      // The portal's own save/submit control (the last page's "Запиши" / save
+      // button). Login buttons never match: the login page is skipped entirely.
+      var AUTO_SAVE_WORDS = [
+        "запиши", "запази", "издай", "изпрати", "потвърди",
+        "save", "issue", "submit", "kaydet", "onayla", "tamamla"
+      ];
+      var AUTO_LOGIN_WORDS = ["вход", "login", "giriş", "giris"];
+      var findSaveTarget = function () {
+        var candidates = navCandidates();
+        var best = null;
+        var bestScore = 0;
+        for (var i = 0; i < candidates.length; i += 1) {
+          var el = candidates[i];
+          var text = navText(el);
+          if (!text.vis && !text.attr) continue;
+          var isLogin = false;
+          for (var l = 0; l < AUTO_LOGIN_WORDS.length; l += 1) {
+            if (hasWord(text.vis, AUTO_LOGIN_WORDS[l])) { isLogin = true; break; }
+          }
+          if (isLogin) continue;
+          var score = 0;
+          for (var w = 0; w < AUTO_SAVE_WORDS.length; w += 1) {
+            if (hasWord(text.vis, AUTO_SAVE_WORDS[w]) || text.attr.indexOf(AUTO_SAVE_WORDS[w]) !== -1) {
+              score += 2;
+            }
+          }
+          if (!score && String(el.type || "").toLowerCase() === "submit") score = 1;
+          if (!score) continue;
+          if (score > bestScore) {
+            bestScore = score;
+            best = el;
+          }
+        }
+        if (!best) return null;
+        try {
+          return best.closest ? best.closest("a") || best : best;
+        } catch (e) {
+          return best;
+        }
+      };
+
+      var autoPageTitle = function () {
+        var names = [];
+        var nodes = document.querySelectorAll
+          ? document.querySelectorAll("input, select, textarea")
+          : [];
+        for (var i = 0; i < nodes.length; i += 1) {
+          var n = nodes[i];
+          if (!n || n.id === "__insurance_nonturk__" || isLoginField(n)) continue;
+          var key = "";
+          try {
+            key = String((n.getAttribute && (n.getAttribute("name") || n.id)) || "").toLowerCase();
+          } catch (e) {}
+          if (key) names.push(key);
+        }
+        var joined = names.join(" ");
+        if (/contract\.|validity|border\.policy|blanc/i.test(joined)) {
+          return autoText("stepPolicy");
+        }
+        if (/vehicle\.|plaka|plate|vin|sase|sasi/i.test(joined)) {
+          return autoText("stepVehicle");
+        }
+        if (/client|owner|adres|address|fullname|country|ulke/i.test(joined)) {
+          return autoText("stepClient");
+        }
+        return autoText("stepGeneric");
+      };
+      var autoRenderFields = function () {
+        if (!autoFieldsBox) return false;
+        var controls = autoControls();
+        var sig = controls
+          .map(function (el) {
+            var name = "";
+            try { name = String((el.getAttribute && el.getAttribute("name")) || ""); } catch (e) {}
+            var opts = "";
+            if (String(el.tagName || "").toUpperCase() === "SELECT" && el.options) {
+              var list = el.options;
+              var first = list[0] ? String(list[0].text || "") : "";
+              var last = list.length ? String(list[list.length - 1].text || "") : "";
+              opts = "|" + list.length + "|" + first.slice(0, 40) + "|" + last.slice(0, 40);
+            }
+            return autoNodeUid(el) + "|" + String(el.id || "") + "|" + name + "|" +
+              String(el.tagName || "") + "|" + String(el.type || "") + opts;
+          })
+          .join("~");
+        if (sig === autoSignature) {
+          for (var i = 0; i < autoCards.length; i += 1) autoSyncCard(autoCards[i]);
+          return false;
+        }
+        autoClosePicker();
+        autoSignature = sig;
+        autoFieldsBox.textContent = "";
+        autoCards = [];
+        controls.forEach(function (portal) {
+          var card = autoBuildCard(portal);
+          autoCards.push(card);
+          autoFieldsBox.appendChild(card.node);
+        });
+        if (!controls.length) {
+          autoFieldsBox.appendChild(
+            autoEl("div", "auto-hint", autoText("emptyPage"))
+          );
+        }
+        for (var j = 0; j < autoCards.length; j += 1) autoSyncCard(autoCards[j]);
+        return true;
+      };
+      var autoChooseLanguage = function (lang, advance) {
+        autoWizard.lang = lang === "tr" ? "tr" : "en";
+        if (advance === true && autoWizard.stage === "lang") autoWizard.stage = "country";
+        autoSaveWizard();
+        autoSignature = "";
+        if (__autonomousRefresh) __autonomousRefresh();
+      };
+      var autoRenderLanguage = function () {
+        if (!autoLangBox) return;
+        autoLangBox.textContent = "";
+        autoLangBox.appendChild(
+          autoEl("div", "auto-choice-title", "Dil Seçimi / Language")
+        );
+        autoLangBox.appendChild(
+          autoEl(
+            "div",
+            "auto-choice-hint",
+            "Formu kullanacağınız dili seçin / Choose the language for this form"
+          )
+        );
+        var choices = autoEl("div", "auto-lang-choices");
+        var addChoice = function (lang, label, flagCode) {
+          var btn = autoEl(
+            "button",
+            "auto-lang-choice" + (autoWizard.lang === lang ? " selected" : ""),
+            ""
+          );
+          btn.type = "button";
+          btn.id = lang === "tr" ? "autoLangTr" : "autoLangEn";
+          var img = document.createElement("img");
+          img.className = "auto-choice-flag";
+          img.alt = "";
+          img.setAttribute("src", "https://flagcdn.com/w80/" + flagCode + ".png");
+          btn.appendChild(img);
+          btn.appendChild(autoEl("span", "", label));
+          btn.addEventListener("click", function () {
+            autoChooseLanguage(lang, true);
+          });
+          choices.appendChild(btn);
+        };
+        addChoice("tr", "Türkçe", "tr");
+        addChoice("en", "English", "gb");
+        autoLangBox.appendChild(choices);
+      };
+      var autoRenderCountries = function () {
+        if (!autoCountryList) return;
+        var lang = autoLangKey();
+        var query = autoFold(autoCountrySearch ? autoCountrySearch.value : "");
+        autoCountryList.textContent = "";
+        var items = autoCountryItems();
+        var shown = 0;
+        items.forEach(function (item) {
+          var name = autoCountryLabel(item, lang);
+          if (query) {
+            var en = item.code ? autoCountryName(item.code, "en") : item.text;
+            var tr = item.code ? autoCountryName(item.code, "tr") : item.text;
+            var hay = autoFold([name, en, tr, item.code, item.text].join(" "));
+            if (hay.indexOf(query) === -1) return;
+          }
+          var selected =
+            autoWizard.country === item.key ||
+            (item.code && autoWizard.country === item.code);
+          var row = autoEl(
+            "button",
+            "auto-country-item" + (selected ? " selected" : ""),
+            ""
+          );
+          row.type = "button";
+          var flag = document.createElement("img");
+          flag.className = "auto-choice-flag";
+          flag.alt = item.code || "";
+          flag.setAttribute(
+            "src",
+            "https://flagcdn.com/w80/" + String(item.code || "un").toLowerCase() + ".png"
+          );
+          row.appendChild(flag);
+          row.appendChild(autoEl("span", "auto-country-name", name || item.text));
+          row.addEventListener("click", function () {
+            autoWizard.country = item.key;
+            autoSaveWizard();
+            autoApplyCountry();
+            autoRenderCountries();
+          });
+          autoCountryList.appendChild(row);
+          shown += 1;
+        });
+        if (!shown) {
+          autoCountryList.appendChild(autoEl("div", "auto-hint", autoText("noCountry")));
+        }
+      };
+
+      var autoRenderSaved = function () {
+        if (!autoSavedBox) return;
+        autoSavedBox.textContent = "";
+        autoSavedBox.appendChild(
+          autoEl("div", "auto-saved-title", autoText("savedTitle"))
+        );
+        var count = typeof downloadCount === "function" ? downloadCount() : 0;
+        if (count >= 2) {
+          autoSavedBox.appendChild(
+            autoEl("div", "auto-saved-hint", autoText("savedHint"))
+          );
+        } else {
+          var waiting = String(autoText("savedWaiting")).replace("{n}", String(count));
+          autoSavedBox.appendChild(autoEl("div", "auto-saved-hint", waiting));
+          autoSavedBox.appendChild(autoEl("div", "auto-spinner"));
+        }
+        var walkin = PAYLOAD.mode === "walkin" || PAYLOAD.mode === "";
+        var charge = PAYLOAD.charge || {};
+        var known = charge.known === true && charge.amount != null;
+        var payment = shadow.__insurancePayment || PAYLOAD.payment || "Cash";
+        if (walkin && known) {
+          var amount = Number(charge.amount) || 0;
+          var cardFee = Number(charge.cardFee) || 0;
+          if (payment === "Card") amount += cardFee;
+          var symbol = charge.currency === "TRY" ? "TRY" : "€";
+          autoSavedBox.appendChild(
+            autoEl("div", "auto-saved-amount", amount.toFixed(2) + " " + symbol)
+          );
+          if (payment === "Card" && cardFee > 0) {
+            autoSavedBox.appendChild(
+              autoEl("div", "auto-saved-fee", String(autoText("cardFee")))
+            );
+          }
+        }
+        if (walkin) {
+          var payRow = autoEl("div", "auto-payrow");
+          var makePay = function (value, text) {
+            var btn = autoEl(
+              "button",
+              "auto-btn" + (payment === value ? " auto-pay-selected" : ""),
+              text
+            );
+            btn.type = "button";
+            btn.addEventListener("click", function () {
+              try { choosePayment(value); } catch (e) {}
+              if (__autonomousRefresh) __autonomousRefresh();
+            });
+            return btn;
+          };
+          payRow.appendChild(makePay("Cash", autoText("cash")));
+          payRow.appendChild(makePay("Card", autoText("card")));
+          autoSavedBox.appendChild(payRow);
+        }
+      };
+
+      var autoUpdateNav = function () {
+        if (!autoNavBar) return;
+        try {
+          if (autoWizard.stage !== "form") {
+            if (autoWizard.stage === "country") {
+              autoPrevBtn.style.display = "flex";
+              autoNextBtn.style.display = "flex";
+              autoIssueBtn.style.display = "none";
+              autoNavBar.style.display = "flex";
+            } else {
+              autoPrevBtn.style.display = "none";
+              autoNextBtn.style.display = "none";
+              autoIssueBtn.style.display = "none";
+              autoNavBar.style.display = "none";
+            }
+            return;
+          }
+          var ready = PAYLOAD.ready === true && !portalHasError() && !state.navBusy && !autoBusy;
+          var prev = ready ? findNavTarget("prev") : null;
+          var next = ready ? findNavTarget("next") : null;
+          var save = ready ? findSaveTarget() : null;
+          if (save && next === save) next = null;
+          autoPrevBtn.style.display = prev ? "flex" : "none";
+          autoNextBtn.style.display = next ? "flex" : "none";
+          autoIssueBtn.style.display = save ? "flex" : "none";
+          autoNavBar.style.display = prev || next || save ? "flex" : "none";
+        } catch (err) {
+          // A page whose arrows cannot be read must not leave stale buttons up.
+          autoPrevBtn.style.display = "none";
+          autoNextBtn.style.display = "none";
+          autoIssueBtn.style.display = "none";
+          autoNavBar.style.display = "none";
+        }
+      };
+      // While the portal's own postback/navigation runs, the old page is about
+      // to be replaced: a dark veil on our shell (plus the dark view background
+      // and the preload cover on the new page) keeps the real page from ever
+      // showing between two steps.
+      var autoShowNavVeil = function () {
+        if (autoShell) autoShell.classList.add("auto-nav-busy");
+        setTimeout(function () {
+          if (autoShell) autoShell.classList.remove("auto-nav-busy");
+        }, 3000);
+      };
+      var autoHideNavVeil = function () {
+        if (autoShell && autoShell.classList) autoShell.classList.remove("auto-nav-busy");
+      };
+      var autoBuildShell = function () {
+        if (autoShell) return;
+        // Every injection runs this script afresh: drop the shell an earlier
+        // injection drew (dom-ready, then did-finish-load, ...) so only the
+        // newest one - with this run's field cards - is on screen.
+        var previous = shadow.getElementById ? shadow.getElementById("autoShell") : null;
+        if (previous && previous.parentNode) {
+          try {
+            previous.parentNode.removeChild(previous);
+          } catch (e) {}
+        }
+        autoShell = document.createElement("div");
+        autoShell.id = "autoShell";
+        autoShell.className = "auto-shell";
+        var style = document.createElement("style");
+        style.textContent = AUTO_CSS;
+        autoShell.appendChild(style);
+
+        var top = autoEl("div", "auto-top");
+        autoTopStep = autoEl("div", "auto-step", "");
+        top.appendChild(autoTopStep);
+        var topRight = autoEl("div", "auto-top-right");
+        autoLangSwitch = autoEl("div", "auto-lang-switch");
+        var addLangButton = function (lang, label, id) {
+          var b = autoEl("button", "auto-lang-btn", label);
+          b.type = "button";
+          b.id = id;
+          b.addEventListener("click", function () {
+            autoChooseLanguage(lang, autoWizard.stage === "lang");
+          });
+          autoLangSwitch.appendChild(b);
+          return b;
+        };
+        autoLangSwitch.__tr = addLangButton("tr", "TR", "autoLangSwitchTr");
+        autoLangSwitch.__en = addLangButton("en", "EN", "autoLangSwitchEn");
+        topRight.appendChild(autoLangSwitch);
+        autoBrandNode = autoEl("div", "auto-brand", autoText("brand"));
+        topRight.appendChild(autoBrandNode);
+        top.appendChild(topRight);
+        autoShell.appendChild(top);
+
+        autoBody = autoEl("div", "auto-body");
+        autoLangBox = autoEl("div", "auto-choice auto-hidden");
+        autoLangBox.id = "autoLang";
+        autoBody.appendChild(autoLangBox);
+
+        autoCountryBox = autoEl("div", "auto-choice auto-hidden");
+        autoCountryBox.id = "autoCountry";
+        autoCountryBox.appendChild(autoEl("div", "auto-choice-title", ""));
+        autoCountryBox.appendChild(autoEl("div", "auto-choice-hint", ""));
+        var searchRow = autoEl("div", "auto-input-row");
+        var search = document.createElement("input");
+        search.className = "auto-input auto-country-search";
+        search.type = "text";
+        search.setAttribute("autocomplete", "off");
+        search.setAttribute("spellcheck", "false");
+        search.addEventListener("input", function () {
+          autoRenderCountries();
+        });
+        autoCountrySearch = search;
+        searchRow.appendChild(
+          autoClearButton(search, function () {
+            autoRenderCountries();
+            try {
+              if (typeof search.focus === "function") search.focus();
+            } catch (e) {}
+          })
+        );
+        searchRow.appendChild(search);
+        autoCountryBox.appendChild(searchRow);
+        autoCountryList = autoEl("div", "auto-country-list");
+        autoCountryBox.appendChild(autoCountryList);
+        autoBody.appendChild(autoCountryBox);
+
+        autoFieldsBox = autoEl("div", "auto-fields auto-hidden");
+        autoFieldsBox.id = "autoFields";
+        autoBody.appendChild(autoFieldsBox);
+        autoShell.appendChild(autoBody);
+
+        autoPrepBox = autoEl("div", "auto-prep auto-hidden");
+        autoPrepBox.id = "autoPrep";
+        autoPrepBox.appendChild(autoEl("div", "auto-spinner"));
+        autoPrepText = autoEl("div", "auto-saved-hint", autoText("preparing"));
+        autoPrepBox.appendChild(autoPrepText);
+        autoShell.appendChild(autoPrepBox);
+
+        autoSavedBox = autoEl("div", "auto-saved auto-hidden");
+        autoSavedBox.id = "autoSaved";
+        autoShell.appendChild(autoSavedBox);
+
+        autoNavBar = autoEl("div", "auto-nav");
+        autoNavBar.id = "autoNav";
+        var makeButton = function (id, icon, text, cls) {
+          var btn = document.createElement("button");
+          btn.type = "button";
+          btn.id = id;
+          btn.className = cls;
+          btn.appendChild(autoEl("span", "auto-btn-icon", icon));
+          var span = autoEl("span", "auto-btn-text", text);
+          btn.appendChild(span);
+          btn.textSpan = span;
+          btn.style.display = "none";
+          return btn;
+        };
+        autoPrevBtn = makeButton("autoPrev", "←", autoText("back"), "auto-btn");
+        autoIssueBtn = makeButton(
+          "autoIssue", "→", autoText("nextStep"), "auto-btn auto-btn-issue"
+        );
+        autoNextBtn = makeButton(
+          "autoNext", "→", autoText("next"), "auto-btn auto-btn-primary"
+        );
+        autoNavBar.appendChild(autoPrevBtn);
+        autoNavBar.appendChild(autoIssueBtn);
+        autoNavBar.appendChild(autoNextBtn);
+        autoShell.appendChild(autoNavBar);
+
+        // The worker's own overlay chrome is not the kiosk's: keep it hidden.
+        ["back", "bar", "cancelScan", "nav", "completeBanner"].forEach(function (id) {
+          var node = shadow.getElementById ? shadow.getElementById(id) : null;
+          if (node && node.style) node.style.display = "none";
+        });
+        try {
+          var err = shadow.getElementById ? shadow.getElementById("errorBox") : null;
+          if (err && err.style) err.style.bottom = "110px";
+        } catch (e) {}
+
+        autoPrevBtn.addEventListener("click", function () {
+          if (state.navBusy || autoBusy) return;
+          if (autoWizard.stage === "country") {
+            autoWizard.stage = "lang";
+            autoSaveWizard();
+            if (__autonomousRefresh) __autonomousRefresh();
+            return;
+          }
+          autoShowNavVeil();
+          activateNav("prev");
+          setTimeout(function () { if (__autonomousRefresh) __autonomousRefresh(); }, 1500);
+        });
+        autoNextBtn.addEventListener("click", function () {
+          if (state.navBusy || autoBusy) return;
+          if (autoWizard.stage === "country") {
+            autoApplyCountry();
+            autoWizard.stage = "form";
+            autoSaveWizard();
+            if (__autonomousRefresh) __autonomousRefresh();
+            return;
+          }
+          autoShowNavVeil();
+          activateNav("next");
+          setTimeout(function () { if (__autonomousRefresh) __autonomousRefresh(); }, 1500);
+        });
+        autoIssueBtn.addEventListener("click", function () {
+          if (state.navBusy || autoBusy) return;
+          var ready = PAYLOAD.ready === true && !portalHasError();
+          var target = ready ? findSaveTarget() : null;
+          if (!target) return;
+          flushRemembered();
+          flushSuggestions();
+          autoBusy = true;
+          state.navBusy = true;
+          autoIssueBtn.disabled = true;
+          if (autoIssueBtn.textSpan) {
+            autoIssueBtn.textSpan.textContent = autoText("saving");
+          }
+          autoShowNavVeil();
+          clickEl(target);
+          setTimeout(function () {
+            autoBusy = false;
+            state.navBusy = false;
+            autoIssueBtn.disabled = false;
+            if (autoIssueBtn.textSpan) {
+              autoIssueBtn.textSpan.textContent = autoText("nextStep");
+            }
+            if (__autonomousRefresh) __autonomousRefresh();
+          }, 2500);
+        });
+
+        shadow.appendChild(autoShell);
+      };
+      // The wizard must never die silently and leave an empty screen behind: a
+      // failure is drawn (and reported to the app's error list) instead.
+      var autoShowError = function (err) {
+        try {
+          if (!autoFieldsBox) return;
+          autoFieldsBox.textContent = "";
+          autoFieldsBox.appendChild(
+            autoEl("div", "auto-hint", autoText("unavailable"))
+          );
+          var detail = String((err && err.message) || err || "").slice(0, 200);
+          if (detail) autoFieldsBox.appendChild(autoEl("div", "auto-hint", detail));
+        } catch (e) {}
+        try {
+          if (window.bulinsBridge && typeof window.bulinsBridge.error === "function") {
+            window.bulinsBridge.error({
+              kind: "overlay",
+              message: "The kiosk form could not be drawn on this page.",
+              detail: String((err && err.stack) || err || "").slice(0, 1500),
+            });
+          }
+        } catch (e) {}
+      };
+      var autoSyncLabels = function () {
+        if (autoBrandNode) autoBrandNode.textContent = autoText("brand");
+        if (autoPrepText) autoPrepText.textContent = autoText("preparing");
+        if (autoPrevBtn && autoPrevBtn.textSpan) autoPrevBtn.textSpan.textContent = autoText("back");
+        if (autoNextBtn && autoNextBtn.textSpan) autoNextBtn.textSpan.textContent = autoText("next");
+        if (autoIssueBtn && autoIssueBtn.textSpan && !autoBusy) {
+          autoIssueBtn.textSpan.textContent = autoText("nextStep");
+        }
+        if (autoLangSwitch) {
+          if (autoLangSwitch.__tr) autoLangSwitch.__tr.classList.toggle("active", autoWizard.lang === "tr");
+          if (autoLangSwitch.__en) autoLangSwitch.__en.classList.toggle("active", autoWizard.lang === "en");
+        }
+        if (autoCountryBox && autoCountryBox.children) {
+          if (autoCountryBox.children[0]) autoCountryBox.children[0].textContent = autoText("countryTitle");
+          if (autoCountryBox.children[1]) autoCountryBox.children[1].textContent = autoText("countryHint");
+        }
+        if (autoCountrySearch) autoCountrySearch.setAttribute("placeholder", autoText("countrySearch"));
+      };
+      var autoRefresh = function () {
+        if (!autoShell) return;
+        var issued = PAYLOAD.issued === true;
+        var login = false;
+        var langStage = false;
+        var countryStage = false;
+        try {
+          ["back", "bar", "cancelScan", "nav", "completeBanner"].forEach(function (id) {
+            var node = shadow.getElementById ? shadow.getElementById(id) : null;
+            if (node && node.style) node.style.display = "none";
+          });
+          autoSyncLabels();
+          login = !issued && autoIsLoginPage();
+          langStage = !issued && !login && autoWizard.stage === "lang";
+          countryStage = !issued && !login && autoWizard.stage === "country";
+          if (autoTopStep) {
+            autoTopStep.textContent = issued
+              ? autoText("savedTitle")
+              : login
+                ? autoText("preparing")
+                : langStage
+                  ? "Dil Seçimi / Language"
+                  : countryStage
+                    ? autoText("stepCountry")
+                    : autoPageTitle();
+          }
+          if (autoBody) autoBody.style.display = issued || login ? "none" : "";
+          if (autoLangBox) autoLangBox.classList.toggle("auto-hidden", !langStage);
+          if (autoCountryBox) autoCountryBox.classList.toggle("auto-hidden", !countryStage);
+          if (autoFieldsBox) {
+            autoFieldsBox.classList.toggle("auto-hidden", !( !issued && !login && !langStage && !countryStage ));
+          }
+          if (autoPrepBox) autoPrepBox.style.display = login ? "flex" : "none";
+          if (autoSavedBox) autoSavedBox.style.display = issued ? "flex" : "none";
+          if (autoNavBar) autoNavBar.style.display = issued || login ? "none" : "flex";
+        } catch (e) {}
+        if (issued) {
+          try {
+            autoRenderSaved();
+          } catch (err) {
+            autoShowError(err);
+          }
+          return;
+        }
+        if (login) return;
+        if (langStage) {
+          try {
+            autoRenderLanguage();
+          } catch (err) {
+            autoShowError(err);
+          }
+          autoUpdateNav();
+          return;
+        }
+        if (countryStage) {
+          try {
+            if (PAYLOAD.ready === true) autoApplyCountry();
+            autoRenderCountries();
+          } catch (err) {
+            autoShowError(err);
+          }
+          autoUpdateNav();
+          return;
+        }
+        try {
+          if (PAYLOAD.ready === true) autoApplyCountry();
+          var rebuilt = autoRenderFields();
+          // A same-document postback (an UpdatePanel step) swaps the fields in
+          // place: the new cards are drawn, so the navigation veil comes off.
+          if (rebuilt) autoHideNavVeil();
+        } catch (err) {
+          autoShowError(err);
+        }
+        autoUpdateNav();
+      };
+      __autonomousRefresh = autoRefresh;
+      autoBuildShell();
+      autoRefresh();
+      if (
+        window.bulinsBridge &&
+        typeof window.bulinsBridge.onDownloads === "function" &&
+        !shadow.__autoDownloadsListener
+      ) {
+        shadow.__autoDownloadsListener = true;
+        try {
+          window.bulinsBridge.onDownloads(function (state) {
+            downloadState.policy = Boolean(state && state.policy);
+            downloadState.invoice = Boolean(state && state.invoice);
+            if (__autonomousRefresh) __autonomousRefresh();
+          });
+        } catch (e) {}
+      }
+    }
+
     // Defaults run on every load (an email flow carries no fields to type, so
     // they cannot hang off the fill pass) and again shortly after, for pages
     // that draw their controls after the document is ready.
     var syncAll = function () {
       if (checkPageError()) return;
+      if (PAYLOAD.scan && PAYLOAD.autonomous !== true) positionMarkers();
       if (PAYLOAD.ready) {
         // A page that draws its inputs late still gets the worker's values.
         applyRemembered();
@@ -3117,6 +5208,7 @@ export const OVERLAY_SCRIPT = String.raw`
       if (shadow.__insuranceNav && shadow.__insuranceNav.sync) {
         shadow.__insuranceNav.sync();
       }
+      if (typeof __autonomousRefresh === "function") __autonomousRefresh();
     };
     shadow.__insuranceSync = syncAll;
     syncAll();
@@ -3133,6 +5225,7 @@ export const OVERLAY_SCRIPT = String.raw`
           pending = setTimeout(function () {
             pending = null;
             if (shadow.__insuranceSync) shadow.__insuranceSync();
+            if (PAYLOAD.scan && !state.cleared && shadow.__insuranceRunFill) shadow.__insuranceRunFill();
           }, 400);
         });
         observer.observe(document.body || document.documentElement, {

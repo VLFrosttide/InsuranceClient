@@ -132,6 +132,7 @@ const fakeRecognize = async () => [
     ok(scan.suspicious.includes("CarNumber"), "a plate that is not a plate");
     ok(scan.suspicious.includes("Vin"), "a VIN that is not 17 characters");
     ok(scan.suspicious.includes("RegistrationDate"), "an impossible date");
+    ok(!scan.fields.RegistrationDate, "impossible dates are never filled");
     ok(scan.suspicious.includes("ModelYear"), "a year that is not a year");
     ok(scan.suspicious.includes("EngineCapacity"), "an engine size that is not one");
   });
@@ -143,6 +144,7 @@ const fakeRecognize = async () => [
     eq(scanFieldLooksOff("Vin", "NMTKR12345678901"), true, "16 characters");
     eq(scanFieldLooksOff("RegistrationDate", "04.02.2026"), false, "a dotted date");
     eq(scanFieldLooksOff("RegistrationDate", "2026-02-04"), false, "an ISO date");
+    eq(scanFieldLooksOff("RegistrationDate", "2025-02-29"), true, "not a leap year");
     eq(scanFieldLooksOff("ModelYear", String(new Date().getFullYear())), false, "this year");
     eq(scanFieldLooksOff("OwnerName", "AHMET YILMAZ"), false, "a name is never wrong");
     eq(scanFieldLooksOff("Colour", "BEYAZ"), false, "a colour is never wrong");
@@ -277,6 +279,128 @@ const fakeRecognize = async () => [
     watcher.stop();
     eq(watcher.pollTimer, null, "the heartbeat was cleared");
     eq(watcher.watcher, null, "the folder listener was closed");
+  });
+
+  await check("a certificate panel read fills the form's fields without the label heuristics", async () => {
+    const f = (code, name, key, typed, value, extra = {}) => ({
+      code,
+      name,
+      key,
+      typed,
+      value: value === undefined ? typed : value,
+      translated: "",
+      state: typed ? "single" : "empty",
+      learned: "",
+      ocrKey: typed || value || "",
+      skipped: false,
+      ...extra,
+    });
+    const left = {
+      ok: true,
+      fields: [
+        f("(A)", "PLAKA", "CarNumber", "35GD3795", "35 GD 3795"),
+        f("(B)", "İLK TESCİL TARİHİ", "RegistrationDate", "20-04-2016"),
+        f("(Y.2)", "TESCİL SIRA NO", "RegistrationNumber", "201006071536465691"),
+        f("(D.1)", "MARKASI", "Make", "OPEL"),
+        f("(D.2)", "TİPİ", "Model", "", "SO"),
+        f("(D.3)", "TİCARİ ADI", "Model", "KANGOO"),
+        f("(D.5)", "CİNSİ", "VehicleKind", "OTOMOBİL (AF"),
+        f("(R)", "RENGİ", "Colour", "BEYAZ"),
+        f("(P.5)", "MOTOR NO", "EngineNumber", "BBV524557"),
+        f("(E)", "ŞASE NO", "Vin", "VF1KW98C5S4872176"),
+        f("(S.1)", "KOLTUK SAYISI (Sür.Dahil)", "Seats", "5"),
+        f("(P.1)", "SİLİNDİR HACMİ", "EngineCapacity", "1461"),
+        f("(P.2)", "MOTOR GÜCÜ", "Power", "66"),
+        f("(P.3)", "YAKIT CİNSİ", "Fuel", "DIZEL", "Dizel", { translated: "Дизел" }),
+        f("(Y.3)", "KULLANIM AMACI", "Purpose", "YOLCU NAKLI - HUSUSI", undefined, {
+          translated: "Лични нужди",
+        }),
+      ],
+    };
+    const right = {
+      ok: true,
+      fields: [
+        f("(Y.4)", "T.C. KİMLİK NO / VERGİ NO", "", "", "33886360388", { skipped: true }),
+        f("(C.1.1)", "SOYADI / TİCARİ UNVANI", "", "AVCI"),
+        f("(C.1.2)", "ADI", "", "ORHAN"),
+        f("(C.1.3)", "ADRESİ", "OwnerAddress", "GOLCUKLER MAH. 701/6 SK. NO: 28"),
+        f("(C.1.2) + (C.1.1)", "ADI + SOYADI", "OwnerName", "ORHAN AVCI"),
+      ],
+    };
+    const pages = [
+      { section: "left", texts: [{ language: "tr-TR", text: "", lines: [] }] },
+      { section: "right", texts: [{ language: "tr-TR", text: "", lines: [] }] },
+    ];
+    const scan = scanRecord(pages, { panel: { left, right } });
+
+    eq(scan.fields.CarNumber, "35GD3795", "plate");
+    eq(scan.fields.RegistrationDate, "20-04-2016", "first registration date");
+    eq(scan.fields.RegistrationNumber, "201006071536465691", "certificate serial");
+    eq(scan.fields.Make, "OPEL", "make");
+    eq(scan.fields.Model, "KANGOO", "model: (D.3) when (D.2) is too short");
+    eq(scan.fields.VehicleKind, "OTOMOBİL (AF", "vehicle kind");
+    eq(scan.fields.Colour, "BEYAZ", "colour");
+    eq(scan.fields.EngineNumber, "BBV524557", "engine number");
+    eq(scan.fields.Vin, "VF1KW98C5S4872176", "VIN");
+    eq(scan.fields.Seats, "5", "seats");
+    eq(scan.fields.EngineCapacity, "1461", "engine capacity");
+    eq(scan.fields.Power, "66", "power");
+    eq(scan.fields.Fuel, "Дизел", "fuel is the translated option");
+    eq(scan.fields.Purpose, "Лични нужди", "purpose is the translated option");
+    eq(scan.fields.OwnerName, "ORHAN AVCI", "owner name");
+    eq(scan.fields.OwnerAddress, "GOLCUKLER MAH. 701/6 SK. NO: 28", "owner address");
+    eq(scan.fields.Otomobil, "Automobile", "vehicle class for our form");
+    eq(scan.suspicious, [], "the shaped values look right");
+    ok(
+      scan.hint.some((row) => row.key === "CarNumber" && row.value === "35GD3795" && row.section === "left"),
+      "the plate hint row comes from the left panel"
+    );
+    ok(
+      scan.hint.some((row) => row.key === "OwnerName" && row.value === "ORHAN AVCI" && row.section === "right"),
+      "the owner hint row comes from the right panel"
+    );
+    ok(
+      scan.hint.some((row) => row.value === "SO" && row.key === ""),
+      "an unread short type stays copyable but is not typed"
+    );
+    ok(
+      scan.panelFields.length > 0 && scan.panelFields.every((field) => ["(R)", "(D.5)", "(Y.3)", "(P.3)"].includes(field.code)),
+      "only translation cells travel to the learner"
+    );
+    ok(scan.text.includes("LEFT PANEL (vehicle)"), "the panel text is kept");
+    ok(
+      !Object.prototype.hasOwnProperty.call(scan.fields, "Price"),
+      "a price is never read"
+    );
+  });
+
+  await check("a side whose grid was not found falls back to the label mapping", async () => {
+    const leftPage = {
+      ...certificatePage([["(A) PLAKA", "34TEST123"]]),
+      section: "left",
+    };
+    const right = {
+      ok: true,
+      fields: [
+        {
+          code: "(C.1.2) + (C.1.1)",
+          name: "ADI + SOYADI",
+          key: "OwnerName",
+          typed: "ORHAN AVCI",
+          value: "ORHAN AVCI",
+          translated: "",
+          state: "single",
+          learned: "",
+          ocrKey: "ORHAN AVCI",
+          skipped: false,
+        },
+      ],
+    };
+    const scan = scanRecord([leftPage, { section: "right", texts: [] }], {
+      panel: { left: { ok: false, fields: [] }, right },
+    });
+    eq(scan.fields.OwnerName, "ORHAN AVCI", "the panel side still maps");
+    eq(scan.fields.CarNumber, "34TEST123", "the other side falls back to its labels");
   });
 
   console.log(`\nscanFields: ${passed} passed, ${failed} failed`);

@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="bg">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Insurance - Autonomous</title>
+    <link rel="stylesheet" href="../app.css" />
+    <link rel="stylesheet" href="Autonomous.css" />
+  </head>
+  <body class="kiosk-body">
+    <!-- The autonomous kiosk (see Autonomous.js and docs/autonomous-mode.md).
+         The Bulins portal is layered over this page while a customer's visit is
+         open; this page shows what surrounds it: the idle invitation, the
+         loading animation while the scan is read, and the done / error screens. -->
+    <main id="Kiosk" data-state="start">
+      <!-- The kiosk's own Bulins login: shown the first time the kiosk runs
+           without a saved login (and again whenever it is deleted in Settings
+           or refused by the portal). Entered once, kept until deleted. -->
+      <section id="LoginScreen" class="kiosk-screen hidden">
+        <div class="kiosk-login-card">
+          <svg class="kiosk-login-lock" viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M7 10V7a5 5 0 0 1 10 0v3h1.5A1.5 1.5 0 0 1 20 11.5v8A1.5 1.5 0 0 1 18.5 21h-13A1.5 1.5 0 0 1 4 19.5v-8A1.5 1.5 0 0 1 5.5 10H7zm2 0h6V7a3 3 0 0 0-6 0v3z"
+            />
+          </svg>
+          <h1 class="kiosk-title" id="LoginTitle">
+            Вход в Bulins / Bulins sign-in
+          </h1>
+          <p class="kiosk-hint" id="LoginHint"></p>
+          <label class="kiosk-login-field">
+            <span id="LoginUsernameLabel">Потребител / Username</span>
+            <input
+              id="LoginUsername"
+              type="text"
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+            />
+          </label>
+          <label class="kiosk-login-field">
+            <span id="LoginPasswordLabel">Парола / Password</span>
+            <input
+              id="LoginPassword"
+              type="password"
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </label>
+          <div class="kiosk-login-error" id="LoginError" role="alert"></div>
+          <button id="LoginSubmit" class="kiosk-login-button" type="button">
+            Вход / Sign in
+          </button>
+          <div class="kiosk-login-keys hidden" id="LoginKeyboard"></div>
+        </div>
+      </section>
+
+      <!-- The landing page: the customer picks the language and the country
+           first; Continue then transitions to the scan screen below. Both
+           choices travel with the visit, so the portal wizard opens straight
+           on the form (see Autonomous.js and docs/autonomous-mode.md). -->
+      <section id="StartScreen" class="kiosk-screen">
+        <div class="kiosk-start-head">
+          <h1 class="kiosk-title" id="StartTitle">Dil ve Ülke Seçimi</h1>
+          <p class="kiosk-hint" id="StartHint"></p>
+        </div>
+        <div class="kiosk-start-grid">
+          <div class="kiosk-start-lang">
+            <div class="kiosk-start-label" id="StartLangLabel">Dil</div>
+            <button id="StartLangTr" class="kiosk-lang-btn" type="button">
+              <img
+                class="kiosk-country-flag"
+                src="https://flagcdn.com/w80/tr.png"
+                alt=""
+              />
+              <span>Türkçe</span>
+            </button>
+            <button id="StartLangEn" class="kiosk-lang-btn" type="button">
+              <img
+                class="kiosk-country-flag"
+                src="https://flagcdn.com/w80/gb.png"
+                alt=""
+              />
+              <span>English</span>
+            </button>
+          </div>
+          <div class="kiosk-start-country">
+            <div class="kiosk-start-label" id="StartCountryTitle">Ülke</div>
+            <p class="kiosk-start-hint" id="StartCountryHint"></p>
+            <div class="kiosk-country-search-row">
+              <button
+                id="StartCountryClear"
+                class="kiosk-country-clear"
+                type="button"
+                aria-label="Temizle"
+              >
+                ✕
+              </button>
+              <input
+                id="StartCountrySearch"
+                class="kiosk-country-search"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+              />
+            </div>
+            <div id="StartCountryList" class="kiosk-country-list"></div>
+          </div>
+        </div>
+        <button id="StartContinue" class="kiosk-start-button" type="button">
+          Devam
+        </button>
+        <p class="kiosk-brand" id="StartBrand">Sınır Sigortası · Self Servis</p>
+      </section>
+
+
+      <section id="IdleScreen" class="kiosk-screen hidden">
+        <div class="kiosk-scan-icon" aria-hidden="true">
+          <span class="kiosk-scan-doc"></span>
+          <span class="kiosk-scan-beam"></span>
+        </div>
+        <h1 class="kiosk-title" id="IdleTitle">
+          Поставете документа в скенера / Place your document on the scanner
+        </h1>
+        <p class="kiosk-hint" id="IdleHint"></p>
+        <p class="kiosk-brand">Гранична застраховка · Border insurance</p>
+      </section>
+
+      <section id="ProcessingScreen" class="kiosk-screen hidden">
+        <div class="kiosk-spinner" aria-hidden="true"></div>
+        <h1 class="kiosk-title" id="ProcessingTitle">
+          Разчитане на документа… / Reading your document…
+        </h1>
+        <p class="kiosk-hint" id="ProcessingHint"></p>
+      </section>
+
+      <section id="DoneScreen" class="kiosk-screen hidden">
+        <div class="kiosk-done-icon" aria-hidden="true">✓</div>
+        <h1 class="kiosk-title" id="DoneTitle">Готово! / Done!</h1>
+        <p class="kiosk-hint" id="DoneHint"></p>
+      </section>
+
+      <section id="ErrorScreen" class="kiosk-screen hidden">
+        <div class="kiosk-error-icon" aria-hidden="true">!</div>
+        <h1 class="kiosk-title" id="ErrorTitle"></h1>
+        <p class="kiosk-hint" id="ErrorHint"></p>
+      </section>
+    </main>
+
+    <script src="../common.js" defer></script>
+    <script src="Autonomous.js" defer></script>
+  </body>
+</html>

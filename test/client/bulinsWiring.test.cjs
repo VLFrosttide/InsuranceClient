@@ -121,7 +121,7 @@ check("switching Bulins off sends every flow to the in-app form", () => {
     "the walk-in button falls back to the form"
   );
   ok(
-    fnBody(BOARD, "startScannedWalkIn").includes("if (!bulinsWebFormEnabled())"),
+    fnBody(BOARD, "startScannedWalkIn").includes('if (!bulinsWebFormEnabled() || scan.state === "issued")'),
     "a scan opens the form directly"
   );
   ok(
@@ -463,7 +463,8 @@ check("the form comes back when the portal closes, and deletes the scan on save"
     "the way back to the portal is offered once the picker has gone"
   );
   const save = FORM.slice(FORM.indexOf("toast(flash.text, flash.type);"));
-  ok(save.includes("DeleteScanFile(ScanFile)"), "the scan is removed once the policy exists");
+  ok(!save.includes("DeleteScanFile(ScanFile)"), "the renderer cannot remove a queued scan");
+  ok(MAIN.includes("onScanSaved:") && MAIN.includes("void DeleteScanFile(scan)"), "acknowledged delivery cleans up");
 });
 
 check("the form has a button that goes back to the portal", () => {
@@ -565,7 +566,7 @@ check("both walk-ins hand the flow to the form - with or without the portal", ()
     "the scan stays queued until its policy is saved"
   );
   ok(
-    scan.includes("touchPendingScan(scan)"),
+    scan.includes("touchPendingScan(scan, visitId)"),
     "the queued scan is kept alive while the walk-in is open"
   );
   ok(
@@ -668,14 +669,14 @@ check("a walk-in's PDFs print even if the form closes before the next poll", () 
     "the scan can be a final pass"
   );
   ok(
-    MAIN.includes("if (!final && watch.sizes.get(filePath) !== stat.size)"),
-    "the final pass takes the file as it is"
+    MAIN.includes("for (const [filePath, download] of watch.downloads)") && MAIN.includes("registerVisitPdf(watch, download)"),
+    "even a final pass considers only completed downloads of this visit"
   );
   ok(
     MAIN.includes('`Queueing "${filename}" for printing.`'),
     "every paper copy is logged"
   );
-  ok(MAIN.includes("created before this flow"), "an ignored policy PDF is logged");
+  ok(!MAIN.includes("function DesktopPdfSnapshot"), "no arbitrary Desktop files are collected");
 });
 
 check("a broker request uses its own Desktop watcher mode", () => {
@@ -691,10 +692,10 @@ check("the preload bridge exposes the whole flow", () => {
     "BulinsStart",
     "BulinsSetPricing",
     "ScansListPending",
-    "ScansTakePending",
+    "ScansRecover",
     "ScansTouchPending",
     "ScansDismissPending",
-    "DeleteScanFile",
+    "ScansDeferIssued",
     "OnScanCaptured",
     "OnScanFailed",
   ]) {
@@ -706,10 +707,10 @@ check("the preload bridge exposes the whole flow", () => {
 check("the main process answers the flow", () => {
   ok(MAIN.includes('ipcMain.handle("BulinsStart"'), "BulinsStart is handled");
   ok(MAIN.includes('ipcMain.handle("ScansListPending"'), "the scan queue is listable");
-  ok(MAIN.includes('ipcMain.handle("ScansTakePending"'), "a scan can be taken");
+  ok(MAIN.includes('ipcMain.handle("ScansRecover"'), "issued scans can be recovered");
   ok(MAIN.includes('ipcMain.handle("ScansTouchPending"'), "a scan can be kept alive");
   ok(MAIN.includes('ipcMain.handle("ScansDismissPending"'), "a scan can be refused");
-  ok(MAIN.includes('ipcMain.handle("DeleteScanFile"'), "a scan can be removed");
+  ok(!MAIN.includes('ipcMain.handle("DeleteScanFile"'), "deletion is private to main");
   ok(MAIN.includes('ipcMain.on("BulinsSetPricing"'), "the walk-in tariff reaches the banner");
   ok(MAIN.includes('ipcMain.on("BulinsSetPayment"'), "the payment choice reaches the visit");
   ok(MAIN.includes("TrimPendingScans()"), "the queue is bounded");
@@ -743,11 +744,11 @@ check("a scan is shown beside the app, with its visit, and always opens a form",
   ok(MAIN.includes("startupGraceMs: 2 * 60 * 1000"), "a just-made scan is not treated as old");
   ok(MAIN.includes("LogScan("), "the scan reason is logged");
   const error = MAIN.slice(MAIN.indexOf("onError: (info)"));
-  ok(error.includes("BroadcastToWindows(\"ScanCaptured\", entry)"), "an unreadable scan still opens a form");
+  ok(error.includes('send("ScanCaptured", ScanForDashboard(entry))'), "an unreadable scan still opens a form");
   ok(error.includes("unreadable: true"), "and is marked unreadable");
   const watcher = read("src/scans.js");
   ok(
-    watcher.includes("unreadable: !scan.text"),
+    watcher.includes("unreadable: !pages.some"),
     "a page with no text still reaches the walk-in"
   );
 });
@@ -784,8 +785,27 @@ check("a scanned photograph is straightened in memory before the OCR reads it", 
   );
   ok(watcher.includes("SCAN_OCR_INLINE: \"1\""), "the picture goes to the engine in memory");
   ok(watcher.includes("[Console]::In.ReadToEnd()"), "over the child's stdin");
-  ok(MAIN.includes('import { splitScan } from "./scanSplit.js"'), "the two-panel split module is wired");
-  ok(prepare.includes("splitScan(fixed)"), "the upright crop is split at the blue spine");
+  ok(MAIN.includes('import { panelCrops } from "./scanSplit.js"'), "the clean panel-cut module is wired");
+  ok(prepare.includes("panelCrops(DecodeScanJpeg(bytes, fixed))"), "the upright crop is cut into its two clean panels");
+  ok(
+    MAIN.includes("toJPEG(92)") && MAIN.includes("PanelPicture("),
+    "the panels get the JPEG-92 round trip the readers were tuned on"
+  );
+  ok(
+    MAIN.includes("analyzeLeftPanel(") && MAIN.includes("analyzeRightPanel("),
+    "the panels' printed grids are found on their pixels"
+  );
+  ok(
+    MAIN.includes("readLeftPanel(") && MAIN.includes("readRightPanel("),
+    "the panels are read into the form's own fields"
+  );
+  ok(
+    prepare.includes("PanelScaledPicture(panels.left)") &&
+      prepare.includes("PanelScaledPicture(panels.right)"),
+    "each panel is read in one 5x greyscale pass"
+  );
+  ok(watcher.includes("prepared.pages"), "the panel reader's pages are used, not a second OCR call");
+  ok(watcher.includes("prepared.panelRead"), "the panel read is handed to the scan record");
   ok(
     watcher.includes("images = null") && watcher.includes("sections = null"),
     "the OCR reads the panels as separate pages"
@@ -818,7 +838,8 @@ check("the saved-page banner prices and collects a walk-in", () => {
 });
 
 check("only a file inside the scans folder is ever deleted", () => {
-  const body = fnBody(MAIN, "DeleteScanFile");
+  const body = MAIN.slice(MAIN.indexOf("async function DeleteScanFile"), MAIN.indexOf("const SCAN_LOG_MAX_BYTES"));
+  ok(body.includes("scanSignature(stat) !== signature"), "a replacement is never removed");
   ok(body.includes("path.relative(root, target)"), "the path is compared with the scans folder");
   ok(body.includes('relative.startsWith("..")'), "a path outside the folder is refused");
   ok(body.includes("SCAN_EXTENSIONS"), "only a scan file is deleted");
@@ -942,7 +963,7 @@ check("printing starts while the walk-in is still on the portal", () => {
     "the open form's own watch is lent to the visit"
   );
   const scan = MAIN.slice(MAIN.indexOf("async function ScanDesktopPdfsOnce"));
-  ok(scan.includes("watch.flow === true && bulins"), "the watcher reports a flow file");
+  ok(scan.includes("bulins.visitId === watch.visitId"), "the watcher reports only its own flow files");
   ok(scan.includes("bulins.noteDesktopFile(entry.name, isPolicyPdf)"), "both signals feed the button");
 });
 
@@ -990,7 +1011,7 @@ check("every portal page load is filled, however the worker got there", () => {
 });
 
 
-check("the info panel is a walk-in's, folded unless the scan started it", () => {
+check("the folded info panel is replaced by compact controls on a scan", () => {
   ok(
     FIELDS.includes('mode: typeof source.mode === "string"'),
     "the flow's mode travels to the overlay"
@@ -1004,8 +1025,8 @@ check("the info panel is a walk-in's, folded unless the scan started it", () => 
     "only a walk-in draws the panel: an email/request has its own window"
   );
   ok(
-    FIELDS.includes("var panelShown = PAYLOAD.scan === true;"),
-    "a scanned walk-in opens shown, a button one folded"
+    FIELDS.includes("var panelShown = false;") && FIELDS.includes('action("fillAgain"'),
+    "a scan shows controls, not a panel of OCR text"
   );
   ok(FIELDS.includes("__insuranceRunFill"), "Fill again is exposed to the window");
   ok(FIELDS.includes("__insuranceClearFilled"), "Clear filled is exposed too");

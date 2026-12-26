@@ -1700,16 +1700,58 @@ const I18N = {
     "settings.bulins": "Type policies into the Bulins form",
     "settings.bulinsHint":
       "On: a policy is typed into the Bulins portal first, and the app only saves the result. Off: every policy is saved in the app's own form without entering it into Bulins.",
+    // The Settings tab's admin-only Autonomous mode (kiosk on a second monitor).
+    "settings.autonomous": "Autonomous mode",
+    "settings.autonomousHint":
+      "On: a self-service touch screen on its own monitor runs a walk-in insurance by itself - a scan opens the Bulins form in touch mode, the customer confirms the details, and the policy is printed and saved automatically. Admins only.",
+    "autonomous.toggle": "Turn on Autonomous mode",
+    "autonomous.toggleHint":
+      "Runs the walk-in insurance on the kiosk screen: a scan opens a touch-friendly Bulins form, fills it from the scan, and prints and saves the policy automatically.",
+    "autonomous.on": "Autonomous: on",
+    "autonomous.off": "Autonomous: off",
+    "autonomous.savedOn": "Autonomous mode is on",
+    "autonomous.savedOff": "Autonomous mode is off",
+    "settings.autonomousDisplay": "Screen for Autonomous mode",
+    "settings.autonomousDisplayHint":
+      "Which monitor shows the kiosk. Automatic picks the second monitor when one is connected, otherwise the primary one.",
+    "settings.autonomousDisplayAuto": "Automatic (second monitor)",
+    "settings.autonomousDisplaySaved": "Kiosk screen saved",
+    "settings.autonomousCredentials": "Bulins login for the kiosk",
+    "settings.autonomousCredentialsHint":
+      "The kiosk signs in to the Bulins site with its own saved login on the computer. It never expires and stays until it is deleted here. Deleting it makes the kiosk's screen ask for the login again.",
+    "autonomous.credentialsSaved": "Saved login: {user}",
+    "autonomous.credentialsNone": "No saved login - the kiosk asks for it on its screen.",
+    "autonomous.credentialsDelete": "Delete saved login",
+    "autonomous.credentialsDeleted": "The kiosk's Bulins login was deleted",
     "add.emailInfo": "Email",
     "add.emailInfoHint":
       "Show the email title and description in its own window, so it stays readable while the Bulins form covers this page.",
     "bulinsField.engineNumber": "Engine number",
     "bulinsField.modelYear": "Model year",
     "bulinsField.registrationDate": "First registration",
+    "bulinsField.registrationNumber": "Registration certificate no.",
     "bulinsField.vehicleClass": "Vehicle class",
     "bulinsField.fuel": "Fuel",
+    "bulinsField.purpose": "Purpose",
     "bulinsField.engineCapacity": "Engine capacity",
+    "bulinsField.power": "Engine power (kW)",
     "scans.opened": "Scan read — the walk-in form is open.",
+    "scans.cancel": "Cancel",
+    "scans.fill": "Fill",
+    "scans.clear": "Clear",
+    "scans.cancelPrompt": "Cancel this walk-in? The original scan will stay in Scans and will not reopen automatically.",
+    "scans.continue": "Continue working",
+    "scans.recover": "Finish issued policy",
+    "scans.issuedPrompt": "Bulins has already issued this policy. Return to the dashboard and finish recording it later? This does not annul the policy.",
+    "scans.failed": "Could not safely close this scan. Please try again.",
+    "scans.mismatch": "The issued policy and the downloaded documents disagree. Check the numbers before saving.",
+    "scans.show": "Show certificate",
+    "scans.source": "Scanned",
+    "scans.translated": "Translated",
+    "scans.default": "Office default",
+    "scans.employee": "Employee entry",
+    "scans.check": "Check this value",
+    "scans.conflict": "Conflicting translations. Select manually",
     "scans.queued": "A scan is waiting; finish what you are doing first.",
     "scans.openConfirm": "Open the walk-in form for the scanned document?",
     "scans.unreadable": "The scan could not be read.",
@@ -3693,16 +3735,58 @@ const I18N = {
     "settings.bulins": "Въвеждай полиците във формата на Bulins",
     "settings.bulinsHint":
       "Включено: полицата се въвежда първо в портала на Bulins, а приложението само записва резултата. Изключено: всяка полица се записва във формата на приложението, без да се въвежда в Bulins.",
+    // Самостоятелен режим (само за админи): терминал на втори монитор.
+    "settings.autonomous": "Автономен режим",
+    "settings.autonomousHint":
+      "Включено: сензорен екран за самообслужване на отделен монитор прави застраховката сам - сканът отваря формата на Bulins в сензорен режим, клиентът потвърждава данните, а полицата се печата и записва автоматично. Само за админи.",
+    "autonomous.toggle": "Включи автономен режим",
+    "autonomous.toggleHint":
+      "Пускa застраховката за клиенти на екрана на терминала: сканът отваря сензорно удобната форма на Bulins, попълва я от скана и полицата се печата и записва автоматично.",
+    "autonomous.on": "Автономен: включен",
+    "autonomous.off": "Автономен: изключен",
+    "autonomous.savedOn": "Автономният режим е включен",
+    "autonomous.savedOff": "Автономният режим е изключен",
+    "settings.autonomousDisplay": "Екран за автономния режим",
+    "settings.autonomousDisplayHint":
+      "Кой монитор показва терминала. Автоматично избира втория монитор, ако има такъв, иначе основния.",
+    "settings.autonomousDisplayAuto": "Автоматично (втори монитор)",
+    "settings.autonomousDisplaySaved": "Екранът за терминала е запазен",
+    "settings.autonomousCredentials": "Вход в Bulins за терминала",
+    "settings.autonomousCredentialsHint":
+      "Терминалът влиза в сайта на Bulins със свой запазен вход на компютъра. Той не изтича и остава, докато не бъде изтрит оттук. След изтриване екранът на терминала отново иска вход.",
+    "autonomous.credentialsSaved": "Запазен вход: {user}",
+    "autonomous.credentialsNone": "Няма запазен вход - терминалът го иска на екрана си.",
+    "autonomous.credentialsDelete": "Изтрий запазения вход",
+    "autonomous.credentialsDeleted": "Входът на терминала за Bulins е изтрит",
     "add.emailInfo": "Имейл",
     "add.emailInfoHint":
       "Покажи заглавието и описанието на имейла в отделен прозорец, за да останат четими, докато формата на Bulins покрива тази страница.",
     "bulinsField.engineNumber": "Номер на двигател",
     "bulinsField.modelYear": "Година на модела",
     "bulinsField.registrationDate": "Първа регистрация",
+    "bulinsField.registrationNumber": "Номер на свидетелство за регистрация",
     "bulinsField.vehicleClass": "Клас на превозното средство",
     "bulinsField.fuel": "Гориво",
+    "bulinsField.purpose": "Предназначение",
     "bulinsField.engineCapacity": "Обем на двигателя",
+    "bulinsField.power": "Мощност (kW)",
     "scans.opened": "Сканът е прочетен — формата за клиент е отворена.",
+    "scans.cancel": "Отказ",
+    "scans.fill": "Попълни",
+    "scans.clear": "Изчисти",
+    "scans.cancelPrompt": "Отказ от тази застраховка? Сканът ще остане в Scans и няма да се отвори отново автоматично.",
+    "scans.continue": "Продължи работа",
+    "scans.recover": "Довърши издадена полица",
+    "scans.issuedPrompt": "Полицата вече е издадена в Бул Инс. Да се върнете ли към таблото, за да довършите записа по-късно? Това не анулира полицата.",
+    "scans.failed": "Сканът не може да бъде затворен безопасно. Опитайте отново.",
+    "scans.mismatch": "Данните от Бул Инс и изтеглените документи не съвпадат. Проверете номерата преди запис.",
+    "scans.show": "Покажи талона",
+    "scans.source": "От скана",
+    "scans.translated": "Превод",
+    "scans.default": "Служебна стойност",
+    "scans.employee": "Въведено от служител",
+    "scans.check": "Проверете стойността",
+    "scans.conflict": "Противоречиви преводи. Изберете ръчно",
     "scans.queued": "Има чакащ скан; първо довършете текущото.",
     "scans.openConfirm": "Да се отвори ли формата за сканирания документ?",
     "scans.unreadable": "Сканът не можа да бъде прочетен.",
@@ -4041,6 +4125,16 @@ const I18N = {
 
 let currentLang = localStorage.getItem("lang") || "bg";
 if (!I18N[currentLang]) currentLang = "bg";
+
+function scanControlLabels() {
+  return {
+    cancelScan: t("scans.cancel"), cancelPrompt: t("scans.cancelPrompt"),
+    scanFill: t("scans.fill"), scanClear: t("scans.clear"),
+    continueWorking: t("scans.continue"), showScan: t("scans.show"),
+    scanned: t("scans.source"), translated: t("scans.translated"), office: t("scans.default"),
+    employee: t("scans.employee"), check: t("scans.check"), conflict: t("scans.conflict"),
+  };
+}
 
 function getLang() {
   return currentLang;
@@ -4441,6 +4535,48 @@ function isBulinsWebFormEnabled() {
 function setBulinsWebFormEnabled(enabled) {
   try {
     localStorage.setItem(BULINS_WEB_FORM_KEY, enabled ? "1" : "0");
+    return true;
+  } catch (err) {
+    return false;
+  }
+}
+
+// Autonomous mode (admin only, Settings tab): the kiosk on the second monitor.
+// The main process keeps the real state (userData/autonomous-settings.json);
+// this localStorage copy is the quick mirror the dashboard and the kiosk page
+// read to know whether a scan belongs to the kiosk (see WorkPage.js).
+const AUTONOMOUS_MODE_KEY = "autonomousMode";
+const AUTONOMOUS_DISPLAY_KEY = "autonomousDisplay";
+function isAutonomousModeEnabled() {
+  try {
+    // Only an admin account runs the kiosk: a worker's session on the same
+    // computer never hands a scan to it (main enforces the same rule).
+    return (
+      getRole() === "1" &&
+      localStorage.getItem(AUTONOMOUS_MODE_KEY) === "1"
+    );
+  } catch (err) {
+    return false;
+  }
+}
+function setAutonomousModeEnabled(enabled) {
+  try {
+    localStorage.setItem(AUTONOMOUS_MODE_KEY, enabled ? "1" : "0");
+    return true;
+  } catch (err) {
+    return false;
+  }
+}
+function getAutonomousDisplayId() {
+  try {
+    return localStorage.getItem(AUTONOMOUS_DISPLAY_KEY) || "";
+  } catch (err) {
+    return "";
+  }
+}
+function setAutonomousDisplayId(displayId) {
+  try {
+    localStorage.setItem(AUTONOMOUS_DISPLAY_KEY, String(displayId || ""));
     return true;
   } catch (err) {
     return false;

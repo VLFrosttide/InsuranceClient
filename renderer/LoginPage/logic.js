@@ -514,6 +514,18 @@ async function doLogin() {
     localStorage.setItem("token", data.token || "");
     localStorage.setItem("username", data.username || "");
     localStorage.setItem("role", data.role || "");
+    // The kiosk runs only for an admin account: tell main the role at once, so a
+    // stale kiosk closes before the dashboard loads.
+    if (
+      window.bridge &&
+      typeof window.bridge.AutonomousSetAdmin === "function"
+    ) {
+      try {
+        await window.bridge.AutonomousSetAdmin(data.role === "1");
+      } catch (err) {
+        console.error("Failed to hand the signed-in role to main:", err);
+      }
+    }
     // The branch is selected at login and attached to every insurance the
     // worker creates (the add-insurance form no longer has a branch field).
     localStorage.setItem("branch", BranchInput ? BranchInput.value : "");

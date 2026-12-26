@@ -22,6 +22,7 @@
 // hand-off judges a value the same way (8 characters for a policy, 6 digits for
 // a blank).
 import { policyNumberLooksRight, blankNumberLooksRight } from "./pdfFields.js";
+import { visitPolicyPdf } from "./desktopPdfWatch.js";
 
 export function normalize(text) {
   return String(text || "").toLowerCase().replace(/\s+/g, " ").trim();
@@ -132,7 +133,7 @@ export function durationFromPeriod(value) {
 // number with). Re-exported here so the flow code has one import for the scrape
 // and the download classification.
 export function isPolicyPdfName(filename) {
-  return /^BG_02_\s*FI/i.test(String(filename || ""));
+  return visitPolicyPdf(filename);
 }
 
 function inputValue(input) {

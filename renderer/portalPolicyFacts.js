@@ -14,6 +14,13 @@
 // A classic renderer script (like requestInfo.js): the pages load it with a
 // <script> tag and the Node tests run the same file in a vm.
 
+function issuedNumbersConflict(record, pdf) {
+  if (pdf?.conflict) return true;
+  const clean = (value) => String(value || "").replace(/[\s.-]/g, "").toUpperCase();
+  return [["CarNumber", "carNumber"], ["PolicyNumber", "policyNumber"], ["BlancNumber", "blancNumber"]]
+    .some(([key, name]) => record?.[key] && pdf?.[name] && clean(record[key]) !== clean(pdf[name]));
+}
+
 function portalNormalize(text) {
   return String(text == null ? "" : text)
     .toLowerCase()
@@ -29,14 +36,15 @@ function portalDate(value) {
   const text = String(value == null ? "" : value).trim();
   if (!text) return "";
   const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
-  const parts = text.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
+  const parts = iso ? [text, iso[3], iso[2], iso[1]] : text.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
   if (!parts) return "";
   const pad = (n) => String(n).padStart(2, "0");
   const day = Number(parts[1]);
   const month = Number(parts[2]);
   if (day < 1 || day > 31 || month < 1 || month > 12) return "";
-  return `${parts[3]}-${pad(month)}-${pad(day)}`;
+  const result = `${parts[3]}-${pad(month)}-${pad(day)}`;
+  const date = new Date(`${result}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === result ? result : "";
 }
 
 function portalDaysBetween(startDate, endDate) {
@@ -149,6 +157,7 @@ function portalPolicyFacts(record) {
 
   const reasons = [];
   if (!startDate) reasons.push("start");
+  if (source.ContractEnd && !endDate) reasons.push("end");
   if (!durationOption) reasons.push("duration");
   if (!autoType) reasons.push("vehicle");
 

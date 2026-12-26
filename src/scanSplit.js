@@ -175,3 +175,225 @@ export function splitScan(image) {
     right: copyColumns(cut, W),
   };
 }
+
+// ---------------------------------------------------------------------------
+// The two panels cut cleanly off the page (for the panel reader)
+// ---------------------------------------------------------------------------
+// The certificate's OCR panels are the pages the panel reader was tuned on
+// (tools/scantrim.cjs): the outer blue border is measured on the page and cut
+// off (stopping `margin` px short of the innermost blue pixel so a cell printed
+// right against the border is not clipped), and the WHOLE middle spine band is
+// dropped, not just its centre. `splitScan` above cuts at the spine's centre and
+// keeps the outer border - that is the whole-page split the scan flow used
+// before; `panelCrops` produces the clean left/right panels the grid finder and
+// the field readers expect.
+const SIDE_SPANS_X = [
+  [0.1, 0.42],
+  [0.58, 0.9],
+];
+const SIDE_SPAN_Y = [0.1, 0.9];
+const SIDE_STEP = 2;
+const BORDER_START_MAX = 6;
+const BORDER_GAP = 2;
+const BORDER_MIN_SHARE = 0.5;
+const BORDER_OUTLIER = 8;
+const BORDER_MAX_DEPTH = 40;
+const KEEP_MIN_SHARE = 0.6;
+export const PANEL_MARGIN = -3;
+export const PANEL_SPINE_MARGIN = 2;
+
+// How deep the outer blue band runs on one sampled line of the picture, walking
+// in from that side's edge: the band must start within BORDER_START_MAX px and
+// is followed inward, bridging gaps up to BORDER_GAP px, to its innermost blue
+// pixel. The answer is how many px to cut off that line (0 when no band starts).
+function lineDepth(image, side, t, cap) {
+  const { width: W, height: H, data } = image;
+  let last = -1;
+  let gap = 0;
+  for (let d = 0; d < cap; d += 1) {
+    let x;
+    let y;
+    if (side === "left") {
+      x = d;
+      y = t;
+    } else if (side === "right") {
+      x = W - 1 - d;
+      y = t;
+    } else if (side === "top") {
+      x = t;
+      y = d;
+    } else {
+      x = t;
+      y = H - 1 - d;
+    }
+    if (isBlue(data, (y * W + x) * 4)) {
+      last = d;
+      gap = 0;
+    } else if (last < 0) {
+      if (d >= BORDER_START_MAX) break;
+    } else {
+      gap += 1;
+      if (gap > BORDER_GAP) break;
+    }
+  }
+  // Depth index d is blue, so the first clean pixel is at d + 1.
+  return last + 1;
+}
+
+// The outer blue border of one side of the page, measured over the middle of
+// that side (the corners and the middle spine are never sampled). `depth` is
+// how many px to cut off that side (0 when no border was found there).
+function sideBorder(image, side) {
+  const { width: W, height: H } = image;
+  const cap = Math.min(BORDER_MAX_DEPTH, Math.floor(Math.min(W, H) / 5));
+  const lines = [];
+  if (side === "left" || side === "right") {
+    const y0 = Math.floor(H * SIDE_SPAN_Y[0]);
+    const y1 = Math.ceil(H * SIDE_SPAN_Y[1]);
+    for (let y = y0; y < y1; y += SIDE_STEP) lines.push(y);
+  } else {
+    for (const [share0, share1] of SIDE_SPANS_X) {
+      const x0 = Math.floor(W * share0);
+      const x1 = Math.ceil(W * share1);
+      for (let x = x0; x < x1; x += SIDE_STEP) lines.push(x);
+    }
+  }
+  const depths = [];
+  for (const t of lines) {
+    const depth = lineDepth(image, side, t, cap);
+    if (depth > 0) depths.push(depth - 1);
+  }
+  const share = lines.length > 0 ? depths.length / lines.length : 0;
+  if (depths.length === 0 || share < BORDER_MIN_SHARE) {
+    return {
+      side: side,
+      found: false,
+      share: share,
+      lines: lines.length,
+      linesWithBand: depths.length,
+      median: 0,
+      max: 0,
+      depth: 0,
+    };
+  }
+  depths.sort((a, b) => a - b);
+  const median = depths[Math.floor((depths.length - 1) / 2)];
+  const max = depths[depths.length - 1];
+  const end = max <= median + BORDER_OUTLIER ? max : depths[Math.floor(0.9 * (depths.length - 1))];
+  return {
+    side: side,
+    found: true,
+    share: share,
+    lines: lines.length,
+    linesWithBand: depths.length,
+    median: median,
+    max: max,
+    depth: end + 1,
+  };
+}
+
+/** The border on all four sides of an upright page. */
+export function findPageBorder(image) {
+  return {
+    left: sideBorder(image, "left"),
+    top: sideBorder(image, "top"),
+    right: sideBorder(image, "right"),
+    bottom: sideBorder(image, "bottom"),
+  };
+}
+// The cut on one axis: the two borders plus the margin, kept inside what the
+// page can give up (at least KEEP_MIN_SHARE of the axis stays, and at least 10
+// px). A negative margin stops short of the innermost blue pixel.
+function panelCuts(depthBefore, depthAfter, size, margin) {
+  let before = depthBefore > 0 ? Math.max(0, depthBefore + margin) : 0;
+  let after = depthAfter > 0 ? Math.max(0, depthAfter + margin) : 0;
+  const min = size * KEEP_MIN_SHARE;
+  if (size - before - after < min && before + after > 0) {
+    const scale = Math.max(0, (size - min) / (before + after));
+    before = Math.floor(before * scale);
+    after = Math.floor(after * scale);
+  }
+  if (size - before - after < 10) return [0, 0];
+  return [before, after];
+}
+
+// Copies the box { x0, y0, x1, y1 } (x1/y1 exclusive) out of the picture.
+function cropBox(image, box) {
+  const { width: W, data } = image;
+  const width = box.x1 - box.x0;
+  const height = box.y1 - box.y0;
+  const out = new Uint8Array(width * height * 4);
+  for (let y = 0; y < height; y += 1) {
+    const from = ((box.y0 + y) * W + box.x0) * 4;
+    out.set(data.subarray(from, from + width * 4), y * width * 4);
+  }
+  return { width: width, height: height, data: out };
+}
+
+/**
+ * The two clean panels of an upright certificate page: the outer blue border
+ * cut off and the whole middle spine band dropped. Returns
+ *
+ *   { ok: true, cut, border, spine, leftBox, rightBox, left, right }
+ *
+ * or, when the page has no middle spine, `{ ok: false, reason, spine, border }`
+ * - a single-page document is not cut. `left`/`right` are BGRA pixel pictures
+ * ({ width, height, data }), ready for the panel grid finder and the OCR
+ * encoder; nothing is written to disk.
+ */
+export function panelCrops(
+  image,
+  { margin = PANEL_MARGIN, spineMargin = PANEL_SPINE_MARGIN } = {}
+) {
+  const { width: W, height: H, data } = image || {};
+  if (!W || !H || !data) {
+    throw new Error("panelCrops needs a picture: { width, height, data }");
+  }
+  const cutMargin = Number.isFinite(margin) ? Math.round(margin) : PANEL_MARGIN;
+  const gap = Number.isFinite(spineMargin) ? Math.round(spineMargin) : PANEL_SPINE_MARGIN;
+  const border = findPageBorder(image);
+  const spine = findMiddleSpine(image);
+  if (!spine.found) {
+    return {
+      ok: false,
+      reason: spine.reason || "no-spine",
+      border: border,
+      spine: spine,
+      left: null,
+      right: null,
+    };
+  }
+  const [cutLeft, cutRight] = panelCuts(border.left.depth, border.right.depth, W, cutMargin);
+  const [cutTop, cutBottom] = panelCuts(border.top.depth, border.bottom.depth, H, cutMargin);
+  // The whole spine band is dropped: the left panel ends `spineMargin` px
+  // before it, the right panel starts as far after it.
+  const leftBox = { x0: cutLeft, y0: cutTop, x1: spine.x0 - gap, y1: H - cutBottom };
+  const rightBox = { x0: spine.x1 + 1 + gap, y0: cutTop, x1: W - cutRight, y1: H - cutBottom };
+  if (
+    leftBox.x1 - leftBox.x0 < 10 ||
+    rightBox.x1 - rightBox.x0 < 10 ||
+    leftBox.y1 - leftBox.y0 < 10
+  ) {
+    return {
+      ok: false,
+      reason: "panels-too-small",
+      border: border,
+      spine: spine,
+      leftBox: leftBox,
+      rightBox: rightBox,
+      left: null,
+      right: null,
+    };
+  }
+  return {
+    ok: true,
+    reason: "",
+    cut: Math.round(spine.center),
+    border: border,
+    spine: spine,
+    leftBox: leftBox,
+    rightBox: rightBox,
+    left: cropBox(image, leftBox),
+    right: cropBox(image, rightBox),
+  };
+}

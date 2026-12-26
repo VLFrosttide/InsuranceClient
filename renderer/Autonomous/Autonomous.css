@@ -1,0 +1,511 @@
+/* The autonomous kiosk page (renderer/Autonomous/Autonomous.html).
+   Dark, calm and large: the customer stands at the touch screen with their
+   vehicle document. The colours come from the app's own tokens (app.css). */
+html,
+body.kiosk-body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#Kiosk {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* A broad, soft glow behind the screen (and behind the login form). The
+     colour fades to ITSELF at zero alpha - not the `transparent` keyword,
+     which is black at zero alpha and drags the hue towards grey - through
+     eased stops (a quadratic falloff: 0.20 -> 0.14 -> 0.087 -> 0.046 -> ...)
+     over a large ellipse that spans the screen, so the transition spreads
+     smoothly with no visible bands and no abrupt end. */
+  background:
+    radial-gradient(
+      135% 100% at 50% -12%,
+      rgba(79, 140, 255, 0.2) 0%,
+      rgba(79, 140, 255, 0.141) 16%,
+      rgba(79, 140, 255, 0.087) 34%,
+      rgba(79, 140, 255, 0.046) 52%,
+      rgba(79, 140, 255, 0.018) 70%,
+      rgba(79, 140, 255, 0.004) 86%,
+      rgba(79, 140, 255, 0) 100%
+    ),
+    var(--bg);
+  padding: 32px;
+  box-sizing: border-box;
+}
+
+.kiosk-screen {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 22px;
+  max-width: 1100px;
+  width: 100%;
+}
+.kiosk-screen.hidden {
+  display: none;
+}
+
+.kiosk-title {
+  margin: 0;
+  font-size: clamp(30px, 4.4vw, 56px);
+  line-height: 1.2;
+  font-weight: 800;
+  letter-spacing: 0.2px;
+}
+.kiosk-hint {
+  margin: 0;
+  font-size: clamp(18px, 2.2vw, 28px);
+  line-height: 1.35;
+  color: var(--muted);
+  max-width: 900px;
+}
+.kiosk-hint:empty {
+  display: none;
+}
+.kiosk-brand {
+  margin: 18px 0 0;
+  font-size: 16px;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  color: var(--muted);
+  opacity: 0.75;
+}
+
+/* Idle: a document with a scanning beam moving over it. */
+.kiosk-scan-icon {
+  position: relative;
+  width: 190px;
+  height: 230px;
+  border-radius: 16px;
+  border: 4px solid var(--panel-border);
+  background: var(--panel);
+  overflow: hidden;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
+}
+.kiosk-scan-doc {
+  position: absolute;
+  inset: 28px 24px;
+  border-radius: 8px;
+  background: var(--bg-soft);
+}
+.kiosk-scan-doc::before,
+.kiosk-scan-doc::after {
+  content: "";
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  height: 10px;
+  border-radius: 6px;
+  background: var(--panel-border);
+}
+.kiosk-scan-doc::before {
+  top: 24px;
+}
+.kiosk-scan-doc::after {
+  top: 52px;
+  right: 54px;
+}
+.kiosk-scan-beam {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 5px;
+  top: 10%;
+  background: var(--accent);
+  box-shadow: 0 0 22px 7px rgba(79, 140, 255, 0.6);
+  animation: kiosk-scan-beam 2.1s ease-in-out infinite;
+}
+@keyframes kiosk-scan-beam {
+  0% {
+    top: 10%;
+  }
+  50% {
+    top: 86%;
+  }
+  100% {
+    top: 10%;
+  }
+}
+
+/* Processing: a ring spinner. */
+.kiosk-spinner {
+  width: 92px;
+  height: 92px;
+  border-radius: 50%;
+  border: 8px solid var(--panel-border);
+  border-top-color: var(--accent);
+  animation: kiosk-spin 0.9s linear infinite;
+}
+@keyframes kiosk-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Done: a green tick in a ring. */
+.kiosk-done-icon {
+  width: 120px;
+  height: 120px;
+  border-radius: 50%;
+  border: 6px solid var(--success);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 62px;
+  font-weight: 800;
+  color: var(--success);
+  animation: kiosk-pop 320ms ease-out;
+}
+/* Error: a warning mark in a ring. */
+.kiosk-error-icon {
+  width: 120px;
+  height: 120px;
+  border-radius: 50%;
+  border: 6px solid var(--warning);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 62px;
+  font-weight: 800;
+  color: var(--warning);
+  animation: kiosk-pop 320ms ease-out;
+}
+@keyframes kiosk-pop {
+  0% {
+    transform: scale(0.7);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+[data-state="done"] .kiosk-title {
+  color: var(--success);
+}
+[data-state="error"] .kiosk-title {
+  color: var(--warning);
+}
+/* The kiosk login screen: the kiosk's own Bulins login, entered once on this
+   screen and kept (in main) until it is deleted in Settings. Small enough to
+   scroll on a low screen when the on-screen keyboard opens. */
+#Kiosk[data-state="login"] {
+  overflow-y: auto;
+  align-items: center;
+}
+.kiosk-login-card {
+  width: min(780px, 94vw);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 18px;
+  padding: 24px 28px;
+  text-align: left;
+  box-sizing: border-box;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
+}
+.kiosk-login-lock {
+  width: 52px;
+  height: 52px;
+  fill: var(--accent);
+  align-self: center;
+}
+.kiosk-login-card .kiosk-title {
+  font-size: clamp(24px, 3vw, 36px);
+  text-align: center;
+}
+.kiosk-login-card .kiosk-hint {
+  font-size: 17px;
+  text-align: center;
+}
+.kiosk-login-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 15px;
+  color: var(--muted);
+}
+.kiosk-login-field input {
+  min-height: 56px;
+  font-size: 22px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: #1b2029;
+  color: var(--text);
+  border: 1px solid var(--panel-border);
+  box-sizing: border-box;
+  width: 100%;
+}
+.kiosk-login-field input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(79, 140, 255, 0.25);
+}
+.kiosk-login-error {
+  min-height: 22px;
+  font-size: 16px;
+  color: #ffb4af;
+}
+.kiosk-login-button {
+  min-height: 64px;
+  font-size: 22px;
+  font-weight: 700;
+  border-radius: 14px;
+  background: var(--accent);
+  color: #fff;
+  border: none;
+  cursor: pointer;
+}
+.kiosk-login-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.kiosk-login-keys {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+.kiosk-login-keys.hidden {
+  display: none;
+}
+.kiosk-login-row {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+}
+.kiosk-login-key {
+  flex: 1;
+  max-width: 92px;
+  min-height: 52px;
+  border-radius: 10px;
+  border: 1px solid var(--panel-border);
+  background: var(--bg-soft);
+  color: var(--text);
+  font-size: 21px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.kiosk-login-key:active {
+  background: var(--panel-border);
+}
+.kiosk-login-key.wide {
+  flex: 2;
+  max-width: none;
+  font-size: 16px;
+}
+.kiosk-login-key.accent {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+
+/* The landing page: language + country chosen before the scan screen. The
+   country list is its own scroll area inside the panel; the whole landing
+   fits the screen without the page itself scrolling. */
+#Kiosk[data-state="start"] {
+  align-items: stretch;
+}
+#StartScreen {
+  align-self: center;
+  height: 100%;
+  max-height: 100%;
+  min-height: 0;
+  align-items: stretch;
+  justify-content: center;
+  gap: 16px;
+  max-width: 1180px;
+  margin: 0 auto;
+}
+.kiosk-start-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.kiosk-start-head .kiosk-title {
+  font-size: clamp(26px, 3.4vw, 44px);
+}
+.kiosk-start-head .kiosk-hint {
+  font-size: clamp(16px, 1.8vw, 22px);
+  max-width: none;
+}
+.kiosk-start-grid {
+  display: grid;
+  grid-template-columns: minmax(220px, 0.9fr) minmax(0, 1.7fr);
+  gap: 20px;
+  flex: 1;
+  min-height: 0;
+  text-align: left;
+}
+.kiosk-start-lang,
+.kiosk-start-country {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 18px;
+  padding: 18px 20px;
+  box-sizing: border-box;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
+}
+.kiosk-start-label {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.kiosk-start-hint {
+  margin: 0;
+  font-size: 15px;
+  color: var(--muted);
+}
+.kiosk-lang-btn {
+  min-height: 76px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 18px;
+  font-size: 24px;
+  font-weight: 700;
+  border-radius: 14px;
+  border: 2px solid var(--panel-border);
+  background: var(--bg-soft);
+  color: var(--text);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.kiosk-lang-btn.selected {
+  border-color: var(--accent);
+  background: rgba(79, 140, 255, 0.16);
+}
+.kiosk-country-flag {
+  width: 38px;
+  height: 28px;
+  object-fit: cover;
+  border-radius: 4px;
+  border: 1px solid var(--panel-border);
+  flex: 0 0 auto;
+}
+.kiosk-country-search-row {
+  display: flex;
+  gap: 10px;
+}
+.kiosk-country-clear {
+  flex: 0 0 54px;
+  min-height: 54px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  border: 1px solid var(--panel-border);
+  background: var(--bg-soft);
+  color: var(--text);
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  padding: 0;
+}
+.kiosk-country-clear:active {
+  background: var(--panel-border);
+}
+.kiosk-country-search {
+  flex: 1;
+  min-width: 0;
+  min-height: 54px;
+  font-size: 20px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: #1b2029;
+  color: var(--text);
+  border: 1px solid var(--panel-border);
+  outline: none;
+  box-sizing: border-box;
+}
+.kiosk-country-search:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(79, 140, 255, 0.25);
+}
+.kiosk-country-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 4px;
+}
+.kiosk-country-item {
+  flex: 0 0 auto;
+  min-height: 54px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--panel-border);
+  background: var(--bg-soft);
+  color: var(--text);
+  font-size: 19px;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.kiosk-country-item:active {
+  background: var(--panel-border);
+}
+.kiosk-country-item.selected {
+  border-color: var(--accent);
+  background: rgba(79, 140, 255, 0.16);
+}
+.kiosk-country-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kiosk-country-empty {
+  padding: 14px;
+  font-size: 17px;
+  color: var(--muted);
+  text-align: center;
+}
+.kiosk-start-button {
+  min-height: 68px;
+  font-size: 24px;
+  font-weight: 700;
+  border-radius: 14px;
+  background: var(--accent);
+  color: #fff;
+  border: none;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.kiosk-start-button:active {
+  transform: scale(0.99);
+}
+#StartScreen .kiosk-brand {
+  margin: 0;
+}
+

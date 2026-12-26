@@ -104,7 +104,7 @@ setTimeout(() => {
 }, 30000).unref();
 
 (async () => {
-  const { findMiddleSpine, splitScan } = await import(
+  const { findMiddleSpine, splitScan, panelCrops } = await import(
     pathToFileURL(path.join(ROOT, "src", "scanSplit.js")).href
   );
 
@@ -187,6 +187,44 @@ setTimeout(() => {
     let threw = false;
     try {
       splitScan(null);
+    } catch {
+      threw = true;
+    }
+    ok(threw, "a missing picture must throw");
+  });
+
+  await check("panelCrops cuts the border and drops the whole spine band", async () => {
+    const page = certificatePage({ spine: [200, 225] });
+    const crops = panelCrops(page);
+    eq(crops.ok, true, "panels cut");
+    eq(crops.leftBox, { x0: 7, y0: 7, x1: 198, y1: 313 }, "left box");
+    eq(crops.rightBox, { x0: 227, y0: 7, x1: 473, y1: 313 }, "right box");
+    eq([crops.left.width, crops.left.height], [191, 306], "left panel size");
+    eq([crops.right.width, crops.right.height], [246, 306], "right panel size");
+    // The kept sliver of the outer border stays at the panel's own edge...
+    eq(pixel(crops.left, 0, 150), BLUE, "a thin sliver of the border is kept");
+    eq(pixel(crops.left, 3, 150), PAPER, "the page itself starts after the border");
+    // ...and the whole spine band is gone: the last left column is before it
+    // and the first right column is after it, both paper.
+    eq(pixel(crops.left, crops.left.width - 1, 150), PAPER, "left ends before the spine");
+    eq(pixel(crops.right, 0, 150), PAPER, "right starts after the spine");
+    // The panels map back to the page pixels they were copied from.
+    eq(pixel(crops.left, 10, 10), pixel(page, 7 + 10, 7 + 10), "left pixel mapping");
+    eq(pixel(crops.right, 10, 10), pixel(page, 227 + 10, 7 + 10), "right pixel mapping");
+  });
+
+  await check("panelCrops does not cut a page with no middle spine", async () => {
+    const page = certificatePage({ spine: null });
+    const crops = panelCrops(page);
+    eq(crops.ok, false, "must not cut");
+    eq(crops.reason, "no-spine", "reason");
+    ok(crops.left === null && crops.right === null, "no panels made");
+  });
+
+  await check("panelCrops needs a picture", async () => {
+    let threw = false;
+    try {
+      panelCrops(null);
     } catch {
       threw = true;
     }

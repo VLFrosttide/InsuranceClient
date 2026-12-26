@@ -127,30 +127,38 @@ no-spine case and the rejected bands on synthetic pages.
 
 - `src/main.js` holds `PrepareScanPicture(file)`: it decodes the picture with
   `nativeImage`, runs `analyzeScan` + `orientScan` and encodes the crop with
-  `nativeImage.toJPEG(92)` **in memory**. Nothing is written: the bytes go to
-  the OCR engine over the child's stdin (`src/scans.js` `recognizeFile(file,
-  { image })` → PowerShell `SCAN_OCR_INLINE` → `InMemoryRandomAccessStream` →
-  `BitmapDecoder`), and the same base64 is what the scan window shows beside the
-  app. The scan's own file stays on the Desktop and is deleted, as before, only
-  when the policy it produced is saved.
-- `PrepareScanPicture` splits the upright crop at the spine (`splitScan`) and
-  encodes the two panels (`images: [left, right]`, `sections: ["left",
-  "right"]`). `recognizeFile(file, { images, sections })` sends all pictures as
-  base64 lines over one PowerShell child's stdin, reads one page per picture
-  and tags each page with its section. A picture with no spine comes back with
-  no `images` and is read as one page. `image` / `base64` stay the whole upright
-  page for the scan window. `scanRecord` merges both pages and keeps the
-  `section` on every row and hint entry, ready for mapping values to the form
-  by panel later.
-- When the QR cannot be read (or the QR check fails), `PrepareScanPicture` asks
-  the OCR engine to read both ways up and keeps the one that finds the
+  `nativeImage.toJPEG(92)` **in memory**. After the final orientation decision
+  the viewer gets the whole trimmed colour certificate, spine included. If trim
+  cuts too much, it gets the upright crop. The viewer uses a temporary file
+  cleaned on close or the next startup. OCR panel bytes stay in memory.
+- `PrepareScanPicture` cuts the upright crop into its two clean panels with
+  `panelCrops(fixed)` (`src/scanSplit.js`): the outer blue border is measured
+  and cut (margin -3) and the **whole** spine band is dropped - the panels the
+  grid finder and the field readers (`src/scanPanels.js`, see `scan-fields.md`)
+  were tuned on. Each panel is read in one 5x greyscale pass; the words are
+  placed into the printed grids by their rectangles.
+- The word rectangles come back in the scaled picture: `engineScale` in
+  `src/scanPanels.js` matches what the PowerShell `Read-Frame` does (a page under
+  2000 px per long side is doubled, one over `MaxImageDimension` is scaled down),
+  so a 5x panel (~1900x2700) is read at 5x its own pixels.
+- When the QR cannot be read (or the QR check fails), `PrepareScanPicture` lets
+  the OCR engine decide the way up on the left panel: the same 5x pass is made
+  for both orientations in one child process and the one that finds the
   certificate's printed words (`scanWordHits`, the same vocabulary as the vote
-  in `tools/scanfix.cjs`). That is an extra OCR pass only for those scans.
-- `ScanWatcher` (`src/scans.js`) takes an injected `prepare` hook: it straightens
-  first, hands the prepared picture to `recognize(file, prepared)`, and the scan
-  it passes on carries `oriented` (what was done) and `picture` (the base64 crop
-  for the scan window). A `prepare` that throws or returns null leaves the scan
-  read as it always was; main logs the straightening to `logs/scans.log`.
+  in `tools/scanfix.cjs`) wins; that page is kept and not read again. A picture
+  with no spine (a single-page document) keeps the whole-page read and the old
+  label mapping.
+- `ScanWatcher` (`src/scans.js`) takes an injected `prepare` hook: it hands the
+  prepared panels to `recognize(file, prepared)`, and uses the pages the prepare
+  hook read when it made them itself (`prepared.pages`). A `prepare` that throws
+  or returns null leaves the scan read as it always was; main logs the
+  straightening and the panel grids to `logs/scans.log`.
 - PDFs and TIFFs are skipped: they are flatbed scans and copies, already upright.
 - The QR payload (`qrText` in the plan, e.g. `HE826925-59AJB847-50170510830`)
   is free to use later as the certificate's own reference.
+
+## Reading the panels
+
+The fields each panel gives the form - which row and cell of the left (vehicle)
+panel fills which Bulgarian input - and the cell-by-cell reader
+(`tools/scanleft.cjs`) are recorded in `docs/scan-fields.md`.

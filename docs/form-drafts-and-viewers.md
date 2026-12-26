@@ -148,5 +148,5 @@ marks to it. It belongs to the visit: main opens it the moment the Bulins site
 opens and closes it when the visit ends - the form never pops it up by itself.
 Its right-click menu has one item, **Copy**, enabled only when text
 is selected; it never copies the whole title/body for you. A walk-in has no such
-window: its info panel stays on the portal page, folded unless the insurance
-started from a scan.
+window: the manual walk-in has a folded panel. A scanned walk-in instead shows
+compact controls, markers by the fields and the certificate in its own window.

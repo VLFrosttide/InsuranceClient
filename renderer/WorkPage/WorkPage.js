@@ -2049,12 +2049,23 @@ function setupBulinsHandlers() {
     const mode = context.mode || "walkin";
     console.log("[Bulins] web form closed:", mode);
 
+    // An autonomous (kiosk) visit is owned by the kiosk window: it shows its own
+    // Done / error screens and writes the auto-save hand-off itself.
+    if (context.autonomous === true) return;
+
     // The email flow runs entirely in the form page under the view: it listens
     // for the same event and must not have its claim released here.
     if (mode === "email") return;
 
     if (mode === "walkin" && !bulinsOpenedWalkIn) return; // not our view
     bulinsOpenedWalkIn = false;
+    if (context.cancelled) {
+      for (const key of ["bulinsVisitId", "bulinsPrefill", "autoSaveInsurance", "pendingScanFile", "desktopPdfWatchSinceMs"]) {
+        localStorage.removeItem(key);
+      }
+      clearWalkInDraft();
+      return;
+    }
 
     // A request's lease belongs to the form under the view (it renews it from
     // the moment it loads), so a dashboard-opened request view never gives it
@@ -2065,6 +2076,11 @@ function setupBulinsHandlers() {
     // the result page wins over the paper it was made from.
     const prefill = {
       fields: { ...(context.fields || {}), ...(context.record || {}) },
+      portalRecord: context.record || {},
+      scanFields: context.scanFields || context.fields,
+      scanId: context.scanId,
+      conflicts: context.conflicts,
+      translations: context.translations,
       suspicious: Array.isArray(context.suspicious) ? context.suspicious : [],
       // The office's own non-Turk tick from the portal's client page.
       nonTurk: context.nonTurk === true,
@@ -2088,13 +2104,8 @@ function setupBulinsHandlers() {
       } else {
         localStorage.removeItem("autoSaveInsurance");
       }
-      // The form starts the Desktop watcher when it loads, with the moment the
-      // flow STARTED (the click, the scan) as the lower bound for "this
-      // policy's PDFs". Those PDFs were downloaded DURING the portal visit -
-      // before this close - so overwriting that moment with "now" would make
-      // them look like older Desktop files: the watcher would ignore them and
-      // the form would never get the policy / blanc / car number out of them.
-      // Only a flow that never stored a moment falls back to this one.
+      // Preserve visit start time for diagnostics. Desktop downloads are
+      // identified by visit and file signature, not by this timestamp.
       if (!localStorage.getItem("desktopPdfWatchSinceMs")) {
         localStorage.setItem("desktopPdfWatchSinceMs", String(Date.now()));
       }
@@ -2349,6 +2360,7 @@ function requestBulinsValues(request) {
 // The injected panel's own words, in the worker's language.
 function bulinsLabels() {
   return {
+    ...scanControlLabels(),
     title: t("bulinsScan.title"),
     requestTitle: t("bulinsScan.requestTitle"),
     infoTitle: t("bulinsScan.infoTitle"),
@@ -2381,9 +2393,8 @@ function bulinsLabels() {
 // Scans folder: a picture of a document starts a walk-in form
 // ---------------------------------------------------------------------------
 // The main process reads every scan with OCR and keeps it until this dashboard
-// takes it. A scan that arrives while the worker is free opens by itself; one
-// that arrives while a form is up waits, and is asked about when the dashboard is
-// back - the worker is never pulled out of what they are doing.
+// claims it. A scan that arrives while the worker is free opens by itself; one
+// that arrives while a form is up waits until the dashboard is available.
 
 async function bulinsViewIsOpen() {
   if (!window.bridge || typeof window.bridge.BulinsGetState !== "function") {
@@ -2418,9 +2429,12 @@ function openScannedFormWithoutBulins(scan) {
     localStorage.removeItem("pendingEmail");
     localStorage.removeItem("pendingRequest");
     clearWalkInDraft();
+    localStorage.removeItem("autoSaveInsurance");
     localStorage.setItem(
       "bulinsPrefill",
-      JSON.stringify({ fields: scan.fields || {}, suspicious: scan.suspicious || [] })
+      JSON.stringify({ fields: scan.fields || {}, suspicious: scan.suspicious || [], scanId: scan.id,
+        translations: scan.translations, conflicts: scan.conflicts, issued: scan.state === "issued",
+        nonTurk: scan.nonTurk, paymentType: scan.paymentType, recovery: scan.state === "issued" })
     );
     if (scan.file) localStorage.setItem("pendingScanFile", String(scan.file));
     localStorage.setItem("desktopPdfWatchSinceMs", String(Date.now()));
@@ -2434,16 +2448,15 @@ function openScannedFormWithoutBulins(scan) {
 // the scan then stays in the main process's queue.
 async function startScannedWalkIn(scan) {
   if (!scan || !scan.file) return false;
-  if (await bulinsViewIsOpen()) return false;
+  if (bulinsOpenedWalkIn || await bulinsViewIsOpen()) return false;
+  const visitId = scan.visitId || newWalkInVisitId();
+  if (!await touchPendingScan(scan, visitId)) return false;
+  localStorage.setItem("bulinsVisitId", visitId);
 
-  if (!bulinsWebFormEnabled()) {
+  if (!bulinsWebFormEnabled() || scan.state === "issued") {
     openScannedFormWithoutBulins(scan);
     return true;
   }
-
-  // Keep the queued scan alive while the form is open: if the walk-in is
-  // abandoned it is offered again (it is removed only when the policy is saved).
-  await touchPendingScan(scan);
 
   try {
     localStorage.removeItem("pendingEmail");
@@ -2462,7 +2475,6 @@ async function startScannedWalkIn(scan) {
   // Set before the call: the view can be closed the moment it opens, and the
   // close event is what hands the flow to the form (setupBulinsHandlers).
   bulinsOpenedWalkIn = true;
-  const visitId = storeWalkInVisitId();
   // Priced in the background for the saved-page banner.
   const pricingPromise = loadWalkInPricing();
   let started = null;
@@ -2476,7 +2488,8 @@ async function startScannedWalkIn(scan) {
       scanId: scan.id || "",
       fields: scan.fields || {},
       suspicious: scan.suspicious || [],
-      hint: scan.hint || [],
+      translations: scan.translations,
+      conflicts: scan.conflicts,
       scanFile: scan.file,
       labels: bulinsLabels(),
     });
@@ -2497,43 +2510,25 @@ async function startScannedWalkIn(scan) {
     toast(`${t("errorPrefix")}: ${message}`, "error");
     // The portal is not available, but the scan already holds every value the
     // form needs: open the in-app form exactly like the button flow does. The
-    // scan stays queued until its policy is saved (DeleteScanFile removes it).
+    // scan stays claimed until it is cancelled or handed off to the outbox.
     openScannedFormWithoutBulins(scan);
     return true;
   }
   return true;
 }
 
-async function touchPendingScan(scan) {
+async function touchPendingScan(scan, visitId) {
   if (!scan || !scan.id) return;
   try {
     if (typeof window.bridge.ScansTouchPending === "function") {
-      await window.bridge.ScansTouchPending(scan.id);
+      const claim = await window.bridge.ScansTouchPending(scan.id, {
+        visitId, username: getUsername(), branch: localStorage.getItem("branch") || "",
+        recover: scan.state === "issued",
+      });
+      return claim && claim.ok;
     }
   } catch (err) {
     console.warn("[Scans] Could not mark the scan as being worked on:", err);
-  }
-}
-
-async function takePendingScan(scan) {
-  if (!scan || !scan.id) return;
-  try {
-    if (typeof window.bridge.ScansTakePending === "function") {
-      await window.bridge.ScansTakePending(scan.id);
-    }
-  } catch (err) {
-    console.warn("[Scans] Could not take the queued scan:", err);
-  }
-}
-
-async function dismissPendingScan(scan) {
-  if (!scan || !scan.id) return;
-  try {
-    if (typeof window.bridge.ScansDismissPending === "function") {
-      await window.bridge.ScansDismissPending(scan.id);
-    }
-  } catch (err) {
-    console.warn("[Scans] Could not dismiss the queued scan:", err);
   }
 }
 
@@ -2542,6 +2537,9 @@ async function dismissPendingScan(scan) {
 // is saved, so an abandoned walk-in is not lost.
 async function handleScanCaptured(scan) {
   if (!scan || !scan.file) return;
+  // While the admin's Autonomous mode is on, the scan belongs to the kiosk
+  // window (main sends it there instead): the dashboard must not open a form.
+  if (isAutonomousModeEnabled()) return;
   if (bulinsScanPromptBusy) return;
   bulinsScanPromptBusy = true;
   try {
@@ -2562,6 +2560,7 @@ async function handleScanCaptured(scan) {
 // gone.
 async function askPendingScans() {
   if (!window.bridge || typeof window.bridge.ScansListPending !== "function") return;
+  if (isAutonomousModeEnabled()) return; // the kiosk takes the scans while the mode is on
   if (bulinsScanPromptBusy) return;
 
   let scans = [];
@@ -2572,7 +2571,7 @@ async function askPendingScans() {
     return;
   }
   if (!Array.isArray(scans) || scans.length === 0) return;
-  if (await bulinsViewIsOpen()) return; // retried by the scan poller
+  if (await bulinsViewIsOpen() || bulinsScanPromptBusy) return; // retried by the scan poller
 
   const next = scans[0];
   const plate = next.fields && next.fields.CarNumber ? next.fields.CarNumber : "";
@@ -2600,9 +2599,11 @@ function setupScanPoller() {
 }
 
 function setupScanHandlers() {
+  window.bridge?.OnScanRecoveryChanged?.(() => renderHeader());
   if (!window.bridge) return;
   if (typeof window.bridge.OnScanCaptured === "function") {
     window.bridge.OnScanCaptured((scan) => {
+      if (isAutonomousModeEnabled()) return;
       void handleScanCaptured(scan);
     });
   }
@@ -5215,6 +5216,10 @@ function openInsuranceEditor(insurance, onDone) {
         { label: "TRY", value: "TRY" },
       ],
       value: insurance.CurrencyType || "EUR",
+      // The currency is the employee's to choose on a walk-in only. An email
+      // (broker-paid) policy carries its broker's currency, so a worker cannot
+      // change it (an admin may still correct it).
+      disabled: isEmailPolicy && userRole !== "1",
     },
     // Duration, vehicle type and currency are dropdowns: changing any of them
     // recalculates the price from the tariffs (see wireEditPriceRecalc), and
@@ -21672,7 +21677,227 @@ function settingsView() {
   );
   passwordCard.appendChild(passwordForm);
 
-  Content.replaceChildren(heading, card, passwordCard);
+  // Autonomous mode: admins only. The kiosk that runs a walk-in insurance on a
+  // second monitor by itself (see docs/autonomous-mode.md).
+  const cards = [card, passwordCard];
+  if (userRole === "1") cards.push(autonomousSettingsCard());
+
+  Content.replaceChildren(heading, ...cards);
+}
+
+// The admin-only Autonomous mode card: the switch and the monitor picker. The
+// main process owns the real state (userData/autonomous-settings.json) and the
+// kiosk window; changing either here reaches it over IPC, and the localStorage
+// copy (common.js) mirrors it for the scan routing.
+function autonomousSettingsCard() {
+  const card = el("section", null, { class: "settings-card" });
+  card.appendChild(el("h3", t("settings.autonomous")));
+
+  const row = el("div", null, { class: "settings-row" });
+  const toggle = checkboxToggle(t("autonomous.toggle"), isAutonomousModeEnabled());
+  toggle.classList.add("settings-toggle");
+  toggle.title = t("autonomous.toggleHint");
+  const state = el("span", "", { class: "settings-state" });
+  const syncState = () => {
+    const on = isAutonomousModeEnabled();
+    toggle.input.checked = on;
+    state.textContent = t(on ? "autonomous.on" : "autonomous.off");
+    state.classList.toggle("is-off", !on);
+  };
+  syncState();
+  toggle.input.addEventListener("change", async () => {
+    const on = toggle.input.checked;
+    setAutonomousModeEnabled(on);
+    syncState();
+    try {
+      if (window.bridge && typeof window.bridge.AutonomousSetEnabled === "function") {
+        await window.bridge.AutonomousSetEnabled(on);
+      }
+    } catch (err) {
+      console.warn("[Autonomous] Could not change the mode:", err);
+    }
+    toast(t(on ? "autonomous.savedOn" : "autonomous.savedOff"), "success");
+  });
+  row.append(toggle, state);
+  card.appendChild(row);
+  card.appendChild(el("p", t("settings.autonomousHint"), { class: "muted" }));
+
+  // The monitor picker: "Automatic" plus every screen the main process lists.
+  const wantedDisplay = getAutonomousDisplayId() || "";
+  const pickRow = el("div", null, { class: "settings-row settings-autonomous-display" });
+  const pick = el("select", null, { class: "settings-select" });
+  pick.setAttribute("aria-label", t("settings.autonomousDisplay"));
+  pick.appendChild(
+    el("option", t("settings.autonomousDisplayAuto"), { value: "" })
+  );
+  pick.value = wantedDisplay;
+  pickRow.appendChild(
+    el("label", t("settings.autonomousDisplay"), { class: "settings-label" })
+  );
+  pickRow.appendChild(pick);
+  card.appendChild(pickRow);
+  card.appendChild(el("p", t("settings.autonomousDisplayHint"), { class: "muted" }));
+
+  pick.addEventListener("change", async () => {
+    const value = pick.value || "";
+    setAutonomousDisplayId(value);
+    try {
+      if (window.bridge && typeof window.bridge.AutonomousSetDisplay === "function") {
+        await window.bridge.AutonomousSetDisplay(value);
+      }
+    } catch (err) {
+      console.warn("[Autonomous] Could not change the screen:", err);
+    }
+    toast(t("settings.autonomousDisplaySaved"), "success");
+  });
+
+  if (window.bridge && typeof window.bridge.AutonomousDisplays === "function") {
+    window.bridge
+      .AutonomousDisplays()
+      .then((displays) => {
+        if (!Array.isArray(displays)) return;
+        for (const display of displays) {
+          if (!display || display.id == null) continue;
+          pick.appendChild(
+            el("option", String(display.label || display.id), {
+              value: String(display.id),
+            })
+          );
+        }
+        // The chosen screen may be gone: the picker then shows Automatic,
+        // which is what the main process falls back to as well.
+        const has = Array.from(pick.options || []).some((o) => o.value === wantedDisplay);
+        pick.value = wantedDisplay && has ? wantedDisplay : "";
+      })
+      .catch((err) => console.warn("[Autonomous] Could not list the screens:", err));
+  }
+
+  // The kiosk's own Bulins login: shown here, deleted here. The login itself is
+  // entered on the kiosk's screen the first time the kiosk needs it (or after
+  // this delete); deleting it makes the kiosk ask again.
+  card.appendChild(el("h3", t("settings.autonomousCredentials")));
+  const credRow = el("div", null, { class: "settings-row settings-autonomous-creds" });
+  const credState = el("span", "settings-state", "");
+  const deleteCred = el("button", t("autonomous.credentialsDelete"), {
+    class: "secondary small",
+    type: "button",
+  });
+  credRow.append(credState, deleteCred);
+  card.appendChild(credRow);
+  card.appendChild(
+    el("p", t("settings.autonomousCredentialsHint"), { class: "muted" })
+  );
+  const refreshCredState = async () => {
+    if (
+      !window.bridge ||
+      typeof window.bridge.AutonomousCredentialsStatus !== "function"
+    ) {
+      credState.textContent = t("autonomous.credentialsNone");
+      credState.classList.add("is-off");
+      deleteCred.hidden = true;
+      deleteCred.disabled = true;
+      return;
+    }
+    try {
+      const status = await window.bridge.AutonomousCredentialsStatus();
+      const saved = Boolean(status && status.saved);
+      credState.textContent = saved
+        ? t("autonomous.credentialsSaved").replace("{user}", status.username || "")
+        : t("autonomous.credentialsNone");
+      credState.classList.toggle("is-off", !saved);
+      deleteCred.hidden = !saved;
+      deleteCred.disabled = !saved;
+    } catch (err) {
+      console.warn("[Autonomous] Could not read the kiosk login:", err);
+    }
+  };
+  void refreshCredState();
+  deleteCred.addEventListener("click", async () => {
+    try {
+      if (
+        window.bridge &&
+        typeof window.bridge.AutonomousCredentialsDelete === "function"
+      ) {
+        await window.bridge.AutonomousCredentialsDelete();
+      }
+      toast(t("autonomous.credentialsDeleted"), "success");
+    } catch (err) {
+      console.warn("[Autonomous] Could not delete the kiosk login:", err);
+    }
+    await refreshCredState();
+  });
+  return card;
+}
+
+// Keep the localStorage mirror of the admin's Autonomous mode in step with the
+// main process (which owns the kiosk window and its settings file) and re-open
+// the kiosk when the mode was left on from the last run. Closing the kiosk
+// turns the mode off in main, which pushes AutonomousSettingsChanged here so
+// the Settings switch follows. Only an admin account runs the kiosk: main is
+// told the role first, so a worker's dashboard closes any kiosk left open.
+async function syncAutonomousMode() {
+  if (userRole !== "1") {
+    // Autonomous mode is the admin's: a worker's dashboard never hands scans to
+    // a kiosk, whatever the computer's settings file says. The Settings tab
+    // hides the card for workers (see settingsView).
+    setAutonomousModeEnabled(false);
+    if (
+      window.bridge &&
+      typeof window.bridge.AutonomousSetAdmin === "function"
+    ) {
+      try {
+        await window.bridge.AutonomousSetAdmin(false);
+      } catch (err) {
+        console.warn("[Autonomous] Could not tell main the account role:", err);
+      }
+    }
+    return;
+  }
+  if (!window.bridge || typeof window.bridge.AutonomousGetSettings !== "function") {
+    return;
+  }
+  // Tell main this is an admin session before the kiosk is re-opened below.
+  if (
+    window.bridge &&
+    typeof window.bridge.AutonomousSetAdmin === "function"
+  ) {
+    try {
+      await window.bridge.AutonomousSetAdmin(true);
+    } catch (err) {
+      console.warn("[Autonomous] Could not tell main the account role:", err);
+    }
+  }
+  try {
+    const state = await window.bridge.AutonomousGetSettings();
+    if (state && typeof state === "object") {
+      setAutonomousModeEnabled(state.enabled === true);
+      setAutonomousDisplayId(state.displayId || "");
+      if (
+        state.enabled === true &&
+        typeof window.bridge.AutonomousEnsure === "function"
+      ) {
+        await window.bridge.AutonomousEnsure();
+      }
+    }
+  } catch (err) {
+    console.warn("[Autonomous] Could not read the mode's state:", err);
+  }
+  if (typeof window.bridge.OnAutonomousSettings === "function") {
+    window.bridge.OnAutonomousSettings((next) => {
+      if (!next || typeof next !== "object") return;
+      setAutonomousModeEnabled(next.enabled === true);
+      setAutonomousDisplayId(next.displayId || "");
+      if (activeNav && activeNav.load === settingsView) settingsView();
+    });
+  }
+  // The kiosk's login state (saved on the kiosk screen, deleted here) also
+  // redraws the Settings tab while it is on screen.
+  if (typeof window.bridge.OnAutonomousCredentialsChanged === "function") {
+    window.bridge.OnAutonomousCredentialsChanged((next) => {
+      if (!next || typeof next !== "object") return;
+      if (activeNav && activeNav.load === settingsView) settingsView();
+    });
+  }
 }
 
 function renderHeader() {
@@ -21706,6 +21931,10 @@ function renderHeader() {
   if (userRole === "1" || userRole === "2") {
     const addBtn = el("button", t("addInsurance"));
     addBtn.addEventListener("click", () => {
+      if (bulinsScanPromptBusy || bulinsOpenedWalkIn) return;
+      localStorage.removeItem("pendingScanFile");
+      localStorage.removeItem("bulinsPrefill");
+      localStorage.removeItem("bulinsVisitId");
       // This is a walk-in (or admin back-fill) insurance, not a
       // broker-requested one: make sure no leftover "pendingEmail" makes it
       // look like an email-sourced insurance.
@@ -21760,6 +21989,21 @@ function renderHeader() {
       window.bridge.LoadNewPage("renderer/AddInsurance/AddInsurance.html");
     });
     Nav.appendChild(addBtn);
+    if (window.bridge?.ScansRecover) {
+      window.bridge.ScansRecover(getUsername(), localStorage.getItem("branch") || "").then((records) => {
+        if (!addBtn.isConnected) return;
+        for (const scan of records) {
+          const button = el("button", `${t("scans.recover")} ${scan.fields.PolicyNumber || scan.fields.CarNumber || ""}`);
+          button.addEventListener("click", async () => {
+            if (bulinsScanPromptBusy) return;
+            bulinsScanPromptBusy = true;
+            try { if (!await startScannedWalkIn(scan)) toast(t("scans.failed"), "error"); }
+            finally { bulinsScanPromptBusy = false; }
+          });
+          Nav.appendChild(button);
+        }
+      }).catch((err) => console.warn("[Scans] Recovery unavailable:", err));
+    }
   }
 }
 
@@ -22301,6 +22545,7 @@ async function init() {
   setupBulinsHandlers();
   setupScanHandlers();
   setupScanPoller();
+  syncAutonomousMode();
   setupPresenceSocket();
   fetchUnreadEmails();
   initializeBrokerPricing();

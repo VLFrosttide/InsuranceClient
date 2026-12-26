@@ -89,7 +89,7 @@ contextBridge.exposeInMainWorld("bridge", {
   // options: { mode: "email" | "walkin" | "request" }
   StartDesktopPdfWatch: (sinceMs, options) =>
     ipcRenderer.invoke("StartDesktopPdfWatch", sinceMs, options),
-  StopDesktopPdfWatch: () => ipcRenderer.invoke("StopDesktopPdfWatch"),
+  StopDesktopPdfWatch: (visitId) => ipcRenderer.invoke("StopDesktopPdfWatch", visitId),
   OnDesktopPdfFound: (callback) => {
     const listener = (event, file) => callback(file);
     ipcRenderer.on("DesktopPdfFound", listener);
@@ -216,14 +216,26 @@ contextBridge.exposeInMainWorld("bridge", {
   // process until the dashboard starts its walk-in form; the file is deleted
   // only once that policy was saved.
   ScansListPending: () => ipcRenderer.invoke("ScansListPending"),
-  ScansTakePending: (id) => ipcRenderer.invoke("ScansTakePending", id),
-  ScansTouchPending: (id) => ipcRenderer.invoke("ScansTouchPending", id),
+  ScansTouchPending: (id, details) => ipcRenderer.invoke("ScansTouchPending", id, details),
   ScansDismissPending: (id) => ipcRenderer.invoke("ScansDismissPending", id),
+  ScansRecover: (username, branch) => ipcRenderer.invoke("ScansRecover", username, branch),
+  OnScanRecoveryChanged: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on("ScanRecoveryChanged", listener);
+    return () => ipcRenderer.removeListener("ScanRecoveryChanged", listener);
+  },
+  ScansDeferIssued: (id, fields) => ipcRenderer.invoke("ScansDeferIssued", id, fields),
   // The scan's own window beside the app: main opens it with the Bulins site
   // (the scan's id/file travel with BulinsOpen); when the portal is off or
   // could not open the dashboard asks for it here, as the in-app form opens.
   ScansShowWindow: (scan) => ipcRenderer.invoke("ScansShowWindow", scan),
-  DeleteScanFile: (file) => ipcRenderer.invoke("DeleteScanFile", file),
+  // Sent the moment a settled scan starts being read (before the OCR): the
+  // autonomous kiosk shows its loading animation from this signal.
+  OnScanProcessing: (callback) => {
+    const listener = (event, info) => callback(info);
+    ipcRenderer.on("ScanProcessing", listener);
+    return () => ipcRenderer.removeListener("ScanProcessing", listener);
+  },
   OnScanCaptured: (callback) => {
     const listener = (event, scan) => callback(scan);
     ipcRenderer.on("ScanCaptured", listener);
@@ -233,6 +245,49 @@ contextBridge.exposeInMainWorld("bridge", {
     const listener = (event, info) => callback(info);
     ipcRenderer.on("ScanFailed", listener);
     return () => ipcRenderer.removeListener("ScanFailed", listener);
+  },
+
+  // ---------------------------------------------------------------------------
+  // Autonomous mode (admin only): the kiosk window on a second monitor.
+  // The main process owns the settings file and the window; the Settings tab
+  // and the kiosk page read and change them through these calls.
+  // ---------------------------------------------------------------------------
+  AutonomousGetSettings: () => ipcRenderer.invoke("AutonomousGetSettings"),
+  AutonomousDisplays: () => ipcRenderer.invoke("AutonomousDisplays"),
+  AutonomousSetEnabled: (enabled) =>
+    ipcRenderer.invoke("AutonomousSetEnabled", enabled === true),
+  AutonomousSetDisplay: (displayId) =>
+    ipcRenderer.invoke("AutonomousSetDisplay", String(displayId || "")),
+  // The dashboard tells main whether the signed-in account is an admin: only an
+  // admin account may run the kiosk (a worker's sign-in closes it).
+  AutonomousSetAdmin: (isAdmin) =>
+    ipcRenderer.invoke("AutonomousSetAdmin", isAdmin === true),
+  // The dashboard calls this after login: re-open the kiosk when the mode was
+  // left on from last time.
+  AutonomousEnsure: () => ipcRenderer.invoke("AutonomousEnsure"),
+  // The kiosk finished a completed visit: open the auto-save form in the app.
+  AutonomousOpenAutoSave: () => ipcRenderer.invoke("AutonomousOpenAutoSave"),
+  OnAutonomousSettings: (callback) => {
+    const listener = (event, state) => callback(state);
+    ipcRenderer.on("AutonomousSettingsChanged", listener);
+    return () => ipcRenderer.removeListener("AutonomousSettingsChanged", listener);
+  },
+  // The kiosk's own Bulins login (never expires): the kiosk's login screen
+  // saves it; the Settings tab shows it and can delete it.
+  AutonomousCredentialsStatus: () =>
+    ipcRenderer.invoke("AutonomousCredentialsStatus"),
+  AutonomousCredentialsSave: (username, password) =>
+    ipcRenderer.invoke(
+      "AutonomousCredentialsSave",
+      String(username || ""),
+      String(password || "")
+    ),
+  AutonomousCredentialsDelete: () =>
+    ipcRenderer.invoke("AutonomousCredentialsDelete"),
+  OnAutonomousCredentialsChanged: (callback) => {
+    const listener = (event, state) => callback(state);
+    ipcRenderer.on("AutonomousCredentialsChanged", listener);
+    return () => ipcRenderer.removeListener("AutonomousCredentialsChanged", listener);
   },
 });
 // GetIconPath: (callback) => ipcRenderer.on("GetIconPath", callback),

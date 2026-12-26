@@ -3,9 +3,8 @@
 //
 // On start the folder is created when missing and a listener is attached to
 // it. Every new scan (image or PDF) is read with the OCR engine built into
-// Windows (Windows.Media.Ocr). The recognised text is logged and saved to
-// OCRScans.txt next to the folder: each scan replaces the text of the one
-// before it, so the file always holds the latest scan.
+// Windows (Windows.Media.Ocr). Diagnostic tools may write the latest scan to
+// OCRScans.txt. The client sets outFile to null to disable raw output.
 //
 // The forms these scans carry print every field as a code and a name - "(D.1)
 // MARKASI" - with the data in the box below it (or beside it, in a wide box).
@@ -13,8 +12,8 @@
 // data. Data is centred in its box, so where it starts says nothing; it is tied
 // to the label above it instead (see fieldRows).
 //
-// The page is not turned to find the text: scans arrive upright. A phone photo
-// keeps its rotation in EXIF, though, and stores the pixels sideways, so that
+// The prepare hook handles printed certificates; for a plain photo the fallback
+// reads its EXIF rotation. A phone can store the pixels sideways, so that
 // quarter turn is applied before the page is read. A small page is read at twice
 // its pixel size, where the print is only 15-25 px high.
 //
@@ -31,6 +30,8 @@ import fs from "fs";
 import path from "path";
 import { spawn } from "child_process";
 import { carNumberFromText } from "./pdfFields.js";
+import { OPTION_FIELDS, panelReadText, validCalendarDate } from "./scanPanels.js";
+import { scanSignature } from "./scanLifecycle.js";
 
 // File types a scanner produces that Windows can decode.
 export const SCAN_EXTENSIONS = new Set([
@@ -773,11 +774,17 @@ export function scanFieldLooksOff(key, value) {
       if (!DATE_SHAPE.test(text)) return true;
       const parts = text.split(/[./-]/).map((part) => Number(part));
       if (parts.length !== 3) return true;
-      const [a, b] = parts;
-      if (text.startsWith("19") || text.startsWith("20")) {
-        return !(a >= 1950 && a <= new Date().getFullYear() + 1) || b < 1 || b > 12;
-      }
-      return a < 1 || a > 31 || b < 1 || b > 12;
+      const [a, b, c] = parts;
+      // Only a four-digit first part is a year-first (ISO) date; a day-first
+      // date can start with "20" too ("20-04-2016").
+      const yearFirst = /^\d{4}[./-]/.test(text);
+      const year = yearFirst ? a : c;
+      const day = yearFirst ? c : a;
+      const month = b;
+      return (
+        !(year >= 1950 && year <= new Date().getFullYear() + 1) ||
+        !validCalendarDate(year, month, day)
+      );
     }
     case "ModelYear": {
       if (!YEAR_SHAPE.test(text)) return true;
@@ -786,6 +793,12 @@ export function scanFieldLooksOff(key, value) {
     }
     case "EngineCapacity":
       return !CAPACITY_SHAPE.test(text.replace(/\s/g, ""));
+    case "RegistrationNumber":
+      return !/^\d{10,20}$/.test(text);
+    case "Seats":
+      return !/^\d{1,2}$/.test(text) || Number(text) < 1 || Number(text) > 20;
+    case "Power":
+      return !/^\d{2,3}$/.test(text) || Number(text) < 30 || Number(text) > 500;
     default:
       return false;
   }
@@ -797,7 +810,7 @@ const VEHICLE_CLASSES = [
   ["Motor", ["motosiklet", "motorsiklet", "moped"]],
   ["Bus", ["otobüs", "otobus", "midibüs", "midibus"]],
   ["Trailer", ["römork", "romork", "dorse"]],
-  ["Automobile", ["otomobil", "binek", "hususi"]],
+  ["Automobile", ["otomobil", "binek"]],
 ];
 
 /** The form's vehicle type ("Automobile" / "Motor" / "Bus" / "Trailer"), or "". */
@@ -820,7 +833,7 @@ export function vehicleClassFromText(text) {
  * `fields` uses the form's own keys (see ./bulinsFields.js), so the same object
  * is typed into the portal and merged into our own form's prefill.
  */
-export function scanRecord(pages) {
+function legacyScanRecord(pages) {
   const rows = [];
   for (const page of pages || []) {
     // A split certificate comes back as panel pages, each tagged with its
@@ -893,6 +906,7 @@ export function scanRecord(pages) {
   const suspicious = Object.keys(fields).filter((key) =>
     scanFieldLooksOff(key, fields[key])
   );
+  if (suspicious.includes("RegistrationDate")) delete fields.RegistrationDate;
 
   // The vehicle class also tells our own form what to pick; it is never typed
   // into a text box, so it carries no "looks off" check.
@@ -902,6 +916,156 @@ export function scanRecord(pages) {
   if (vehicle) fields.Otomobil = vehicle;
 
   return { fields, suspicious, hint, rows, text };
+}
+
+// A panel read -> the same scan record shape ({ fields, suspicious, hint,
+// rows, text, panelFields }). Only a value the field's shape (or a learned
+// answer) settled is typed; a field left empty keeps its raw OCR text in the
+// hint rows so the worker can copy it. `panelFields` carries every mapped
+// field's OCR key for the learning step on the portal visit.
+function panelScanRecord(pages, panel) {
+  const fields = {};
+  const hint = [];
+  const rows = [];
+  const panelFields = [];
+  const left = panel && panel.left && panel.left.ok ? panel.left.fields : [];
+  const right = panel && panel.right && panel.right.ok ? panel.right.fields : [];
+  const translations = {};
+  const conflicts = {};
+  const fieldValue = (field) => field.state === "conflict" ? "" : field.translated || field.typed || "";
+  const addHint = (field, value, key, section) => {
+    if (!value) return;
+    const entry = { label: `${field.code} ${field.name}`.trim(), value: value, key: key || "" };
+    if (section) entry.section = section;
+    hint.push(entry);
+  };
+  const addRow = (field, value, section) => {
+    if (!value) return;
+    const entry = { label: `${field.code} ${field.name}`.trim(), value: value };
+    if (section) entry.section = section;
+    rows.push(entry);
+  };
+  const learnable = (field, section) => {
+    if (!OPTION_FIELDS.has(field.code)) return;
+    if (field.state === "conflict") conflicts[field.key] = field.conflict;
+    else if (field.translated) translations[field.key] = field.typed || field.value;
+    panelFields.push({
+      code: field.code,
+      name: field.name,
+      key: field.key || "",
+      label: field.label || "",
+      value: field.value || "",
+      typed: field.typed || "",
+      translated: field.translated || "",
+      state: field.state || "",
+      learned: field.learned || "",
+      ocrKey: field.ocrKey || "",
+      section: section,
+    });
+  };
+
+  // The two model cells ((D.2) TİPİ and (D.3) TİCARİ ADI): (D.2) is used when it
+  // read a real value (3+ characters), otherwise (D.3) is the trade name. The
+  // other reading stays in the hints, not typed.
+  const d2 = left.find((field) => field.code === "(D.2)") || null;
+  const d3 = left.find((field) => field.code === "(D.3)") || null;
+  const v2 = d2 ? fieldValue(d2) : "";
+  const v3 = d3 ? fieldValue(d3) : "";
+  let chosenModel = "";
+  if (v2 && v2.length >= 3) chosenModel = "(D.2)";
+  else if (v3) chosenModel = "(D.3)";
+  else if (v2) chosenModel = "(D.2)";
+
+  for (const field of left) {
+    learnable(field, "left");
+    const value = fieldValue(field);
+    let key = field.key || "";
+    if (field.code === "(D.2)" || field.code === "(D.3)") {
+      key = field.code === chosenModel ? "Model" : "";
+      if (field.code === chosenModel && value) fields.Model = value;
+    } else if (value && key) {
+      fields[key] = value;
+    }
+    const hintValue = value || field.value || "";
+    addHint(field, hintValue, value ? key : "", "left");
+    addRow(field, field.value || value, "left");
+  }
+
+  // Right panel: the name parts are shown as rows; the combined Име and the
+  // address are the mapped fields.
+  for (const field of right) {
+    if (field.skipped) continue;
+    learnable(field, "right");
+    const value = fieldValue(field);
+    const key = value && field.key ? field.key : "";
+    if (key) fields[key] = value;
+    const hintValue = value || field.value || "";
+    addHint(field, hintValue, key, "right");
+    addRow(field, field.value || value, "right");
+  }
+
+  if (fields.CarNumber) {
+    fields.CarNumber =
+      carNumberFromText(fields.CarNumber) ||
+      fields.CarNumber.toUpperCase().replace(/[\s.-]/g, "");
+  }
+  const text = panelReadText(panel) || legacyScanRecord(pages).text;
+  const suspicious = Object.keys(fields).filter((key) => scanFieldLooksOff(key, fields[key]));
+  const vehicle = vehicleClassFromText(
+    [fields.VehicleKind, fields.Make, fields.Model, text].filter(Boolean).join(" ")
+  );
+  if (vehicle) fields.Otomobil = vehicle;
+  if (left.some((field) => field.key === "RegistrationDate" && field.value && !field.typed)) {
+    suspicious.push("RegistrationDate");
+  }
+  return { fields, suspicious, hint, rows, text, panelFields, translations, conflicts };
+}
+
+/**
+ * Everything a scan gives us, ready for the walk-in flow:
+ *   { fields, suspicious, hint, rows, text }
+ *
+ * `fields` uses the form's own keys (see ./bulinsFields.js), so the same object
+ * is typed into the portal and merged into our own form's prefill.
+ *
+ * `options.panel` is the certificate panel read from ./scanPanels.js (the left
+ * vehicle panel and the right owner panel): its fields are authoritative. A
+ * side whose grid was not found, and a page with no panel read (a single-page
+ * document), falls back to the old label mapping (`legacyScanRecord`).
+ */
+export function scanRecord(pages, options = {}) {
+  const panel = options && options.panel ? options.panel : null;
+  const leftOk = Boolean(panel && panel.left && panel.left.ok);
+  const rightOk = Boolean(panel && panel.right && panel.right.ok);
+  if (!leftOk && !rightOk) return legacyScanRecord(pages);
+
+  const result = panelScanRecord(pages, panel);
+  const missingSide = (section) => {
+    if (section === "left") return !leftOk;
+    if (section === "right") return !rightOk;
+    return false;
+  };
+  const missingPages = (pages || []).filter((page) => {
+    const section = page && page.section ? String(page.section) : "";
+    return missingSide(section);
+  });
+  if (missingPages.length) {
+    const legacy = legacyScanRecord(missingPages);
+    for (const key of Object.keys(legacy.fields)) {
+      if (!result.fields[key]) result.fields[key] = legacy.fields[key];
+    }
+    result.hint.push(...legacy.hint);
+    result.rows.push(...legacy.rows);
+    if (legacy.text) result.text = [result.text, legacy.text].filter(Boolean).join("\n\n");
+    result.suspicious = [...new Set([...result.suspicious, ...legacy.suspicious])];
+    const vehicle = vehicleClassFromText(
+      [result.fields.VehicleKind, result.fields.Make, result.fields.Model, result.text]
+        .filter(Boolean)
+        .join(" ")
+    );
+    if (vehicle) result.fields.Otomobil = vehicle;
+  }
+  return result;
 }
 
 function pageFieldRows(page) {
@@ -937,11 +1101,17 @@ export class ScanWatcher {
     dir,
     recognize = recognizeFile,
     log = console,
+    ignore = () => false,
     settleMs = 1000,
     outFile = path.join(path.dirname(dir), "OCRScans.txt"),
     pollMs = 5000,
     onScan = null,
     onError = null,
+    // Called the moment a settled scan is handed to the reader, BEFORE the
+    // picture is straightened and OCR'd: { file, name, signature }. The
+    // autonomous kiosk shows its loading animation on this signal (the read can
+    // take a few seconds on a phone photograph).
+    onBegin = null,
     // Straightens and crops a scan before it is read (see src/scanOrient.js):
     // async (file) -> { image, base64, width, height, plan } | null, where
     // `image` is the picture the OCR engine reads instead of the file - kept in
@@ -958,6 +1128,7 @@ export class ScanWatcher {
     // Where the recognised text goes: next to the scans folder by default.
     this.outFile = outFile;
     this.recognize = recognize;
+    this.ignore = ignore;
     this.prepare = typeof prepare === "function" ? prepare : null;
     this.log = log;
     this.startupGraceMs = Math.max(0, Number(startupGraceMs) || 0);
@@ -972,9 +1143,10 @@ export class ScanWatcher {
     // failed never reaches it.
     this.onScan = typeof onScan === "function" ? onScan : null;
     this.onError = typeof onError === "function" ? onError : null;
+    this.onBegin = typeof onBegin === "function" ? onBegin : null;
     this.watcher = null;
     this.pollTimer = null;
-    this.seen = new Map(); // file name -> "size:mtime" of the handled version
+    this.seen = new Map(); // file name -> scanSignature of the handled version
     this.pending = new Set(); // file names still being written
     this.queue = Promise.resolve(); // OCR runs one scan at a time
     this.stopped = true;
@@ -1121,7 +1293,7 @@ export class ScanWatcher {
   signature(name) {
     try {
       const stat = fs.statSync(path.join(this.dir, name));
-      return `${stat.size}:${stat.mtimeMs}`;
+      return scanSignature(stat);
     } catch {
       return null; // gone, or still locked by the scanner
     }
@@ -1157,7 +1329,9 @@ export class ScanWatcher {
         }
         if (sig === last && !sig.startsWith("0:")) {
           this.seen.set(name, sig);
-          this.queue = this.queue.then(() => this.process(name));
+          this.queue = this.queue.then(() => this.process(name, sig)).catch((err) => {
+            this.log.error("[Scans] Processing failed:", err);
+          });
           return;
         }
         last = sig;
@@ -1168,10 +1342,21 @@ export class ScanWatcher {
     }
   }
 
-  async process(name) {
-    if (this.stopped) return;
+  async process(name, signature = this.signature(name)) {
+    if (this.stopped || !signature || signature !== this.signature(name)) return;
     const file = path.join(this.dir, name);
+    if (this.ignore(file, signature)) return;
+    const startedAt = Date.now();
     this.log.log(`[Scans] New scan: ${name}`);
+    // The read is starting: tell the caller before the picture is straightened
+    // and OCR'd, so the kiosk can show its loading animation while it works.
+    if (this.onBegin) {
+      try {
+        this.onBegin({ file, name, signature });
+      } catch (err) {
+        this.log.error(`[Scans] The scan begin handler failed for "${name}":`, err);
+      }
+    }
     let prepared = null;
     try {
       // Straighten and crop the picture first: the OCR engine then reads the
@@ -1198,30 +1383,51 @@ export class ScanWatcher {
           );
         }
       }
-      const pages = await this.recognize(file, prepared || undefined);
-      pages.forEach((page, index) => {
-        this.log.log(`[Scans] ${name} - page ${index + 1} of ${pages.length}`);
-        for (const { language, text } of page.texts) {
-          this.log.log(`[Scans] --- ${language} ---\n${text || "(no text found)"}`);
-        }
-      });
-      await this.save(pages);
+      // The prepare hook reads the certificate's panels itself and hands the
+      // OCR pages back; a scan it had nothing to do for (another file type, a
+      // picture with no outline) is read here as it always was.
+      const pages =
+        prepared && Array.isArray(prepared.pages)
+          ? prepared.pages
+          : await this.recognize(file, prepared || undefined);
+      if (this.stopped || signature !== this.signature(name)) return;
+      const panel = prepared && prepared.panelRead ? prepared.panelRead : null;
+      if (this.outFile) {
+        pages.forEach((page, index) => {
+          const section = page.section ? ` [${page.section}]` : "";
+          this.log.log(`[Scans] ${name} - page ${index + 1} of ${pages.length}${section}`);
+          for (const { language, text } of page.texts) {
+            this.log.log(`[Scans] --- ${language} ---\n${text || "(no text found)"}`);
+          }
+        });
+        await this.save(pages, prepared?.panelText || "");
+      }
 
       // What the scan gives the form. Even a page with no readable text opens a
       // walk-in form (blank, with the scan file): the worker scanned it to start
       // the flow, so the paper must not be silently dropped.
-      const scan = scanRecord(pages);
+      const scan = scanRecord(pages, panel ? { panel } : {});
+      this.log.log(
+        `[Scans] "${name}" read in ${Date.now() - startedAt} ms: ` +
+          `${Object.keys(scan.fields).length} field(s)` +
+          (scan.panelFields ? `, ${scan.panelFields.length} mapped cell(s)` : "")
+      );
       if (this.onScan) {
         try {
           this.onScan({
             file,
+            signature,
             name,
             ...scan,
             // What the straightening did, for the scan window and the log: the
             // upright crop kept in memory and a short note of the plan.
             oriented: prepared && prepared.plan ? prepared.plan : null,
+            previewPlan: prepared?.previewPlan,
             picture: prepared && prepared.base64 ? prepared.base64 : "",
-            unreadable: !scan.text,
+            elapsedMs: Date.now() - startedAt,
+            unreadable: !pages.some((page) => page.texts.some((entry) =>
+              String(entry.text || "").trim() || (entry.lines || []).some((line) => line.words?.length)
+            )),
           });
         } catch (err) {
           this.log.error(`[Scans] The scan handler failed for "${name}":`, err);
@@ -1230,12 +1436,14 @@ export class ScanWatcher {
     } catch (err) {
       // The text file keeps the previous scan: there is nothing to save.
       this.log.error(`[Scans] OCR failed for "${name}":`, err);
-      if (this.onError) {
+      if (this.onError && !this.stopped && signature === this.signature(name)) {
         try {
           this.onError({
             file,
+            signature,
             name,
             error: String((err && err.message) || err),
+            previewPlan: prepared?.previewPlan,
             oriented: prepared && prepared.plan ? prepared.plan : null,
             picture: prepared && prepared.base64 ? prepared.base64 : "",
           });
@@ -1247,12 +1455,16 @@ export class ScanWatcher {
   }
 
   // The recognised text of the latest scan replaces what the file held before.
-  // A failed write is logged and leaves the previous text in place.
-  async save(pages) {
-    const text = pages
-      .map((page) => pageText(page))
-      .filter(Boolean)
-      .join("\n\n");
+  // A failed write is logged and leaves the previous text in place. `panelText`
+  // is the formatted text the panel reader produced (one line per mapped field);
+  // without it each OCR page's own text is written.
+  async save(pages, panelText = "") {
+    const text =
+      panelText ||
+      pages
+        .map((page) => pageText(page))
+        .filter(Boolean)
+        .join("\n\n");
     try {
       await writeTextFile(this.outFile, text);
       this.log.log(`[Scans] Saved the text to ${this.outFile}`);

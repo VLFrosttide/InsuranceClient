@@ -39,7 +39,10 @@ nothing has to be hunted in a corner:
 * **Both PDFs are downloaded by the app**, through the view's session
   (`will-download`): the policy and the payment slip are written to the
   Desktop, whatever the machine's download folder is, and a second click on the
-  same link is cancelled so nothing is printed twice.
+  same link is cancelled so nothing is printed twice. The Desktop is not an
+  inbox: only completed print links registered to this visit can be claimed.
+  A matching filename or recent timestamp is insufficient. A filename collision
+  gets a numbered suffix, without changing how the original name is parsed.
 * **A walk-in's paper comes out while the site is still open.** Main starts a
   flow watch on that page (before the links are clicked, so a preview PDF
   downloaded earlier is not mistaken for the issued policy) and prints the
@@ -50,8 +53,8 @@ nothing has to be hunted in a corner:
   receives the policy / blank / car numbers already read from the PDFs.
 * **"Mark as completed" is the only way to finish the visit.** It sits on that
   page, starts disabled and turns clickable exactly when the policy and the
-  payment slip are both here. Chromium's downloads and the watcher feed the
-  same count, so one source alone can never stall it (or light it too early).
+  payment slip are both here. Chromium registers the completed download and
+  the watcher verifies its visit and file signature before processing it.
   The visit does not close by itself.
 * **A walk-in's saved page shows what to charge.** The banner prices the policy
   from the branch's walk-in tariff (plus the non-Turk fee; +2 for a card, shown
@@ -376,7 +379,7 @@ form.
   characters is still typed in (retyping it is the work this flow removes) and
   outlined in orange: an outline, never a filled background.
 * **Nothing opens over the worker's work.** A scan that arrives while a form is
-  open waits in the main process and is offered afterwards with a question.
+  open waits in the main process. The dashboard claims one scan at a time.
 * **The page is kept usable.** The declaration and the ГГО Бонус box are ticked
   when their page opens, and the country defaults to Турция only while that
   field is still empty: a value from the scan, the request or the worker always
@@ -385,8 +388,8 @@ form.
   pages never means scrolling to the bottom of the form.
 * **The info panel is a walk-in's, and it folds.** A walk-in started with
   **"+ Add insurance"** keeps the panel in the page, folded - "Show info" opens
-  it. A walk-in started from a **scan** opens it shown, because the values just
-  read from the paper are there to check. An email or a broker request draws no
+  it. A **scan** shows only compact fill, clear and certificate controls. Source
+  markers sit beside fields, not in a floating OCR data panel. An email or a broker request draws no
   panel on the page at all: its rows, non-Turk tick and two buttons live in the
   flow-info window beside the app (see above).
 * **Saving is confirmed, then the flow ends.** A walk-in completed on the
@@ -443,9 +446,9 @@ A photograph is straightened and cropped before the engine reads it
 the page turned upright by the QR code it prints bottom right - or, when that
 cannot be read, by the OCR engine itself, which reads the certificate's printed
 words in the right way up and only gibberish turned over - and cut to the
-outline. The crop never touches the disk: it goes to the OCR engine and to the
-scan window in memory, and the scan window shows the page the way the engine
-saw it. PDFs and TIFFs are read as they are.
+outline. The two 5x grayscale OCR panels stay in memory. The viewer uses a
+temporary file removed on close or at the next clean startup. PDFs and TIFFs
+are read as they are.
 
 The folder is treated as something that can disappear: it is created on start,
 re-created by a five-second heartbeat if it is deleted, and the listener is
@@ -457,13 +460,36 @@ after the policy it produced was saved.
 
 A new scan also opens **in its own window beside the app**, using the same
 zoom/pan page as a broker attachment (PDFs use Chromium's viewer), and stays
-open across page switches until the worker closes it. The window opens **when
+open across page switches until closed or the scan ends. The window opens **when
 the Bulins site opens for that scan** (or with the in-app form when the portal
 is switched off or could not open) - a scan that merely waits in the queue
-pops no window beside the app. The dashboard opens the walk-in form by itself -
-including a scan that was queued while another portal was open. The scan stays
-in the queue until its policy is saved, so closing the form without saving
-offers it again. Every step is written to `logs/scans.log`.
+pops no window beside the app. The viewer shows the whole upright, trimmed colour
+image, never the split grayscale OCR panels. The certificate icon reopens it.
+
+**Отказ** abandons an unissued scan after confirmation; the form's Back button
+offers the same choice. The original stays in Scans. A short-lived dismissal
+marker outlasts the startup grace period so it cannot immediately reopen.
+The cancellation control disappears on reaching the issued page, even at 0/2 PDFs.
+Leaving an issued scan can instead defer the local save. The dashboard offers
+**Довърши издадена полица** for the same worker and branch, never a new issuance.
+
+`scan-state.json` stores recovery data and pending cleanup identities using
+the outbox's local storage protection. Enqueueing stops automatic reopening but
+never deletes the original. Only confirmed outbox delivery can delete the same
+file version. A failed save keeps it. Cleanup retries on restart. Portal facts,
+not the merged scan, supply the automatic tariff; conflicting PDF numbers require
+manual review. The client does not export raw OCR to the Desktop.
+
+## Autonomous mode (kiosk on a second monitor)
+
+An admin can turn on **Autonomous mode** in the Settings tab: a kiosk window on
+a second monitor runs a scanned walk-in by itself - the scan shows a loading
+animation, the portal opens in a dark touch wizard over the kiosk window, filled
+from the OCR, the customer confirms the details with big Back / Next / Issue
+buttons, and the policy is downloaded, printed and saved with no worker (the
+visit completes itself once both PDFs are here). The dashboard's own scan and
+Bulins handling stands aside while the mode is on. See
+`docs/autonomous-mode.md`.
 
 ## Where the code lives
 
@@ -482,11 +508,15 @@ offers it again. Every step is written to `logs/scans.log`.
 | `renderer/infoWindowPreload.js` | that window's bridge: Fill again / Clear filled and the live marks |
 | `src/scans.js` | the folder watcher, OCR, and what a scan gives the form |
 | `src/scanOrient.js` | straightening and cropping a scan photograph (the outline, the tilt, the way up by the QR code, the crop) |
-| `src/scanSplit.js` | splitting an upright certificate at the blue spine into its two panel pages (no spine = not split) |
+| `src/scanSplit.js` | splitting an upright certificate at the blue spine into its two panels; `panelCrops` cuts the outer border and drops the whole spine band for the panel reader (no spine = not split) |
+| `src/scanPanels.js` | reading the certificate's two panels: printed grid rules/dividers, OCR words into cells, label dropping, shape cleaners/translations, the one-pass 5x greyscale read and the learned answers table |
 | `src/main.js` | the IPC surface, the walk-in flow print watch and its attachment, the Desktop watcher, the scan queue and the guarded scan deletion, the certificate window |
 | `renderer/portalPolicyFacts.js` | the portal's dates/period/vehicle type mapped onto the form's own values |
 | `renderer/WorkPage/WorkPage.js` | who opens the portal, the request lease and its hand-off to the form, the scan prompt, the completed-walk-in hand-off, the Settings tab (the Bulins switch) |
 | `renderer/AddInsurance/AddInsurance.js` | the certificate step, the switch back to the portal, the auto-save, the prefill and the save |
-| `renderer/preload.js` | the bridge (`Bulins*`, `Scans*`, `DeleteScanFile`) |
+| `src/scanLifecycle.js` | scan identity, dismissal, issued-policy recovery and delivery state |
+| `renderer/preload.js` | the bridge (`Bulins*`, `Scans*`); deletion is private to main |
 | `renderer/bulinsViewPreload.js` | the view's bridge (`download`, `complete`, `payment`, `nonTurk`, `onDownloads`, `close`) |
 | `renderer/common.js` | the strings (`pickCert.*`, `bulinsScan.*`, `bulinsField.*`, `scans.*`, `add.autoSave*`), the Bulins on/off setting (`isBulinsWebFormEnabled`) and its strings |
+| `src/autonomous.js` | Autonomous mode: display picking, kiosk bounds, the settings file (`docs/autonomous-mode.md`) |
+| `renderer/Autonomous/` | the autonomous kiosk page (idle / processing / done / error) and its walk-in start + auto-save hand-off |

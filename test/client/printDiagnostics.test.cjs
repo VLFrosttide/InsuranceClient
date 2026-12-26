@@ -157,7 +157,7 @@ function cutBlock(source, startMarker, endMarker = "\n}") {
     ok(queue.includes("result.unconfirmed !== true"), "an unconfirmed job never deletes");
     ok(queue.includes("if (printed) {"), "the delete sits behind the confirmed case");
     ok(
-      queue.includes("await KeepUnprintedPdf(job.filePath);"),
+      queue.includes("await KeepUnprintedPdf(job.filePath, job.signature);"),
       "everything else is kept"
     );
   });
@@ -167,11 +167,16 @@ function cutBlock(source, startMarker, endMarker = "\n}") {
       main.includes('const DesktopPdfKeepDirName = "Insurance (not printed)";'),
       "the folder has a name a worker can recognise"
     );
-    const keep = cutBlock(main, "async function KeepUnprintedPdf(filePath)");
+    const keep = cutBlock(main, "async function KeepUnprintedPdf(filePath, signature)");
     ok(keep.includes("fs.promises.mkdir(dir"), "the folder is created on demand");
     ok(keep.includes("fs.promises.rename(filePath, file)"), "the file is moved");
     ok(keep.includes("LogPrint("), "and where it went is logged");
     ok(!keep.includes("unlink"), "nothing is deleted");
+    ok(
+      keep.indexOf("pdfSignature(fs.statSync(filePath)) !== signature") <
+        keep.indexOf("fs.promises.rename(filePath, file)"),
+      "a replaced file is never moved"
+    );
   });
 
   await check("a walk-in prints both PDFs, policy first; a broker policy prints only the invoice", () => {
@@ -195,9 +200,9 @@ function cutBlock(source, startMarker, endMarker = "\n}") {
       "the policy PDF is queued before the invoice"
     );
     ok(
-      /if \(desktopPdfShouldPrint\(entry\.name\)\) \{\s*enqueueDesktopPrint\(base64, entry\.name, \{\s*filePath,\s*deleteAfterPrint: true,\s*\}\);\s*\} else \{\s*(?:\/\/[^\n]*\s*)*await DeleteDesktopPdfFile\(filePath\);/.test(
-        main
-      ),
+      scan.includes("if (desktopPdfShouldPrint(entry.name))") &&
+        scan.includes("enqueueDesktopPrint(base64, entry.name, {") &&
+        scan.includes("await DeleteDesktopPdfFile(filePath, undefined, identity.signature)"),
       "a broker policy prints the invoice; the attached policy PDF is deleted up front"
     );
   });

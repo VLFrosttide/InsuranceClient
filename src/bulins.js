@@ -22,6 +22,7 @@ import {
   mergeRememberedInputs,
   isPolicyPdfName,
 } from "./bulinsScrape.js";
+import { pdfSignature } from "./desktopPdfWatch.js";
 import {
   BULINS_SESSION_MS,
   isBulinsAuthCookie,
@@ -49,6 +50,21 @@ import {
 
 export const BULINS_START_URL =
   "https://online.bulins.bg/ims/tpl/BorderClientStep.isc?instype=border";
+
+// An autonomous (kiosk) visit completes itself this long after both PDFs have
+// arrived and no error is left unresolved (see maybeAutoComplete below).
+const AUTONOMOUS_AUTO_COMPLETE_MS = 1200;
+
+// The kiosk's own Bulins login never expires: its portal cookies are re-set
+// this far ahead on every page load (see keepAutonomousLoginCookies).
+const AUTONOMOUS_LOGIN_COOKIE_MS = 365 * 24 * 60 * 60 * 1000;
+
+// An autonomous (kiosk) visit must never leave the customer on a blank or stuck
+// view: a page that does not finish loading, or a login page that never moves
+// on (the automatic login could not be submitted), ends the visit so the kiosk
+// shows its error / login screen and the scan can be tried again.
+const AUTONOMOUS_PAGE_LOAD_TIMEOUT_MS = 30000;
+const AUTONOMOUS_LOGIN_TIMEOUT_MS = 20000;
 
 // Keep at most this many scrape snapshots on disk.
 const MAX_SCRAPE_FILES = 200;
@@ -151,9 +167,17 @@ export class BulinsController {
     onScraped,
     onClosed,
     onSavedPage,
+    onVisitPdf,
     onErrors,
     log,
     onOverlayState,
+    // F12 inside an autonomous (kiosk) visit toggles the kiosk window's full
+    // screen. main.js supplies it; a non-autonomous visit never calls it.
+    onToggleFullScreen,
+    // The kiosk's own Bulins login (never expires; see
+    // ./autonomousCredentials.js). main.js supplies the getter; only an
+    // autonomous visit reads it.
+    getAutonomousCredentials,
   }) {
     this.getWindow = getWindow || (() => null);
     // The session that holds the portal's cookies (persist:bulins). The view
@@ -168,6 +192,7 @@ export class BulinsController {
           };
     this.onScraped = typeof onScraped === "function" ? onScraped : () => {};
     this.onClosed = typeof onClosed === "function" ? onClosed : () => {};
+    this.onVisitPdf = onVisitPdf || (() => false);
     // Called once per visit, the moment the portal confirms the policy was
     // saved (BorderStatusStep-Save.isc): main starts the walk-in print watch
     // there, so the paper comes out while the worker is still on the site.
@@ -181,6 +206,12 @@ export class BulinsController {
     // its panel in the page).
     this.onOverlayState =
       typeof onOverlayState === "function" ? onOverlayState : () => {};
+    this.onToggleFullScreen =
+      typeof onToggleFullScreen === "function" ? onToggleFullScreen : null;
+    this.getAutonomousCredentials =
+      typeof getAutonomousCredentials === "function"
+        ? getAutonomousCredentials
+        : () => null;
     this.log =
       typeof log === "function"
         ? log
@@ -287,6 +318,17 @@ export class BulinsController {
     // One close at a time: the renderer's BulinsClose and the injected button
     // can both arrive (see closeWithScrape).
     this.closingPromise = null;
+    // The hosted window (the app's main window, or the autonomous kiosk) and
+    // its resize listener, so moving a visit to another window rebinds it.
+    this.resizeWindow = null;
+    this.resizeHandler = null;
+    // Autonomous visits complete themselves once both PDFs are here (see
+    // maybeAutoComplete); the timer is cleared when the visit ends.
+    this.autoCompleteTimer = null;
+    // Autonomous-visit watchdogs: a page that never finishes loading, and a
+    // login page the automatic login never leaves (see open / handleLoginState).
+    this.loadWatch = null;
+    this.loginWatch = null;
   }
 
   getState() {
@@ -427,6 +469,7 @@ export class BulinsController {
       }
     }
     if (changed) this.publishErrors();
+    this.maybeAutoComplete();
     return { ok: true, changed };
   }
 
@@ -479,6 +522,7 @@ export class BulinsController {
     const summary = this.downloadSummary();
     const last = this.publishedDownloads || {};
     if (summary.policy === last.policy && summary.invoice === last.invoice) {
+      this.maybeAutoComplete();
       return summary;
     }
     this.publishedDownloads = summary;
@@ -490,7 +534,31 @@ export class BulinsController {
         console.error("[Bulins] failed to send the download state:", err);
       }
     }
+    this.maybeAutoComplete();
     return summary;
+  }
+
+  // An autonomous (kiosk) visit has no worker to press "Mark as completed":
+  // once the portal saved the policy, both PDFs are here and no error is left
+  // unresolved, the visit finishes itself a moment later. Anything missing
+  // keeps the visit open - the kiosk shows its "ask an employee" screen and
+  // the scan stays in the queue for the normal walk-in flow.
+  maybeAutoComplete() {
+    if (!this.context || this.context.autonomous !== true) return;
+    if (!this.isOpen || !this.issued || this.completed) return;
+    if (this.autoCompleteTimer) return;
+    if (this.downloadSummary().count < 2) return;
+    if (this.errors.some((entry) => entry && !entry.resolved)) return;
+    const visitId = this.visitId;
+    this.autoCompleteTimer = setTimeout(() => {
+      this.autoCompleteTimer = null;
+      if (!this.isOpen || !this.issued || this.completed) return;
+      if (this.visitId !== visitId) return;
+      if (this.downloadSummary().count < 2) return;
+      if (this.errors.some((entry) => entry && !entry.resolved)) return;
+      this.log("[Bulins]", "autonomous visit complete: both PDFs are here.");
+      this.complete();
+    }, AUTONOMOUS_AUTO_COMPLETE_MS);
   }
 
   // The watcher accepted one of the visit's PDFs (see ScanDesktopPdfsOnce in
@@ -552,6 +620,7 @@ export class BulinsController {
         name: String(raw.name || "").slice(0, 200),
         id: String(raw.id || "").slice(0, 200),
         tag: String(raw.tag || "").slice(0, 20),
+        changed: raw.changed === true,
         type,
         label: String(raw.label || "").slice(0, 300),
         value: String(raw.value == null ? "" : raw.value).slice(0, 2000),
@@ -563,7 +632,7 @@ export class BulinsController {
       // A cleared text/select is remembered as such: it must stay empty on the
       // next page even when the form still has an older value for it.
       record.cleared =
-        type !== "checkbox" && type !== "radio" && record.value === "";
+        type !== "checkbox" && type !== "radio" && (record.value === "" || raw.cleared === true);
 
       // A radio group holds one value: picking another option drops the old
       // entry instead of leaving two answers for the same group.
@@ -786,6 +855,21 @@ export class BulinsController {
   // -------------------------------------------------------------------------
   // The encrypted 12-hour Bulins login
   // -------------------------------------------------------------------------
+  /** True while the open visit belongs to the autonomous kiosk. */
+  isAutonomousVisit() {
+    return Boolean(this.context && this.context.autonomous === true);
+  }
+
+  /**
+   * The kiosk's own saved Bulins login: no expiry, separate from the worker's
+   * 12-hour window. Null when the admin has not entered it (or deleted it).
+   */
+  autonomousCredentials() {
+    const pair = this.getAutonomousCredentials();
+    if (!pair || !pair.username || !pair.password) return null;
+    return { username: String(pair.username), password: String(pair.password) };
+  }
+
   credentials() {
     const pair = this.credentialStore.get();
     if (pair) {
@@ -1012,6 +1096,9 @@ export class BulinsController {
   async keepLoginCookies() {
     const ses = this.getBulinsSession();
     if (!ses) return 0;
+    // The kiosk's login does not expire: keep its portal cookies far ahead and
+    // leave the worker's 12-hour window alone.
+    if (this.isAutonomousVisit()) return await this.keepAutonomousLoginCookies(ses);
     const pair = this.credentials();
     let first = pair ? pair.firstLoginAt : this.firstLoginAt();
     if (this.pendingCredentials) {
@@ -1078,12 +1165,73 @@ export class BulinsController {
     return changed;
   }
 
+  /**
+   * Keep an autonomous visit's portal cookies far from expiring. The kiosk's
+   * login itself never expires; this is what keeps the portal signed in across
+   * app restarts and machine starts.
+   */
+  async keepAutonomousLoginCookies(ses) {
+    const expiresAt = Date.now() + AUTONOMOUS_LOGIN_COOKIE_MS;
+    let changed = 0;
+    try {
+      const cookies = await ses.cookies.get({});
+      for (const cookie of cookies) {
+        if (!isBulinsAuthCookie(cookie)) continue;
+        const currentExpiry = Number(cookie.expirationDate) * 1000;
+        // Already comfortably ahead: leave it alone (no repeated writes/logs).
+        if (
+          cookie.session !== true &&
+          Number.isFinite(currentExpiry) &&
+          currentExpiry > Date.now() + AUTONOMOUS_LOGIN_COOKIE_MS / 2
+        ) {
+          continue;
+        }
+        const details = sessionCookieSetDetails(cookie, expiresAt);
+        if (!details) continue;
+        try {
+          await ses.cookies.set(details);
+          changed += 1;
+        } catch (err) {
+          console.error(
+            `[Bulins] Could not keep the kiosk login cookie "${cookie.name}":`,
+            err
+          );
+        }
+      }
+      if (changed) {
+        try {
+          await ses.cookies.flushStore();
+        } catch (err) {
+          console.error("[Bulins] Could not flush the kiosk login cookies:", err);
+        }
+      }
+    } catch (err) {
+      console.error("[Bulins] Could not keep the kiosk login cookies:", err);
+    }
+    if (changed) this.log("[Bulins]", `kept the kiosk login (${changed} cookie(s)).`);
+    return changed;
+  }
+
   handleLoginState(url) {
     if (isBulinsLoginUrl(url)) {
       // The login form is loading. If an automatic attempt was just submitted
-      // and we are back here, the stored pair is not accepted.
+      // and we are back here, the saved pair is not accepted.
       if (this.autoLoginAttempts > 0) {
         this.autoLoginFailed = true;
+        if (this.isAutonomousVisit()) {
+          // The kiosk's saved login is never deleted here (only the Settings
+          // button deletes it): the visit ends and the kiosk shows its login
+          // screen again so the admin can enter the pair anew.
+          this.noteError(
+            "login",
+            "The saved Bulins login was refused. Sign in to Bulins again on this page.",
+            "The portal returned to its login page after the automatic login."
+          );
+          // A failed auto-login must not leave an old auth cookie behind.
+          void this.removeAuthCookies();
+          if (this.isOpen) this.close("login-failed");
+          return;
+        }
         this.clearCredentials(
           "the automatic login failed; credentials cleared."
         );
@@ -1094,13 +1242,52 @@ export class BulinsController {
         );
         // A failed auto-login must not leave an old auth cookie behind.
         void this.removeAuthCookies();
+        return;
+      }
+      if (this.isAutonomousVisit() && this.isOpen) {
+        if (!this.autonomousCredentials()) {
+          // No kiosk login to sign in with: end the visit and let the kiosk ask
+          // for it (the login screen), instead of showing "preparing" for ever.
+          this.noteError(
+            "login",
+            "The kiosk has no saved Bulins login.",
+            "The Bulins login page opened without a saved kiosk login."
+          );
+          this.close("login-required");
+          return;
+        }
+        // The automatic login was handed to the page; if the portal stays on
+        // its login page and the submit never happens, the visit must not hang.
+        if (!this.loginWatch) {
+          const loginVisitId = this.visitId;
+          this.loginWatch = setTimeout(() => {
+            this.loginWatch = null;
+            if (!this.isOpen || this.visitId !== loginVisitId) return;
+            const wc = this.view && this.view.webContents;
+            const current = wc && !wc.isDestroyed() ? wc.getURL() : "";
+            if (!isBulinsLoginUrl(current)) return;
+            this.noteError(
+              "login",
+              "The saved Bulins login was refused. Sign in to Bulins again on this page.",
+              "The portal stayed on its login page after the automatic login."
+            );
+            void this.removeAuthCookies();
+            this.close("login-failed");
+          }, AUTONOMOUS_LOGIN_TIMEOUT_MS);
+        }
       }
       return;
     }
     if (isBulinsPageUrl(url)) {
+      if (this.loginWatch) {
+        clearTimeout(this.loginWatch);
+        this.loginWatch = null;
+      }
       this.autoLoginAttempts = 0;
       this.autoLoginFailed = false;
-      void this.persistPendingCredentials();
+      // Only a worker's manual login is stored for 12 hours; the kiosk uses its
+      // own saved login.
+      if (!this.isAutonomousVisit()) void this.persistPendingCredentials();
     }
   }
 
@@ -1132,10 +1319,8 @@ export class BulinsController {
     return { ok: true };
   }
 
-  // Where a PDF from the portal is saved: the Desktop, because that is where
-  // the Desktop watcher looks. The policy's name carries its number, so an
-  // existing same-named file is replaced rather than suffixed (" (2)" would
-  // break extractPolicyNumber); the invoice's upload id is unique.
+  // Keep both files on collisions. Parsing uses the original portal name,
+  // independent of the suffix on the file actually saved to the Desktop.
   downloadTarget(filename) {
     let dir = "";
     try {
@@ -1150,13 +1335,10 @@ export class BulinsController {
       // them, but a broken response must not make the save path fail.
       .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_");
     if (!safe || safe === "." || safe === "..") return "";
-    const target = path.join(dir, safe);
-    if (isPolicyPdfName(safe) && fs.existsSync(target)) {
-      try {
-        fs.rmSync(target, { force: true });
-      } catch (err) {
-        console.error("[Bulins] could not replace the old policy PDF:", err);
-      }
+    let target = path.join(dir, safe);
+    const reserved = new Set([...this.downloads.values()].map((entry) => entry.savePath));
+    for (let n = 2; fs.existsSync(target) || reserved.has(target); n++) {
+      target = path.join(dir, `${safe.slice(0, -4)} (${n}).pdf`);
     }
     return target;
   }
@@ -1167,7 +1349,7 @@ export class BulinsController {
   // "Save as" dialog.
   download(url) {
     const wc = this.view && this.view.webContents;
-    if (!wc || wc.isDestroyed()) {
+    if (!wc || wc.isDestroyed() || !this.isOpen || !this.issued || !isPortalSavedUrl(wc.getURL())) {
       const error = "The Bulins view is not open.";
       this.noteError("download", "A policy PDF could not be downloaded.", error);
       return { ok: false, error };
@@ -1199,7 +1381,7 @@ export class BulinsController {
   // two PDFs (and printing them for a walk-in) and the page is re-drawn with
   // the "Mark as completed" button.
   handleSavedPage(url) {
-    if (this.issued || !isPortalSavedUrl(url)) return;
+    if (!this.isOpen || this.issued || !isPortalSavedUrl(url)) return;
     this.issued = true;
     this.issuedAt = Date.now();
     this.log(
@@ -1210,6 +1392,11 @@ export class BulinsController {
       this.onSavedPage({
         mode: this.context && this.context.mode ? this.context.mode : "walkin",
         issuedAt: this.issuedAt,
+        visitId: this.visitId,
+        scanId: this.context?.scanId,
+        record: this.visitRecord(),
+        nonTurk: this.nonTurk,
+        paymentType: this.paymentType,
       });
     } catch (err) {
       console.error("[Bulins] saved-page handler failed:", err);
@@ -1238,7 +1425,10 @@ export class BulinsController {
     } catch (err) {
       url = "";
     }
-    if (url && this.seenUrls.has(url)) {
+    const chain = typeof item.getURLChain === "function" ? item.getURLChain() : [];
+    const requested = [...chain, url].find((link) => this.requestedUrls.has(link));
+    if (requested) url = requested;
+    if (requested && this.seenUrls.has(url)) {
       // The worker clicked the link our overlay already asked for (or clicked
       // it twice): the first file is here, a second copy would be printed too.
       try {
@@ -1249,27 +1439,31 @@ export class BulinsController {
       this.log("[Bulins]", `ignored a duplicate download of "${filename}".`);
       return;
     }
-    if (url) this.seenUrls.add(url);
+    if (requested) this.seenUrls.add(url);
 
     const isPolicy = isPolicyPdfName(filename);
     // Only the files downloaded AFTER the portal confirmed the save are the
     // issued policy and its payment slip. A preview ("ПРЕГЛЕД") downloaded on
     // an earlier page is still sent to the Desktop (it is the worker's file) but
     // it must never make the completion button light up.
-    const counted = this.issued === true;
+    const visitId = this.visitId;
+    const downloads = this.downloads;
+    const counted = this.isOpen && this.issued && visitId && requested;
     const target = this.downloadTarget(filename);
     if (target) {
       try {
         item.setSavePath(target);
       } catch (err) {
         console.error("[Bulins] could not set the download path:", err);
+        this.noteError("download", "Could not save the PDF on the Desktop.", String(err));
+        return;
       }
     }
 
-    if (!counted) {
+    if (!counted || !target) {
       this.log(
         "[Bulins]",
-        `"${filename}" was downloaded before the policy was saved; not counted.`
+        `"${filename}" is not an issued print link for this visit; not counted.`
       );
       return;
     }
@@ -1290,15 +1484,22 @@ export class BulinsController {
     );
 
     item.once("done", (_event, state) => {
+      if (downloads !== this.downloads) return;
       entry.state = String(state || "");
       if (state === "completed") {
         try {
-          const saved = entry.savePath || item.getSavePath();
+          const saved = item.getSavePath() || entry.savePath;
+          if (path.resolve(saved) !== path.resolve(target)) throw new Error("Unexpected PDF path");
           const stat = fs.statSync(saved);
+          if (!stat.isFile() || !stat.size) throw new Error("Empty download");
           entry.savePath = saved;
           entry.size = stat.size;
+          if (!this.onVisitPdf({ visitId, filename, savePath: saved, signature: pdfSignature(stat) })) {
+            throw new Error("PDF does not belong to the active watch");
+          }
         } catch (err) {
-          // The size is only for the log; the file is still there.
+          this.noteError("download", `Could not confirm ${filename}.`, String(err));
+          return;
         }
         entry.completed = true;
         this.log(
@@ -1390,9 +1591,9 @@ export class BulinsController {
     if (!this.downloadBound) {
       this.downloadBound = true;
       try {
-        wc.session.on("will-download", (_event, item) =>
-          this.handleDownload(item)
-        );
+        wc.session.on("will-download", (_event, item, sender) => {
+          if (sender === this.view?.webContents && this.isOpen) this.handleDownload(item);
+        });
       } catch (err) {
         console.error("[Bulins] could not watch the downloads:", err);
       }
@@ -1403,6 +1604,11 @@ export class BulinsController {
     // to retype what the app already knows. A corrected value is non-empty and
     // is never overwritten (see the injected script in ./bulinsFields.js).
     wc.on("did-finish-load", () => {
+      // A page finished: the load watchdog of an autonomous visit is done.
+      if (this.loadWatch) {
+        clearTimeout(this.loadWatch);
+        this.loadWatch = null;
+      }
       const url = wc.getURL();
       if (isBulinsPageUrl(url)) this.lastPageUrl = url;
       // The portal's "policy saved" page is the start of the end of the visit:
@@ -1457,10 +1663,25 @@ export class BulinsController {
         }).`,
         String(url || "")
       );
+      // A blank view must not sit over the kiosk: the autonomous visit ends and
+      // the kiosk shows its error screen (the scan goes back to the queue).
+      if (this.isAutonomousVisit() && this.isOpen) this.close("page-load");
     });
     // Ctrl/Cmd+Shift+B closes the Bulins form - a fallback for pages where the
-    // injected button cannot be shown.
+    // injected button cannot be shown. F12, on an autonomous visit, toggles the
+    // kiosk window's full screen (never DevTools there).
     wc.on("before-input-event", (event, input) => {
+      if (
+        input.type === "keyDown" &&
+        (input.key === "F12" || input.code === "F12") &&
+        this.context &&
+        this.context.autonomous === true &&
+        typeof this.onToggleFullScreen === "function"
+      ) {
+        event.preventDefault();
+        this.onToggleFullScreen();
+        return;
+      }
       if (
         input.type === "keyDown" &&
         (input.control || input.meta) &&
@@ -1483,6 +1704,7 @@ export class BulinsController {
       );
       // A dead view must not keep `open` true for ever: a scan checks that flag
       // and would stay queued behind a window that can never be used again.
+      if (this.context?.scanId && this.isOpen) this.close("view-crash");
       this.isOpen = false;
       try {
         if (win && !win.isDestroyed() && this.view) {
@@ -1518,6 +1740,10 @@ export class BulinsController {
   }
 
   open(context) {
+    this.context =
+      context && typeof context === "object" ? context : { mode: "walkin" };
+    // The host window is resolved AFTER the context is known: an autonomous
+    // (kiosk) visit is drawn on the kiosk window, every other visit on the app.
     const win = this.getWindow();
     if (!win || win.isDestroyed()) {
       const message = "The main window is not available.";
@@ -1525,8 +1751,6 @@ export class BulinsController {
       return { ok: false, error: message };
     }
 
-    this.context =
-      context && typeof context === "object" ? context : { mode: "walkin" };
     this.context.nonTurk = this.context.nonTurk === true;
     this.context.paymentType =
       this.context.paymentType === "Card" ? "Card" : "Cash";
@@ -1564,14 +1788,19 @@ export class BulinsController {
     this.autoLoginAttempts = 0;
     this.autoLoginFailed = false;
     // Loads a stored login (clearing it if the 12-hour window has ended) and
-    // schedules its deletion at the end of the window.
-    this.credentials();
+    // schedules its deletion at the end of the window. An autonomous (kiosk)
+    // visit uses the kiosk's own saved login instead (see autonomousCredentials)
+    // - it never expires, and the worker's 12-hour window is left untouched.
+    if (!this.isAutonomousVisit()) {
+      this.credentials();
+    }
+    if (!sameVisit) this.rememberedInputs.clear();
     if (resumed) {
       const fields =
         this.context.fields && typeof this.context.fields === "object"
           ? this.context.fields
           : {};
-      this.formSuppressed = new Set(Object.keys(fields));
+      this.formSuppressed = new Set(this.context.scanId ? this.context.workerFields || [] : Object.keys(fields));
       // Policy/blanc numbers of an earlier visit must not come back through the
       // remembered values either when this visit issues a new policy.
       if (Array.isArray(this.context.suppressRemembered)) {
@@ -1580,7 +1809,6 @@ export class BulinsController {
         }
       }
     } else {
-      this.rememberedInputs.clear();
       this.formSuppressed.clear();
     }
     // These only told this method what to do; they are not part of the visit.
@@ -1598,6 +1826,10 @@ export class BulinsController {
       this.issued = false;
       this.completed = false;
       this.issuedAt = 0;
+      if (this.autoCompleteTimer) {
+        clearTimeout(this.autoCompleteTimer);
+        this.autoCompleteTimer = null;
+      }
       this.nonTurk = this.context.nonTurk;
       this.downloads = new Map();
       this.requestedUrls = new Set();
@@ -1608,12 +1840,37 @@ export class BulinsController {
     }
 
     const view = this.ensureView();
+    // The kiosk wizard is dark: a light view background would show as a white
+    // flash between portal pages and before the page's preload cover exists.
+    try {
+      view.setBackgroundColor(this.isAutonomousVisit() ? "#1e222a" : "#ffffff");
+    } catch (err) {
+      console.error("[Bulins] could not set the view background:", err);
+    }
     if (!this.isOpen) {
       win.contentView.addChildView(view);
       this.isOpen = true;
-      if (!this.resizeBound) {
-        this.resizeBound = true;
-        win.on("resize", () => this.layout());
+      // The hosting window gets the resize listener. An autonomous visit lives
+      // on the kiosk window, so a host change lets the old window go first.
+      if (!this.resizeHandler) this.resizeHandler = () => this.layout();
+      if (
+        this.resizeWindow &&
+        this.resizeWindow !== win &&
+        !this.resizeWindow.isDestroyed()
+      ) {
+        try {
+          this.resizeWindow.removeListener("resize", this.resizeHandler);
+        } catch (err) {
+          // The old host is already gone.
+        }
+      }
+      if (this.resizeWindow !== win) {
+        this.resizeWindow = win;
+        try {
+          win.on("resize", this.resizeHandler);
+        } catch (err) {
+          console.error("[Bulins] could not watch the window's size:", err);
+        }
       }
     }
 
@@ -1632,7 +1889,25 @@ export class BulinsController {
         "The Bulins page could not be opened.",
         String((err && err.message) || err || "")
       );
+      if (this.isAutonomousVisit() && this.isOpen) this.close("page-load");
     });
+    // An autonomous visit ends itself when the portal never finishes loading: a
+    // blank view would hide the kiosk and keep every later scan queued.
+    if (this.loadWatch) clearTimeout(this.loadWatch);
+    this.loadWatch = null;
+    if (this.isAutonomousVisit()) {
+      const loadVisitId = this.visitId;
+      this.loadWatch = setTimeout(() => {
+        this.loadWatch = null;
+        if (!this.isOpen || this.visitId !== loadVisitId || this.issued) return;
+        this.noteError(
+          "page-load",
+          "The Bulins page did not finish loading.",
+          targetUrl
+        );
+        this.close("page-load");
+      }, AUTONOMOUS_PAGE_LOAD_TIMEOUT_MS);
+    }
     view.webContents.focus();
     // A scan can start this flow by itself while the app is behind another
     // window: bring the app forward so the portal is actually seen.
@@ -1654,6 +1929,18 @@ export class BulinsController {
       clearTimeout(this.scrapeTimer);
       this.scrapeTimer = null;
     }
+    if (this.autoCompleteTimer) {
+      clearTimeout(this.autoCompleteTimer);
+      this.autoCompleteTimer = null;
+    }
+    if (this.loadWatch) {
+      clearTimeout(this.loadWatch);
+      this.loadWatch = null;
+    }
+    if (this.loginWatch) {
+      clearTimeout(this.loginWatch);
+      this.loginWatch = null;
+    }
     const win = this.getWindow();
     this.isOpen = false;
     if (win && !win.isDestroyed()) {
@@ -1669,6 +1956,19 @@ export class BulinsController {
     // the portal confirmed the save, and the office's non-Turk tick.
     const context = { ...(this.context || {}) };
     context.record = this.visitRecord();
+    context.reason = String(reason || "");
+    context.cancelled = reason === "scan-cancelled" && !this.issued;
+    if (context.scanId) {
+      // A deliberately cleared plate must not be resurrected when the dashboard
+      // combines the scan with the portal's record.
+      context.fields = { ...context.fields };
+      for (const edit of this.rememberedList()) {
+        if (edit.cleared && edit.target) delete context.fields[edit.target];
+      }
+    }
+    if (context.scanId && this.issued) {
+      context.scanSelections = this.rememberedList().filter((entry) => entry.tag === "select");
+    }
     context.issued = this.issued;
     context.completed = this.completed;
     context.nonTurk = this.nonTurk;
@@ -1683,7 +1983,7 @@ export class BulinsController {
       this.rememberSeries(context.record.BlancSeries);
     }
     // The client name/address of this policy become local suggestions too.
-    this.rememberRecordSuggestions(context.record);
+    if (!context.cancelled) this.rememberRecordSuggestions(context.record);
     this.context = null;
     this.log(
       "[Bulins]",
@@ -1693,7 +1993,8 @@ export class BulinsController {
     // A saved/completed policy ends this visit for good: the next open is a new
     // customer and must not inherit the remembered portal values or resume the
     // saved page.
-    if (this.issued || this.completed) {
+    if (this.issued || this.completed || context.cancelled) {
+      if (context.cancelled) this.lastSnapshots = [];
       this.rememberedInputs.clear();
       this.formSuppressed.clear();
       this.visitId = "";
@@ -1761,7 +2062,9 @@ export class BulinsController {
       !this.autoLoginFailed &&
       this.autoLoginAttempts < 1
     ) {
-      const pair = this.credentials();
+      const pair = this.isAutonomousVisit()
+        ? this.autonomousCredentials()
+        : this.credentials();
       if (pair) {
         autoLogin = { username: pair.username, password: pair.password };
       }
@@ -1961,8 +2264,9 @@ export class BulinsController {
   }
 
   async scrape() {
+    const visit = this.context;
     const wc = this.view && this.view.webContents;
-    if (!wc || wc.isDestroyed()) return null;
+    if (!visit || !wc || wc.isDestroyed()) return null;
 
     let snapshot;
     try {
@@ -1976,7 +2280,7 @@ export class BulinsController {
       );
       return null;
     }
-    if (!snapshot || typeof snapshot !== "object") return null;
+    if (visit !== this.context || !snapshot || typeof snapshot !== "object") return null;
 
     // A portal page that shows its .NET NullReferenceException is recorded with
     // its URL before anything else; the raw page is still not kept.
@@ -2008,10 +2312,11 @@ export class BulinsController {
       record,
     };
 
-    await this.persist(entry);
+    if (!visit.scanId) await this.persist(entry);
+    if (visit !== this.context) return null;
     this.lastSnapshots.push(entry);
     while (this.lastSnapshots.length > 20) this.lastSnapshots.shift();
-    this.onScraped(entry);
+    if (!visit.scanId) this.onScraped(entry);
 
     const filled = Object.keys(record).filter((k) => record[k]).length;
     console.log(`[Bulins] scraped ${filled} field(s) from ${entry.url}`);
