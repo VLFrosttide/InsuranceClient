@@ -95,6 +95,16 @@ const DEFAULT_LABELS = {
   show: "Покажи инфо / Show info",
   prev: "Предишна страница / Previous page",
   next: "Следваща страница / Next page",
+  // The calendar button on the portal's date fields (see applyDatePickers in
+  // the injected script below).
+  dateOpen: "Изберете дата / Choose a date",
+  dateToday: "Днес / Today",
+  dateClear: "Изчисти / Clear",
+  datePrev: "Предишен месец / Previous month",
+  dateNext: "Следващ месец / Next month",
+  dateMonths:
+    "Януари,Февруари,Март,Април,Май,Юни,Юли,Август,Септември,Октомври,Ноември,Декември",
+  dateWeekdays: "пн,вт,ср,чт,пт,сб,нд",
   saved: "✓ Полицата е записана / Policy saved",
   complete: "Маркирай като завършена / Mark as completed",
   completeHint: "Изтеглени PDF: {n}/2",
@@ -1389,7 +1399,7 @@ export const OVERLAY_SCRIPT = String.raw`
     // ------------------------------------------------------------------
     var NAV_WORDS = {
       prev: ["previous", "prev", "back", "geri", "onceki", "önceki", "назад", "предиш", "обратно"],
-      next: ["next", "continue", "devam", "ileri", "sonraki", "напред", "продължи", "следващ"],
+      next: ["next", "continue", "forward", "devam", "ileri", "sonraki", "напред", "продължи", "следващ"],
     };
     var NAV_GLYPHS = {
       prev: ["←", "◀", "«", "‹"],
@@ -1402,7 +1412,7 @@ export const OVERLAY_SCRIPT = String.raw`
       try {
         visible.push(el.innerText || el.textContent || "");
       } catch (e) {}
-      ["value", "alt", "title", "name", "id", "aria-label", "src"].forEach(function (attr) {
+      ["value", "alt", "title", "name", "id", "aria-label", "src", "href", "onclick"].forEach(function (attr) {
         try {
           var value = el.getAttribute(attr);
           if (value) attrs.push(value);
@@ -2838,11 +2848,18 @@ export const OVERLAY_SCRIPT = String.raw`
       shadow.appendChild(card);
     }
 
-    if (!shadow.getElementById("nav")) {
-      // Fixed page arrows: the portal's own ones live under its form, so the
-      // worker would have to scroll to the bottom to move on. These copies sit
-      // at the bottom-right and click the portal's controls themselves.
-      var nav = document.createElement("div");
+    // Fixed page arrows: the portal's own ones live under its form, so the
+    // worker would have to scroll to the bottom to move on. These copies sit
+    // at the bottom-right and click the portal's controls themselves.
+    //
+    // A page is injected twice (dom-ready with ready:false, then did-finish-load
+    // with ready:true). The arrows are created once, but the sync is bound again
+    // on every injection: a sync kept from the first injection would hold that
+    // payload's ready:false for ever and the arrows would never appear on a
+    // finished page.
+    var nav = shadow.getElementById("nav");
+    if (!nav) {
+      nav = document.createElement("div");
       nav.id = "nav";
       nav.style.cssText =
         "position:fixed;right:14px;bottom:14px;z-index:2147483647;display:none;" +
@@ -2867,12 +2884,18 @@ export const OVERLAY_SCRIPT = String.raw`
         return button;
       };
 
-      var prevBtn = makeNavButton("prevPage", "←", PAYLOAD.labels.prev, "prev");
-      var nextBtn = makeNavButton("nextPage", "→", PAYLOAD.labels.next, "next");
-      nav.appendChild(prevBtn);
-      nav.appendChild(nextBtn);
+      nav.appendChild(makeNavButton("prevPage", "←", PAYLOAD.labels.prev, "prev"));
+      nav.appendChild(makeNavButton("nextPage", "→", PAYLOAD.labels.next, "next"));
       shadow.appendChild(nav);
-
+    }
+    var prevBtn = shadow.getElementById("prevPage");
+    var nextBtn = shadow.getElementById("nextPage");
+    if (nav && prevBtn && nextBtn) {
+      // The tooltips follow the language of the injection that bound last.
+      prevBtn.title = PAYLOAD.labels.prev;
+      prevBtn.setAttribute("aria-label", PAYLOAD.labels.prev);
+      nextBtn.title = PAYLOAD.labels.next;
+      nextBtn.setAttribute("aria-label", PAYLOAD.labels.next);
       var syncNav = function () {
         // A page that is still building (dom-ready) or one showing the portal's
         // error must not offer a click that could send a partial postback. In
@@ -2891,6 +2914,467 @@ export const OVERLAY_SCRIPT = String.raw`
       };
       shadow.__insuranceNav = { prev: prevBtn, next: nextBtn, sync: syncNav };
       syncNav();
+    }
+
+    // ------------------------------------------------------------------
+    // Calendar picker for the portal's date fields.
+    //
+    // The portal's own calendar sits next to its date inputs, but inside the
+    // embedded view it never shows (a popup the view refuses, or a widget the
+    // portal hides). The worker is left with a bare text box for the policy's
+    // dates. Each date field therefore gets a small calendar button in the
+    // overlay (shadow DOM, so no portal stylesheet can hide it) that opens our
+    // own dd.mm.yyyy calendar and writes the picked day in the portal's own
+    // format (dd.mm.yyyy - or the separator the field already uses). The kiosk
+    // wizard draws the same picker on its date cards (see below).
+    // ------------------------------------------------------------------
+    var datePad2 = function (n) { return (n < 10 ? "0" : "") + n; };
+    var dateIsoFromDate = function (d) {
+      return d.getFullYear() + "-" + datePad2(d.getMonth() + 1) + "-" + datePad2(d.getDate());
+    };
+    var dateTodayIso = function () { return dateIsoFromDate(new Date()); };
+    var dateIsoFromValue = function (value) {
+      var text = String(value == null ? "" : value).trim();
+      if (!text) return "";
+      var m = text.match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (m) {
+        var y = Number(m[1]);
+        var mo = Number(m[2]);
+        var da = Number(m[3]);
+        var d = new Date(y, mo - 1, da);
+        if (d.getFullYear() === y && d.getMonth() === mo - 1 && d.getDate() === da) {
+          return m[1] + "-" + m[2] + "-" + m[3];
+        }
+        return "";
+      }
+      m = text.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})/);
+      if (!m) return "";
+      var day = Number(m[1]);
+      var month = Number(m[2]);
+      var year = Number(m[3]);
+      var dd = new Date(year, month - 1, day);
+      if (dd.getFullYear() !== year || dd.getMonth() !== month - 1 || dd.getDate() !== day) {
+        return "";
+      }
+      return year + "-" + datePad2(month) + "-" + datePad2(day);
+    };
+    var dateMonthGrid = function (iso) {
+      var base = dateIsoFromValue(iso) || dateTodayIso();
+      var y = Number(base.slice(0, 4));
+      var mo = Number(base.slice(5, 7));
+      var first = new Date(y, mo - 1, 1);
+      // Monday first, the way the office reads a week.
+      var start = new Date(y, mo - 1, 1 - ((first.getDay() + 6) % 7));
+      var cells = [];
+      for (var i = 0; i < 42; i += 1) {
+        cells.push(dateIsoFromDate(new Date(start.getFullYear(), start.getMonth(), start.getDate() + i)));
+      }
+      return cells;
+    };
+    var DATE_MONTH_NAMES_FALLBACK = [
+      "Януари", "Февруари", "Март", "Април", "Май", "Юни",
+      "Юли", "Август", "Септември", "Октомври", "Ноември", "Декември"
+    ];
+    var DATE_WEEKDAYS_FALLBACK = ["пн", "вт", "ср", "чт", "пт", "сб", "нд"];
+    var dateMonthLabel = function (iso) {
+      var base = dateIsoFromValue(iso) || dateTodayIso();
+      var names = String((PAYLOAD.labels && PAYLOAD.labels.dateMonths) || "").split(",");
+      var name = String(names[Number(base.slice(5, 7)) - 1] || "").trim();
+      if (!name) name = DATE_MONTH_NAMES_FALLBACK[Number(base.slice(5, 7)) - 1];
+      return name + " " + base.slice(0, 4);
+    };
+    var DATE_FIELD_WORDS = [
+      "дата", "date", "tarih", "tarihi", "tescil", "valid from", "valid until",
+      "registration date", "first registration", "baslangic", "başlangıç",
+      "bitis", "bitiş", "contractbegin", "contractend"
+    ];
+    var DATE_FIELD_NAME_PATTERN =
+      /contract\.?(begin|end)|contractbegin|contractend|(^|[._-])(date|tarih)([._-]|$)|startdate|enddate|registrationdate|dknvalidity/i;
+    var isDateField = function (el) {
+      if (!el) return false;
+      var type = String(el.type || "text").toLowerCase();
+      if (type === "date" || type === "datetime-local") return true;
+      if (type !== "text" && type !== "search" && type !== "tel" && type !== "") return false;
+      var name = "";
+      try {
+        name = String(el.name || "") + " " + String(el.id || "") + " " +
+          String(el.getAttribute("name") || "") + " " + String(el.getAttribute("id") || "");
+      } catch (e) {}
+      if (DATE_FIELD_NAME_PATTERN.test(name)) return true;
+      var target = "";
+      try { target = rememberTarget(el); } catch (e) {}
+      if (target === "StartDate" || target === "RegistrationDate") return true;
+      var text = labelOf(el);
+      for (var i = 0; i < DATE_FIELD_WORDS.length; i += 1) {
+        if (hasWord(text, DATE_FIELD_WORDS[i])) return true;
+      }
+      // A value that already reads as a date (the portal's date fields carry
+      // dd.mm.yyyy; a field with no telling label is still a date field).
+      var value = String(el.value || "").trim();
+      if (/^\d{1,2}[./-]\d{1,2}[./-]\d{4}/.test(value)) return true;
+      return false;
+    };
+    var formatPortalDate = function (el, iso) {
+      var value = dateIsoFromValue(iso);
+      if (!value) return "";
+      var type = String((el && el.type) || "").toLowerCase();
+      if (type === "date") return value;
+      if (type === "datetime-local") return value + "T00:00";
+      var sep = ".";
+      try {
+        var current = String((el && el.value) || "").trim();
+        var m = current.match(/^\d{1,2}([./-])\d{1,2}\1\d{4}/);
+        if (m) sep = m[1];
+      } catch (e) {}
+      return value.slice(8, 10) + sep + value.slice(5, 7) + sep + value.slice(0, 4);
+    };
+
+    var datePickList = shadow.__insuranceDatePickers || [];
+    shadow.__insuranceDatePickers = datePickList;
+    var datePickSeq = Number(shadow.__insuranceDateSeq || 0);
+
+    var positionDateButtons = function () {
+      var viewW = window.innerWidth ||
+        (document.documentElement && document.documentElement.clientWidth) || 2000;
+      var viewH = window.innerHeight ||
+        (document.documentElement && document.documentElement.clientHeight) || 2000;
+      for (var i = datePickList.length - 1; i >= 0; i -= 1) {
+        var entry = datePickList[i];
+        var el = entry && entry.el;
+        var btn = entry && entry.button;
+        if (!el || !btn || el.isConnected === false) {
+          if (btn && btn.parentNode) btn.parentNode.removeChild(btn);
+          datePickList.splice(i, 1);
+          continue;
+        }
+        var shown = visible(el) && !el.disabled && !el.readOnly;
+        var box = shown ? el.getBoundingClientRect() : null;
+        var size = 24;
+        var inside = Boolean(box && box.width >= 80 && box.height >= 20);
+        var x = box ? (inside ? box.left + box.width - size - 3 : box.left + box.width + 3) : -1;
+        var y = box ? box.top + (box.height - size) / 2 : -1;
+        var fits = Boolean(shown && box && x >= 0 && y >= 0 && x + size <= viewW && y + size <= viewH);
+        btn.style.display = fits ? "inline-flex" : "none";
+        if (fits) {
+          btn.style.left = Math.round(x) + "px";
+          btn.style.top = Math.round(y) + "px";
+        }
+      }
+    };
+
+    var ensureDatePopup = function () {
+      var box = shadow.getElementById("datePickerPopup");
+      if (box) return box;
+      box = document.createElement("div");
+      box.id = "datePickerPopup";
+      box.setAttribute("role", "dialog");
+      box.style.cssText =
+        "position:fixed;display:none;z-index:2147483647;width:252px;padding:8px;" +
+        "background:#1e222a;border:1px solid #3a4250;border-radius:10px;" +
+        "box-shadow:0 8px 26px rgba(0,0,0,.5);color:#e8ecf3;" +
+        "font-family:system-ui,-apple-system,Segoe UI,sans-serif;font-size:12px;";
+
+      var head = document.createElement("div");
+      head.style.cssText =
+        "display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;";
+      var navStyle =
+        "width:28px;height:26px;flex:0 0 28px;background:#3a4250;color:#e8ecf3;" +
+        "border:none;border-radius:6px;font-size:14px;line-height:1;cursor:pointer;";
+      var prev = document.createElement("button");
+      prev.type = "button";
+      prev.id = "datePickerPrev";
+      prev.textContent = "‹";
+      prev.title = PAYLOAD.labels.datePrev;
+      prev.setAttribute("aria-label", PAYLOAD.labels.datePrev);
+      prev.style.cssText = navStyle;
+      prev.addEventListener("click", function () { shiftDateMonth(-1); });
+      var label = document.createElement("span");
+      label.id = "datePickerLabel";
+      label.style.cssText = "flex:1;text-align:center;font-weight:700;font-size:13px;white-space:nowrap;";
+      var next = document.createElement("button");
+      next.type = "button";
+      next.id = "datePickerNext";
+      next.textContent = "›";
+      next.title = PAYLOAD.labels.dateNext;
+      next.setAttribute("aria-label", PAYLOAD.labels.dateNext);
+      next.style.cssText = navStyle;
+      next.addEventListener("click", function () { shiftDateMonth(1); });
+      head.appendChild(prev);
+      head.appendChild(label);
+      head.appendChild(next);
+      box.appendChild(head);
+
+      var week = document.createElement("div");
+      week.id = "datePickerWeek";
+      week.style.cssText =
+        "display:grid;grid-template-columns:repeat(7,1fr);gap:2px;margin-bottom:2px;" +
+        "color:#9aa3b2;font-size:11px;text-align:center;";
+      var weekNames = String((PAYLOAD.labels && PAYLOAD.labels.dateWeekdays) || "").split(",");
+      for (var w = 0; w < 7; w += 1) {
+        var cell = document.createElement("span");
+        var weekName = String(weekNames[w] || "").trim();
+        cell.textContent = weekName || DATE_WEEKDAYS_FALLBACK[w];
+        week.appendChild(cell);
+      }
+      box.appendChild(week);
+
+      var grid = document.createElement("div");
+      grid.id = "datePickerGrid";
+      grid.style.cssText = "display:grid;grid-template-columns:repeat(7,1fr);gap:2px;";
+      grid.addEventListener("click", function (event) {
+        var target = event && event.target;
+        var iso = "";
+        try {
+          iso = target && target.getAttribute ? target.getAttribute("data-iso") || "" : "";
+        } catch (e) {}
+        if (!iso) return;
+        if (shadow.__insuranceDates && shadow.__insuranceDates.pick) {
+          shadow.__insuranceDates.pick(iso);
+        }
+      });
+      box.appendChild(grid);
+
+      var foot = document.createElement("div");
+      foot.style.cssText = "display:flex;gap:6px;margin-top:8px;";
+      var footStyle =
+        "flex:1;padding:6px 8px;background:#272d38;color:#e8ecf3;" +
+        "border:1px solid #3a4250;border-radius:6px;font-size:12px;cursor:pointer;";
+      var todayBtn = document.createElement("button");
+      todayBtn.type = "button";
+      todayBtn.id = "datePickerToday";
+      todayBtn.textContent = PAYLOAD.labels.dateToday;
+      todayBtn.style.cssText = footStyle;
+      todayBtn.addEventListener("click", function () {
+        if (shadow.__insuranceDates && shadow.__insuranceDates.pick) {
+          shadow.__insuranceDates.pick(dateTodayIso());
+        }
+      });
+      var clearBtn = document.createElement("button");
+      clearBtn.type = "button";
+      clearBtn.id = "datePickerClear";
+      clearBtn.textContent = PAYLOAD.labels.dateClear;
+      clearBtn.style.cssText = footStyle;
+      clearBtn.addEventListener("click", function () {
+        if (shadow.__insuranceDates && shadow.__insuranceDates.clear) {
+          shadow.__insuranceDates.clear();
+        }
+      });
+      foot.appendChild(todayBtn);
+      foot.appendChild(clearBtn);
+      box.appendChild(foot);
+
+      shadow.appendChild(box);
+      return box;
+    };
+
+    var renderDatePopup = function () {
+      var box = ensureDatePopup();
+      var label = shadow.getElementById("datePickerLabel");
+      var grid = shadow.getElementById("datePickerGrid");
+      if (!box || !grid) return;
+      var month = dateIsoFromValue(shadow.__insuranceDateMonth) || dateTodayIso();
+      var monthKey = month.slice(0, 7);
+      var today = dateTodayIso();
+      var target = shadow.__insuranceDateTarget || null;
+      var selected = target ? dateIsoFromValue(target.value) : "";
+      if (label) label.textContent = dateMonthLabel(month);
+      grid.textContent = "";
+      var cells = dateMonthGrid(month);
+      for (var i = 0; i < cells.length; i += 1) {
+        var day = cells[i];
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.textContent = String(Number(day.slice(8, 10)));
+        btn.setAttribute("data-iso", day);
+        btn.setAttribute(
+          "title",
+          day.slice(8, 10) + "." + day.slice(5, 7) + "." + day.slice(0, 4)
+        );
+        var style =
+          "height:26px;padding:0;border:1px solid transparent;border-radius:6px;" +
+          "background:transparent;font-size:12px;cursor:pointer;";
+        style += day.slice(0, 7) !== monthKey ? "color:#6b7688;" : "color:#e8ecf3;";
+        if (day === today) style += "border-color:#4f8cff;";
+        if (day === selected) {
+          style += "background:#4f8cff;color:#fff;border-color:#4f8cff;font-weight:700;";
+        }
+        btn.style.cssText = style;
+        grid.appendChild(btn);
+      }
+    };
+    var shiftDateMonth = function (delta) {
+      var base = dateIsoFromValue(shadow.__insuranceDateMonth) || dateTodayIso();
+      var y = Number(base.slice(0, 4));
+      var m = Number(base.slice(5, 7)) - 1 + delta;
+      shadow.__insuranceDateMonth = dateIsoFromDate(new Date(y, m, 1));
+      renderDatePopup();
+    };
+    var closeDatePopup = function () {
+      var box = shadow.getElementById("datePickerPopup");
+      if (box) box.style.display = "none";
+      if (shadow.__insuranceDateDown) {
+        if (document.removeEventListener) {
+          document.removeEventListener("mousedown", shadow.__insuranceDateDown, true);
+        }
+        shadow.__insuranceDateDown = null;
+      }
+      if (shadow.__insuranceDateKey) {
+        if (document.removeEventListener) {
+          document.removeEventListener("keydown", shadow.__insuranceDateKey, true);
+        }
+        shadow.__insuranceDateKey = null;
+      }
+    };
+    var positionDatePopup = function () {
+      var box = shadow.getElementById("datePickerPopup");
+      if (!box || box.style.display === "none") return;
+      var target = shadow.__insuranceDateTarget;
+      if (!target || target.isConnected === false) {
+        closeDatePopup();
+        return;
+      }
+      var rect = target.getBoundingClientRect();
+      var viewW = window.innerWidth ||
+        (document.documentElement && document.documentElement.clientWidth) || 1280;
+      var viewH = window.innerHeight ||
+        (document.documentElement && document.documentElement.clientHeight) || 800;
+      var width = box.offsetWidth || 252;
+      var height = box.offsetHeight || 280;
+      var left = Math.min(Math.max(8, rect.left), Math.max(8, viewW - width - 8));
+      var below = rect.bottom + 4 + height <= viewH - 8;
+      var top = below ? rect.bottom + 4 : Math.max(8, rect.top - height - 4);
+      box.style.left = Math.round(left) + "px";
+      box.style.top = Math.round(top) + "px";
+    };
+    var dateOutsideDown = function (event) {
+      var box = shadow.getElementById("datePickerPopup");
+      if (!box || box.style.display === "none") return;
+      var target = event && event.target;
+      var inside = function (node) {
+        if (!node || !target) return false;
+        return node === target || Boolean(node.contains && node.contains(target));
+      };
+      if (inside(box) || inside(shadow.__insuranceDateTarget) || inside(shadow.__insuranceDateButton)) {
+        return;
+      }
+      closeDatePopup();
+    };
+    var dateEscapeKey = function (event) {
+      if (event && event.key === "Escape") closeDatePopup();
+    };
+    var openDatePopup = function (el, button) {
+      if (!el || el.disabled || el.readOnly) return;
+      shadow.__insuranceDateTarget = el;
+      shadow.__insuranceDateButton = button || null;
+      shadow.__insuranceDateMonth = dateIsoFromValue(el.value) || dateTodayIso();
+      renderDatePopup();
+      var box = shadow.getElementById("datePickerPopup");
+      if (!box) return;
+      box.style.display = "block";
+      positionDatePopup();
+      if (!shadow.__insuranceDateDown && document.addEventListener) {
+        shadow.__insuranceDateDown = dateOutsideDown;
+        document.addEventListener("mousedown", dateOutsideDown, true);
+      }
+      if (!shadow.__insuranceDateKey && document.addEventListener) {
+        shadow.__insuranceDateKey = dateEscapeKey;
+        document.addEventListener("keydown", dateEscapeKey, true);
+      }
+    };
+    var applyDateValue = function (iso, clear) {
+      var el = shadow.__insuranceDateTarget;
+      closeDatePopup();
+      if (!el || el.disabled || el.readOnly) return;
+      var text = clear ? "" : formatPortalDate(el, iso);
+      if (!clear && !text) return;
+      try {
+        el.value = text;
+      } catch (e) {}
+      notify(el);
+      try {
+        el.setAttribute("data-insurance-worker-edited", "1");
+        if (clear) el.setAttribute("data-insurance-worker-cleared", "1");
+        else el.removeAttribute("data-insurance-worker-cleared");
+        el.classList.remove(SUSPECT);
+      } catch (e) {}
+      try { markSource(el, "employee"); } catch (e) {}
+      queueRemember(el, true);
+      flushRemembered();
+      try {
+        if (!clear && typeof el.focus === "function") el.focus();
+      } catch (e) {}
+    };
+    var attachDateButton = function (el) {
+      datePickSeq += 1;
+      shadow.__insuranceDateSeq = datePickSeq;
+      var button = document.createElement("button");
+      button.type = "button";
+      button.id = "datePickerBtn" + datePickSeq;
+      button.textContent = "📅";
+      var label = (PAYLOAD.labels && PAYLOAD.labels.dateOpen) || "Choose a date";
+      button.title = label;
+      button.setAttribute("aria-label", label);
+      button.style.cssText =
+        "position:fixed;display:none;align-items:center;justify-content:center;" +
+        "width:24px;height:24px;padding:0;z-index:2147483646;font-size:14px;line-height:1;" +
+        "background:#2a303b;color:#e8ecf3;border:1px solid #3a4250;border-radius:5px;" +
+        "cursor:pointer;pointer-events:auto;box-shadow:0 1px 4px rgba(0,0,0,.35);";
+      button.addEventListener("click", function (event) {
+        if (event && event.preventDefault) event.preventDefault();
+        if (event && event.stopPropagation) event.stopPropagation();
+        openDatePopup(el, button);
+      });
+      shadow.appendChild(button);
+      datePickList.push({ el: el, button: button });
+    };
+    var applyDatePickers = function () {
+      if (PAYLOAD.autonomous === true) return;
+      if (portalHasError()) return;
+      var nodes = document.querySelectorAll("input");
+      for (var i = 0; i < nodes.length; i += 1) {
+        var el = nodes[i];
+        if (!el || isLoginField(el)) continue;
+        var marked = false;
+        try {
+          marked = el.getAttribute("data-insurance-datepicker") === "1";
+        } catch (e) {}
+        if (marked) continue;
+        var type = String(el.type || "text").toLowerCase();
+        if (
+          type === "hidden" || type === "checkbox" || type === "radio" ||
+          type === "file" || type === "submit" || type === "button" ||
+          type === "reset" || type === "image" || type === "password"
+        ) {
+          continue;
+        }
+        if (el.disabled || el.readOnly) continue;
+        if (!isDateField(el)) continue;
+        try {
+          el.setAttribute("data-insurance-datepicker", "1");
+        } catch (e) {}
+        attachDateButton(el);
+      }
+      positionDateButtons();
+    };
+    var syncDateUi = function () {
+      positionDateButtons();
+      positionDatePopup();
+    };
+    shadow.__insuranceDates = {
+      sync: syncDateUi,
+      pick: function (iso) { applyDateValue(iso, false); },
+      clear: function () { applyDateValue("", true); },
+      open: openDatePopup,
+      close: closeDatePopup
+    };
+    if (!shadow.__insuranceDateWindowBound && window.addEventListener) {
+      shadow.__insuranceDateWindowBound = true;
+      window.addEventListener("scroll", function () {
+        if (shadow.__insuranceDates) shadow.__insuranceDates.sync();
+      }, true);
+      window.addEventListener("resize", function () {
+        if (shadow.__insuranceDates) shadow.__insuranceDates.sync();
+      });
     }
 
     // ------------------------------------------------------------------
@@ -3388,6 +3872,10 @@ export const OVERLAY_SCRIPT = String.raw`
         "border-radius:12px;border:1px solid #3a4250;background:#2a313d;color:#e8ecf3;font-size:32px;",
         "font-weight:700;line-height:1;cursor:pointer;touch-action:manipulation;padding:0;}",
         ".auto-clear:active{background:#3d4757;}",
+        ".auto-date-btn{flex:0 0 62px;min-height:56px;display:flex;align-items:center;justify-content:center;",
+        "border-radius:12px;border:1px solid #3a4250;background:#2a313d;color:#e8ecf3;font-size:26px;",
+        "line-height:1;cursor:pointer;touch-action:manipulation;padding:0;}",
+        ".auto-date-btn:active{background:#3d4757;}",
         ".auto-input{flex:1;min-width:0;width:100%;min-height:56px;font-size:20px;padding:12px 14px;background:#1b2029;",
         "color:#e8ecf3;border:1px solid #3a4250;border-radius:12px;outline:none;}",
         "textarea.auto-input{min-height:110px;resize:vertical;}",
@@ -3460,7 +3948,21 @@ export const OVERLAY_SCRIPT = String.raw`
         "border:1px solid #3a4250;background:#1b2029;color:#e8ecf3;cursor:pointer;}",
         ".auto-pick-item.selected{border-color:#4f8cff;background:rgba(79,140,255,.16);}",
         ".auto-pick-close{background:transparent;border:1px solid #3a4250;color:#e8ecf3;border-radius:8px;",
-        "min-height:44px;padding:6px 14px;font-size:16px;cursor:pointer;}"
+        "min-height:44px;padding:6px 14px;font-size:16px;cursor:pointer;}",
+        ".auto-date-nav{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px 0;}",
+        ".auto-date-nav button{min-width:52px;min-height:48px;border-radius:10px;border:1px solid #3a4250;",
+        "background:#1b2029;color:#e8ecf3;font-size:26px;cursor:pointer;touch-action:manipulation;}",
+        ".auto-date-month{flex:1;text-align:center;font-size:19px;font-weight:700;}",
+        ".auto-date-week,.auto-date-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;padding:8px 12px 0;}",
+        ".auto-date-week span{text-align:center;font-size:13px;color:#9aa3b2;}",
+        ".auto-date-day{min-height:52px;border-radius:10px;border:1px solid #3a4250;background:#1b2029;",
+        "color:#e8ecf3;font-size:18px;cursor:pointer;touch-action:manipulation;}",
+        ".auto-date-day.out{color:#6b7688;}",
+        ".auto-date-day.today{border-color:#4f8cff;}",
+        ".auto-date-day.selected{background:#4f8cff;border-color:#4f8cff;color:#fff;font-weight:700;}",
+        ".auto-date-foot{display:flex;gap:10px;padding:10px 12px 12px;}",
+        ".auto-date-foot button{flex:1;min-height:52px;border-radius:10px;border:1px solid #3a4250;",
+        "background:#1b2029;color:#e8ecf3;font-size:18px;cursor:pointer;touch-action:manipulation;}"
       ].join("");
       var autoShell = null;
       var autoTopStep = null;
@@ -3480,6 +3982,7 @@ export const OVERLAY_SCRIPT = String.raw`
       var autoNextBtn = null;
       var autoIssueBtn = null;
       var autoPickBox = null;
+      var autoDateBox = null;
       var autoCards = [];
       var autoSignature = "";
       var autoBusy = false;
@@ -3527,7 +4030,11 @@ export const OVERLAY_SCRIPT = String.raw`
           chooseMakeFirst: "Önce marka seçin",
           noOptions: "Seçenek yok",
           pickSearch: "Ara...",
-          pickNoMatch: "Sonuç bulunamadı"
+          pickNoMatch: "Sonuç bulunamadı",
+          pickDate: "Tarih Seç",
+          today: "Bugün",
+          prevMonth: "Önceki Ay",
+          nextMonth: "Sonraki Ay"
         },
         en: {
           brand: "Self-service",
@@ -3565,7 +4072,11 @@ export const OVERLAY_SCRIPT = String.raw`
           chooseMakeFirst: "Choose make first",
           noOptions: "No options",
           pickSearch: "Search...",
-          pickNoMatch: "No matches"
+          pickNoMatch: "No matches",
+          pickDate: "Choose date",
+          today: "Today",
+          prevMonth: "Previous month",
+          nextMonth: "Next month"
         }
       };
       // The portal's own field names/labels are Bulgarian. The wizard shows
@@ -4139,6 +4650,45 @@ export const OVERLAY_SCRIPT = String.raw`
         }
         return false;
       };
+      // The wizard's date cards get a calendar button of their own: the real
+      // portal's calendar is hidden under the wizard shell, so a date was a
+      // plain text box for the customer.
+      var AUTO_DATE_KEYS = {
+        startDate: 1,
+        endDate: 1,
+        registrationDate: 1,
+        dknValidStart: 1,
+        dknValidEnd: 1
+      };
+      var AUTO_DATE_MONTHS = {
+        tr: ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"],
+        en: ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+      };
+      var AUTO_DATE_WEEKDAYS = {
+        tr: ["Pt", "Sa", "Ça", "Pe", "Cu", "Ct", "Pz"],
+        en: ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+      };
+      var autoIsDateControl = function (el) {
+        if (!el) return false;
+        var tag = String(el.tagName || "").toUpperCase();
+        if (tag !== "INPUT") return false;
+        var type = String(el.type || "text").toLowerCase();
+        if (type === "date" || type === "datetime-local") return true;
+        if (type !== "text" && type !== "search" && type !== "") return false;
+        var key = "";
+        try { key = autoFieldKeyFor(el); } catch (e) {}
+        if (AUTO_DATE_KEYS[key]) return true;
+        var name = "";
+        try { name = String(el.name || el.id || el.getAttribute("name") || "").toLowerCase(); } catch (e) {}
+        if (/contract\.?(begin|end)|contractbegin|contractend|startdate|enddate|registrationdate|dknvalidity/.test(name)) {
+          return true;
+        }
+        var text = autoFold(autoFieldLabel(el) + " " + name);
+        if (hasWord(text, "date") || hasWord(text, "tarih") || text.indexOf("дата") !== -1) {
+          return true;
+        }
+        return false;
+      };
       var autoBuildCountries = function () {
         // Always the complete country list (ISO codes), never the portal's own
         // option texts: those are Bulgarian and several do not match a known
@@ -4385,6 +4935,7 @@ export const OVERLAY_SCRIPT = String.raw`
 
         card.kind = "text";
         card.numeric = autoNumericControl(portal);
+        card.date = autoIsDateControl(portal);
         var input = document.createElement(tag === "TEXTAREA" ? "textarea" : "input");
         input.className = "auto-input";
         if (tag !== "TEXTAREA") input.type = "text";
@@ -4411,6 +4962,16 @@ export const OVERLAY_SCRIPT = String.raw`
           })
         );
         inputRow.appendChild(input);
+        if (card.date) {
+          var dateBtn = autoEl("button", "auto-date-btn", "📅");
+          dateBtn.type = "button";
+          dateBtn.setAttribute("aria-label", autoText("pickDate"));
+          dateBtn.setAttribute("title", autoText("pickDate"));
+          dateBtn.addEventListener("click", function () {
+            autoOpenDatePicker(card);
+          });
+          inputRow.appendChild(dateBtn);
+        }
         wrap.appendChild(inputRow);
         return card;
       };
@@ -4482,6 +5043,10 @@ export const OVERLAY_SCRIPT = String.raw`
           autoPickBox.parentNode.removeChild(autoPickBox);
         }
         autoPickBox = null;
+        if (autoDateBox && autoDateBox.parentNode) {
+          autoDateBox.parentNode.removeChild(autoDateBox);
+        }
+        autoDateBox = null;
       };
       var autoOpenPicker = function (card) {
         autoClosePicker();
@@ -4567,6 +5132,113 @@ export const OVERLAY_SCRIPT = String.raw`
         panel.appendChild(listBox);
         autoPickBox.appendChild(panel);
         autoShell.appendChild(autoPickBox);
+      };
+      // The date cards' own calendar: a dark bottom sheet over the wizard (the
+      // same shape as the select picker), Monday first, with Today / Temizle.
+      // A picked day is written into the real portal input in its own format
+      // (dd.mm.yyyy) and into the wizard's field, exactly like typing it.
+      var autoOpenDatePicker = function (card) {
+        autoClosePicker();
+        var portal = card.el;
+        var input = card.ourInput;
+        var monthIso = dateIsoFromValue(portal.value) || dateTodayIso();
+        autoDateBox = autoEl("div", "auto-pick-box auto-date-box");
+        var panel = autoEl("div", "auto-pick-panel auto-date-panel");
+        var head = autoEl("div", "auto-pick-head");
+        head.appendChild(
+          autoEl("span", "", autoText("pickDate") + " · " + autoFieldLabelFor(portal))
+        );
+        var closeBtn = autoEl("button", "auto-pick-close", "✕");
+        closeBtn.type = "button";
+        closeBtn.addEventListener("click", autoClosePicker);
+        head.appendChild(closeBtn);
+        panel.appendChild(head);
+
+        var nav = autoEl("div", "auto-date-nav");
+        var prevBtn = autoEl("button", "", "‹");
+        prevBtn.type = "button";
+        prevBtn.setAttribute("aria-label", autoText("prevMonth"));
+        var monthLabel = autoEl("div", "auto-date-month", "");
+        var nextBtn = autoEl("button", "", "›");
+        nextBtn.type = "button";
+        nextBtn.setAttribute("aria-label", autoText("nextMonth"));
+        nav.appendChild(prevBtn);
+        nav.appendChild(monthLabel);
+        nav.appendChild(nextBtn);
+        panel.appendChild(nav);
+
+        var week = autoEl("div", "auto-date-week");
+        var weekNames = AUTO_DATE_WEEKDAYS[autoLangKey()] || AUTO_DATE_WEEKDAYS.en;
+        weekNames.forEach(function (name) {
+          week.appendChild(autoEl("span", "", name));
+        });
+        panel.appendChild(week);
+
+        var grid = autoEl("div", "auto-date-grid");
+        panel.appendChild(grid);
+
+        var foot = autoEl("div", "auto-date-foot");
+        var todayBtn = autoEl("button", "", autoText("today"));
+        todayBtn.type = "button";
+        var clearBtn = autoEl("button", "", autoText("clear"));
+        clearBtn.type = "button";
+        foot.appendChild(todayBtn);
+        foot.appendChild(clearBtn);
+        panel.appendChild(foot);
+
+        var applyDay = function (iso, clear) {
+          var text = clear ? "" : formatPortalDate(portal, iso);
+          autoPushValue(portal, text, true);
+          if (input) input.value = text;
+          autoClosePicker();
+          if (__autonomousRefresh) __autonomousRefresh();
+          setTimeout(function () {
+            if (__autonomousRefresh) __autonomousRefresh();
+          }, 400);
+          setTimeout(function () {
+            if (__autonomousRefresh) __autonomousRefresh();
+          }, 1200);
+        };
+        var renderGrid = function () {
+          var month = dateIsoFromValue(monthIso) || dateTodayIso();
+          var monthKey = month.slice(0, 7);
+          var names = AUTO_DATE_MONTHS[autoLangKey()] || AUTO_DATE_MONTHS.en;
+          monthLabel.textContent =
+            names[Number(month.slice(5, 7)) - 1] + " " + month.slice(0, 4);
+          var selected = dateIsoFromValue(portal.value);
+          var today = dateTodayIso();
+          grid.textContent = "";
+          dateMonthGrid(month).forEach(function (day) {
+            var btn = autoEl(
+              "button",
+              "auto-date-day" +
+                (day.slice(0, 7) !== monthKey ? " out" : "") +
+                (day === today ? " today" : "") +
+                (day === selected ? " selected" : ""),
+              String(Number(day.slice(8, 10)))
+            );
+            btn.type = "button";
+            btn.setAttribute("data-iso", day);
+            btn.addEventListener("click", function () {
+              applyDay(day, false);
+            });
+            grid.appendChild(btn);
+          });
+        };
+        var shiftMonth = function (delta) {
+          var base = dateIsoFromValue(monthIso) || dateTodayIso();
+          monthIso = dateIsoFromDate(
+            new Date(Number(base.slice(0, 4)), Number(base.slice(5, 7)) - 1 + delta, 1)
+          );
+          renderGrid();
+        };
+        prevBtn.addEventListener("click", function () { shiftMonth(-1); });
+        nextBtn.addEventListener("click", function () { shiftMonth(1); });
+        todayBtn.addEventListener("click", function () { applyDay(dateTodayIso(), false); });
+        clearBtn.addEventListener("click", function () { applyDay("", true); });
+        renderGrid();
+        autoDateBox.appendChild(panel);
+        autoShell.appendChild(autoDateBox);
       };
       // Typing goes straight into a native input: the Windows on-screen
       // keyboard (brought up by the system) types into it.
@@ -5205,6 +5877,10 @@ export const OVERLAY_SCRIPT = String.raw`
       // non-Turk tick belongs to it, so try again with the same passes the
       // defaults use.
       ensureNonTurk();
+      applyDatePickers();
+      if (shadow.__insuranceDates && shadow.__insuranceDates.sync) {
+        shadow.__insuranceDates.sync();
+      }
       if (shadow.__insuranceNav && shadow.__insuranceNav.sync) {
         shadow.__insuranceNav.sync();
       }
@@ -5257,6 +5933,7 @@ export const OVERLAY_SCRIPT = String.raw`
         if (PAYLOAD.fill) runFill();
         applyVehicleDefaults();
         applySuggestionPickers();
+        applyDatePickers();
       });
     }
 

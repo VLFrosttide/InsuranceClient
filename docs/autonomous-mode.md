@@ -198,7 +198,13 @@ overlay's shadow root instead of the worker's bars and arrows:
 * **Proxied controls**: for each visible portal control the customer gets a big
   touch control - text/number inputs and textareas (`input.auto-input`),
   `<select>` as a large picker (`button.auto-pick` + bottom-sheet list cloned
-  from the portal's own options), checkboxes as large toggle rows. Pickers with
+  from the portal's own options), checkboxes as large toggle rows. A **date
+  field** (the contract's start/end, the first-registration date, the ДКН dates)
+  also gets a 📅 calendar button beside the input: it opens the wizard's own
+  dark calendar (Monday first, month arrows, Today / Clear) and writes the
+  picked day into both the wizard's field and the portal's input in the
+  portal's format (dd.mm.yyyy) - the portal's own calendar is hidden under the
+  wizard shell. Pickers with
   more than 20 options get a filter input on top (with its own clear X); short
   lists stay scroll-only. A select whose options are filled in later by the
   portal (the Model list after Make changes) is re-read when its options or its

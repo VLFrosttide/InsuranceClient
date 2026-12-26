@@ -1233,6 +1233,44 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     ok(next.clicked === true, "Next clicked the portal's own next control");
     ok(shell.classList.contains("auto-nav-busy"), "the dark veil covers the page while it navigates");
   });
+  await check("a date card in the wizard gets a calendar that writes the portal's date", () => {
+    const page = fakePage();
+    const start = page.makeInput({
+      name: "contract.ContractBegin",
+      placeholder: "Начална дата",
+      value: "19.11.2026",
+    });
+    const payload = overlayPayload(
+      {
+        mode: "walkin",
+        source: "scan",
+        scanFile: "C:\\Scans\\doc.jpg",
+        autonomous: true,
+        visitId: "vDate",
+        fields: {},
+      },
+      { ready: true, fill: false, issued: false }
+    );
+    runOverlay(page, payload);
+    const shadow = page.overlayShadow();
+    shadow.getElementById("autoLangEn").click();
+    shadow.getElementById("autoNext").click();
+    const shell = shadow.getElementById("autoShell");
+    ok(!shadow.getElementById("autoFields").classList.contains("auto-hidden"), "the form is shown");
+    const dateBtn = findClass(shell, "auto-date-btn")[0];
+    ok(dateBtn, "the date field has a calendar button");
+    dateBtn.click();
+    const box = findClass(shell, "auto-date-box")[0];
+    ok(box, "the calendar opens");
+    const day = page.findAll(
+      box,
+      (node) => node.getAttribute && node.getAttribute("data-iso") === "2026-11-20"
+    )[0];
+    ok(day, "the day cell is drawn");
+    day.click();
+    eq(start.value, "20.11.2026", "the portal input got the picked day in its own format");
+    ok(!findClass(shell, "auto-date-box").length, "the calendar closes after the pick");
+  });
   await check("the bottom save button says Next step and clicks the portal's own save control", () => {
     const page = fakePage();
     page.makeInput({

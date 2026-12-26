@@ -385,7 +385,20 @@ form.
   field is still empty: a value from the scan, the request or the worker always
   wins, and unticking or rewriting either by hand is never undone. Fixed ←/→
   buttons at the bottom right click the portal's own arrows, so moving between
-  pages never means scrolling to the bottom of the form.
+  pages never means scrolling to the bottom of the form. The arrows are created
+  once and their sync is bound again on every injection (dom-ready carries
+  `ready:false`, did-finish-load `ready:true`), so the first injection's
+  `ready:false` never keeps them hidden on a finished page.
+* **Every date field gets its own calendar.** The portal's own calendar never
+  opens inside the view, so the policy's dates - the contract's start/end, the
+  first-registration date, the ДКН dates - each get a small 📅 button in the
+  overlay (shadow DOM, hidden from the portal's styles): it opens a dd.mm.yyyy
+  calendar (Monday first, month arrows, Today / Clear) and writes the picked
+  day into the portal's input in the portal's own format (dd.mm.yyyy, or the
+  separator the field already shows). The pick is marked as the worker's own
+  edit (`data-insurance-worker-edited`) and remembered for the visit, so a fill
+  pass, a redraw or a page move never overwrites it. The kiosk wizard draws the
+  same calendar on its date cards.
 * **The info panel is a walk-in's, and it folds.** A walk-in started with
   **"+ Add insurance"** keeps the panel in the page, folded - "Show info" opens
   it. A **scan** shows only compact fill, clear and certificate controls. Source

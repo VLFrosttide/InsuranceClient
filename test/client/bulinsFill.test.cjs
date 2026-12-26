@@ -149,7 +149,7 @@ function fakePage() {
         return this.__cell || null;
       },
       getBoundingClientRect() {
-        return { width: 10, height: 10, top: this.__top || 0, left: 0 };
+        return this.__rect || { width: 10, height: 10, top: this.__top || 0, left: 0 };
       },
       querySelectorAll() {
         return [];
@@ -755,6 +755,84 @@ function fakePage() {
       page.document.getElementById("nav").style.display,
       "none",
       "the pill stays hidden"
+    );
+  });
+
+  await check("the fixed arrows appear once the page has finished loading", async () => {
+    // A page is injected twice: dom-ready (the document is still building) and
+    // did-finish-load. The arrows are created by the first injection, so the
+    // sync that decides whether they show must follow the LAST payload - a sync
+    // kept from dom-ready held ready:false for ever and the arrows never came.
+    const page = fakePage();
+    page.makeNav({ tag: "a", text: "← Geri", top: 900 });
+    page.makeNav({ tag: "input", type: "image", name: "btnNext", top: 900 });
+    runOverlay(page, overlayPayload({ mode: "walkin" }, { ready: false }));
+    eq(
+      page.document.getElementById("nav").style.display,
+      "none",
+      "hidden while the page is still building"
+    );
+    runOverlay(page, overlayPayload({ mode: "walkin" }, { ready: true }));
+    eq(
+      page.document.getElementById("nav").style.display,
+      "inline-flex",
+      "shown on the finished page"
+    );
+    eq(
+      page.document.getElementById("prevPage").style.display,
+      "inline-flex",
+      "previous is shown"
+    );
+    eq(
+      page.document.getElementById("nextPage").style.display,
+      "inline-flex",
+      "next is shown"
+    );
+  });
+
+  await check("every date field gets a calendar that writes the portal's own format", async () => {
+    const page = fakePage();
+    const start = page.makeInput("Начална дата", {
+      name: "contract.ContractBegin",
+      value: "19.11.2026",
+    });
+    const registered = page.makeInput("Дата на първоначална регистрация", {
+      name: "vehicle.FirstRegistration",
+    });
+    const plate = page.makeInput("Регистрационен номер (ДКН)", {
+      name: "vehicle.dkn",
+    });
+    start.__rect = { left: 100, top: 100, width: 160, height: 24 };
+    registered.__rect = { left: 100, top: 140, width: 160, height: 24 };
+    plate.__rect = { left: 100, top: 180, width: 160, height: 24 };
+    runOverlay(page, overlayPayload({ mode: "walkin" }, { ready: true }));
+    const btn = page.document.getElementById("datePickerBtn1");
+    ok(btn, "the first date field has a calendar button");
+    ok(page.document.getElementById("datePickerBtn2"), "the second date field has one too");
+    ok(!page.document.getElementById("datePickerBtn3"), "the plate field has none");
+    eq(btn.style.display, "inline-flex", "the calendar button is shown beside the field");
+    btn.click();
+    eq(
+      page.document.getElementById("datePickerPopup").style.display,
+      "block",
+      "the calendar opens"
+    );
+    const grid = page.document.getElementById("datePickerGrid");
+    const pick = grid.children.find(
+      (node) => node.getAttribute("data-iso") === "2026-11-20"
+    );
+    ok(pick, "the day cell is drawn");
+    grid.dispatchEvent({ type: "click", target: pick });
+    eq(start.value, "20.11.2026", "the picked day is written in the portal's own format");
+    eq(
+      page.document.getElementById("datePickerPopup").style.display,
+      "none",
+      "the calendar closes after the pick"
+    );
+    eq(
+      start.getAttribute("data-insurance-worker-edited"),
+      "1",
+      "the pick is marked as the worker's own edit"
     );
   });
 
