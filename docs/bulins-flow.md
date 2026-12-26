@@ -168,6 +168,40 @@ portal flow for the next form. The in-app form still asks for the policy and
 blanc numbers exactly as before; those are whatever the office hands out when
 the policy is not issued through Bulins.
 
+## Skipping the printing steps (admins only)
+
+The **Settings** tab shows a **Skip printing** card to admins only
+(`userRole === "1"`). It is a per-computer switch, owned by the main process:
+`userData/admin-settings.json` (`{ skipPrinting }`, read/written by
+`src/adminSettings.js`). The renderer mirrors it in `localStorage`
+(`skipPrinting`, `renderer/common.js`: `isSkipPrintingEnabled` /
+`setSkipPrintingEnabled`) because the form page checks it synchronously when
+the certificate step runs. `syncSkipPrinting()` (on every dashboard load, for
+workers too - the switch is per computer, not per account) copies main's answer
+into that mirror; the Settings switch goes through
+`AdminSettingsSetSkipPrinting`, which main refuses to turn **on** for a
+non-admin session (it uses the same `autonomousAdmin` flag the dashboard hands
+over with `AutonomousSetAdmin`) and `AdminSettingsGet` / `AdminSettingsChanged`
+keep every page in step.
+
+While it is **on**, the printing steps the app does by itself are skipped:
+
+* **The certificate step** (`renderer/AddInsurance`, `printViewerImage`): the
+  blue Print button in the picture viewer no longer prints the certificate - it
+  just accepts the tapped file as the certificate and opens Bulins (the dialog
+  even says so, `pickCert.skipPrintHint`). No paper copy is required to go on.
+* **The kiosk's scan print** (`PrintAutonomousScan` in `main.js`): the scanned
+  certificate is not printed silently when the visit opens.
+* **The downloaded PDFs** (the Desktop PDF print queue in `main.js`): the policy
+  and invoice PDFs are still downloaded, read for their numbers, attached (a
+  broker policy) or deleted/kept as before, but they are not sent to a printer -
+  the queue settles them at once, so the watcher stops just like after a print.
+
+While it is **off** (the default) everything prints exactly as before. The
+manual Print buttons (attachments, the scan window, a request's documents) are
+never affected: the switch only drops the prints the flow itself requires.
+Turning it off again makes the next certificate step require its print again.
+
 ## The 12-hour login, suggestions and vehicle defaults
 
 * **The login is kept for 12 hours from the first manual login.** The login

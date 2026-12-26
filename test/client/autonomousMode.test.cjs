@@ -290,6 +290,9 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     execCommand: () => true,
   };
   const bridgeCalls = { payments: [], downloadCalls: [], completed: [], errors: [], downloadCallbacks: [], nonTurkCalls: [], cancels: [] };
+  // Every alert the page raises (the portal's own validation alert is caught by
+  // the kiosk wizard, so a blocked alert leaves this list empty).
+  const alertCalls = [];
   const bridge = {
     payment: (value) => bridgeCalls.payments.push(value),
     download: (url) => bridgeCalls.downloadCalls.push(url),
@@ -313,6 +316,9 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     bulinsBridge: bridge,
     sessionStorage: sessionStore,
     localStorage: sessionStore,
+    alert: (message) => {
+      alertCalls.push(String(message));
+    },
   };
   class FakeEvent {
     constructor(type, opts) {
@@ -339,6 +345,7 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     window: windowObj,
     sandbox,
     bridgeCalls,
+    alertCalls,
     shadowRoots,
     // A portal control in the page body.
     makeInput({
@@ -1087,6 +1094,48 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     ok(FIELDS.includes("PAYLOAD.autonomous !== true &&"), "the worker's small arrows stay hidden");
     ok(FIELDS.includes('if (typeof __autonomousRefresh === "function") __autonomousRefresh();'), "the wizard follows fills and syncs");
   });
+  await check("the wizard's step buttons sit at the bottom of the page, not pinned over the cards", () => {
+    ok(
+      FIELDS.includes(".auto-scroll{position:absolute;left:0;top:0;right:0;bottom:0;overflow-y:auto;overflow-x:hidden;") &&
+        FIELDS.includes('autoEl("div", "auto-scroll")'),
+      "one scrolling page carries the whole wizard"
+    );
+    ok(
+      !/\.auto-nav\{[^}]*position:\s*(sticky|fixed)/.test(FIELDS) &&
+        !/\.auto-nav\{[^}]*bottom:\s*0/.test(FIELDS),
+      "the step bar is never sticky or fixed"
+    );
+    ok(
+      FIELDS.includes('autoScroll.appendChild(autoNavBar)') &&
+        FIELDS.includes('autoScroll.appendChild(autoNotice)') &&
+        FIELDS.includes('autoScroll.appendChild(top)') &&
+        FIELDS.includes('autoScroll.appendChild(autoBody)'),
+      "the header, the cards, the notice and the buttons are all in the scrolling page"
+    );
+    ok(
+      FIELDS.includes(".auto-body{flex:1 0 auto;min-height:0;padding:20px 22px;}") &&
+        !FIELDS.includes(".auto-body{flex:1;min-height:0;overflow-y:auto"),
+      "the cards no longer scroll in a box of their own under a pinned bar"
+    );
+    ok(
+      FIELDS.includes(".auto-nav{flex:0 0 auto;") &&
+        FIELDS.includes(".auto-notice{flex:0 0 auto;") &&
+        FIELDS.includes(".auto-top{position:relative;z-index:2147483632;flex:0 0 auto;"),
+      "the page's own parts keep their height in the scrolling column"
+    );
+    ok(
+      FIELDS.includes('autoShell.appendChild(autoPickBox)') &&
+        FIELDS.includes('autoShell.appendChild(autoDateBox)') &&
+        FIELDS.includes('autoShell.appendChild(autoConfirmBox)') &&
+        FIELDS.includes('autoShell.appendChild(autoBusyBox)'),
+      "the picker, the calendar, the confirmation and the veil stay on the fixed shell (they cover the whole screen)"
+    );
+    ok(
+      FIELDS.includes("var autoResetPageScroll = function") &&
+        FIELDS.includes("autoResetPageScroll();"),
+      "a new step starts at the top of the page"
+    );
+  });
   await check("the real portal never flashes between the wizard's pages", () => {
     const VIEW_PRELOAD = read("renderer/bulinsViewPreload.js");
     ok(VIEW_PRELOAD.includes("BulinsViewAutonomous"), "the view preload asks whether the visit is the kiosk's");
@@ -1148,6 +1197,33 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
       FIELDS.includes(".auto-shell.auto-nav-busy::after") &&
         FIELDS.includes("var autoShowNavVeil = function"),
       "a dark veil covers the old page while the portal postback runs"
+    );
+    // The preparing screen is a pass of its own: the document's readyState
+    // decides whether an injection is the ready pass, so a side pass landing
+    // mid-load (the price, an error) cannot lift the veil and draw the
+    // half-built form, and the side passes wait for the finished page.
+    ok(
+      FIELDS.includes('document.readyState !== "complete"') &&
+        FIELDS.includes("PAYLOAD.ready = false;"),
+      "an unfinished document is never the ready pass, whatever the payload says"
+    );
+    ok(
+      BULINS.includes("overlayRefreshAllowed() {") &&
+        BULINS.includes("if (!this.pageLoaded) return false;") &&
+        BULINS.includes("this.pageLoaded = true;") &&
+        BULINS.includes("this.pageLoaded = false;"),
+      "the price, the error list and the saved page wait for the finished page"
+    );
+    const sidePasses = BULINS.slice(BULINS.indexOf("publishErrors() {"), BULINS.indexOf("overlayRefreshAllowed() {"));
+    ok(
+      sidePasses.includes("if (this.overlayRefreshAllowed()) {") &&
+        !sidePasses.includes("if (this.isOpen) void this.injectOverlay"),
+      "an error mid-load does not rebuild the wizard"
+    );
+    ok(
+      BULINS.includes("current === this.lastPageUrl") &&
+        BULINS.includes("BULINS_FORM_URL_PATTERN.test(current)"),
+      "a reused view left on the previous visit's page is not shown for the new visit"
     );
   });
   await check("the kiosk keeps its own Bulins login (no expiry) and Settings can delete it", () => {
@@ -1301,6 +1377,30 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
       "login-required shows the login screen too"
     );
     ok(KIOSK_JS.includes("function klog("), "the kiosk logs its steps");
+  });
+
+  await check("a cancelled visit never turns into the error screen (the reconciler's stale answer is dropped)", () => {
+    const reconcile = KIOSK_JS.slice(
+      KIOSK_JS.indexOf("async function reconcileVisit()"),
+      KIOSK_JS.indexOf("function initKiosk()")
+    );
+    ok(reconcile.includes("const current = visit;"), "the visit being checked is remembered before the question");
+    ok(reconcile.includes("const epoch = flowEpoch;"), "and so is the flow it belongs to");
+    ok(
+      reconcile.includes("if (visit !== current || epoch !== flowEpoch) return;"),
+      "an answer about a cancelled visit touches nothing"
+    );
+    ok(
+      reconcile.indexOf("if (visit !== current || epoch !== flowEpoch) return;") <
+        reconcile.indexOf('setState("error")'),
+      "the stale answer is dropped before it can show the error screen"
+    );
+    ok(
+      KIOSK_JS.slice(KIOSK_JS.indexOf("function resetKioskFlow()"), KIOSK_JS.indexOf("async function cancelWholeProcess()")).includes(
+        "flowEpoch += 1;"
+      ),
+      "starting over bumps the epoch, so work still in flight is stale"
+    );
   });
 
   await check("the wizard never dies silently into an empty screen", () => {
@@ -1474,14 +1574,14 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     ok(box, "the picker opens");
     const option = page.findAll(
       box,
-      (node) => node.className.includes("auto-pick-item") && node.textContent === "Черен"
+      (node) => node.className.includes("auto-pick-item") && node.textContent === "Black"
     )[0];
-    ok(option, "the portal's own options are offered");
+    ok(option, "the portal's own options are offered in the wizard's language");
     option.click();
     eq(colour.selectedIndex, 2, "the portal select changed");
     ok(colour._dispatched.includes("change"), "its change event fired");
     ok(!findClass(shell, "auto-pick-box").length, "the picker closes after the pick");
-    eq(findClass(shell, "auto-pick-value")[0].textContent, "Черен", "the new option is shown");
+    eq(findClass(shell, "auto-pick-value")[0].textContent, "Black", "the new option is shown translated");
 
     eq(shadow.getElementById("autoNext").style.display, "flex", "Next is shown");
     eq(shadow.getElementById("autoPrev").style.display, "flex", "Back is shown");
@@ -1779,6 +1879,332 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     );
   });
 
+  await check("the kiosk keeps the alarm and the immobilizer at Да and never asks them", () => {
+    const page = fakePage();
+    const yesNo = [
+      { text: "--- изберете ---", value: "0" },
+      { text: "Да", value: "1" },
+      { text: "Не", value: "2" },
+    ];
+    const alarm = page.makeInput({
+      tag: "select",
+      name: "vehicle.alarm",
+      placeholder: "АЛАРМА:",
+      options: yesNo,
+      selectedIndex: 2,
+    });
+    const immobilizer = page.makeInput({
+      tag: "select",
+      name: "vehicle.immobilizer",
+      placeholder: "ИМОБИЛАЙЗЕР:",
+      options: yesNo,
+      selectedIndex: 0,
+    });
+    const remote = page.makeInput({
+      name: "vehicle.remotecontrolcount",
+      placeholder: "Бр. дистанционни управления:",
+    });
+    page.makeInput({ name: "border.ClientFullName", placeholder: "Име:" });
+    runOverlay(
+      page,
+      overlayPayload(
+        { mode: "walkin", source: "scan", scanFile: "f.jpg", autonomous: true, visitId: "vYes", fields: {} },
+        { ready: true, fill: false, issued: false }
+      )
+    );
+    const shadow = page.overlayShadow();
+    languageThenCountry(shadow, "autoLangEn");
+    const fields = shadow.getElementById("autoFields");
+    const labels = findClass(fields, "auto-card-label").map((n) => n.textContent);
+    ok(
+      !labels.some((text) => /alarm|immobil|remote|дистанционни/i.test(text)),
+      `no alarm / immobilizer / remote-control card is drawn (got ${JSON.stringify(labels)})`
+    );
+    eq(findClass(fields, "auto-pick").length, 0, "none of them is asked as a picker");
+    eq(alarm.value, "1", "the alarm is put to Да");
+    eq(immobilizer.value, "1", "the immobilizer is put to Да");
+    ok(alarm._dispatched.includes("change"), "the portal sees the alarm's change");
+    eq(remote.value, "", "the remote-control count is left alone");
+  });
+
+  await check("the payload, the right-hand drive box and the dropdown options are translated", () => {
+    const page = fakePage();
+    page.makeInput({ name: "vehicle.payload", placeholder: "Товароносимост = F.1 - G (кг):" });
+    page.makeInput({ name: "vehicle.isrightwheel", type: "checkbox" });
+    page.makeInput({
+      tag: "select",
+      name: "colour",
+      placeholder: "Цвят",
+      options: [
+        { text: "--- изберете ---", value: "0" },
+        { text: "Бял", value: "1" },
+        { text: "Черен - перла", value: "2" },
+        { text: "Бял перла", value: "3" },
+        { text: "Специален", value: "4" },
+      ],
+      selectedIndex: 1,
+    });
+    page.makeInput({
+      tag: "select",
+      name: "vehicle.type.id",
+      placeholder: "Вид МПС по обем/тонаж/места",
+      options: [
+        { text: "--- изберете ---", value: "0" },
+        { text: "Тонаж", value: "1" },
+      ],
+      selectedIndex: 1,
+    });
+    runOverlay(
+      page,
+      overlayPayload(
+        { mode: "walkin", source: "scan", scanFile: "f.jpg", autonomous: true, visitId: "vOpt", fields: {} },
+        { ready: true, fill: false, issued: false }
+      )
+    );
+    const shadow = page.overlayShadow();
+    languageThenCountry(shadow, "autoLangTr");
+    const fields = shadow.getElementById("autoFields");
+    let labels = findClass(fields, "auto-card-label").map((n) => n.textContent);
+    ok(
+      labels.includes("Taşıma Kapasitesi (F.1 - G, kg)"),
+      `the payload's Bulgarian formula is replaced (got ${JSON.stringify(labels)})`
+    );
+    const checks = findClass(fields, "auto-check-text").map((n) => n.textContent);
+    ok(
+      checks.includes("Sağ direksiyon (direksiyon sağda)"),
+      `the right-hand drive box names itself (got ${JSON.stringify(checks)})`
+    );
+    let values = findClass(fields, "auto-pick-value").map((n) => n.textContent);
+    eq(values[0], "Beyaz", "the chosen colour is shown in Turkish");
+    eq(values[1], "Tonaj", "the chosen vehicle type is shown in Turkish");
+
+    // The picker lists the portal's options in the customer's language; a word
+    // the wizard does not know stays as the portal wrote it.
+    findClass(fields, "auto-pick")[0].click();
+    let box = findClass(shadow.getElementById("autoShell"), "auto-pick-box")[0];
+    const items = findClass(box, "auto-pick-item").map((n) => n.textContent);
+    ok(box.textContent.includes("Seçin · Renk"), "the picker's own title");
+    ok(items.includes("Beyaz"), "a colour option");
+    ok(items.includes("Siyah İnci"), `a two-word colour option (got ${JSON.stringify(items)})`);
+    ok(items.includes("Beyaz İnci"), "a colour option built from two known words");
+    ok(items.includes("Специален"), "an unknown option is left as the portal wrote it");
+    findClass(box, "auto-pick-close")[0].click();
+
+    shadow.getElementById("autoLangSwitchEn").click();
+    labels = findClass(fields, "auto-card-label").map((n) => n.textContent);
+    ok(labels.includes("Payload capacity (F.1 - G, kg)"), `the payload in English (got ${JSON.stringify(labels)})`);
+    ok(labels.includes("Vehicle type (volume/tonnage/seats)"), "the vehicle type's English label");
+    const checksEn = findClass(fields, "auto-check-text").map((n) => n.textContent);
+    ok(
+      checksEn.includes("Right-hand drive (steering wheel on the right)"),
+      `the right-hand drive box in English (got ${JSON.stringify(checksEn)})`
+    );
+    values = findClass(fields, "auto-pick-value").map((n) => n.textContent);
+    eq(values[0], "White", "the chosen colour follows the language switch");
+    eq(values[1], "Tonnage", "the chosen vehicle type follows the language switch");
+    findClass(fields, "auto-pick")[0].click();
+    box = findClass(shadow.getElementById("autoShell"), "auto-pick-box")[0];
+    const itemsEn = findClass(box, "auto-pick-item").map((n) => n.textContent);
+    ok(itemsEn.includes("Black Pearl") && itemsEn.includes("White Pearl"), "the options are in English too");
+    findClass(box, "auto-pick-close")[0].click();
+
+    shadow.getElementById("autoLangSwitchBg").click();
+    labels = findClass(fields, "auto-card-label").map((n) => n.textContent);
+    ok(labels.includes("Товароносимост (F.1 - G, kg)"), `the payload in Bulgarian (got ${JSON.stringify(labels)})`);
+    values = findClass(fields, "auto-pick-value").map((n) => n.textContent);
+    eq(values[0], "Бял", "the chosen colour in Bulgarian");
+  });
+
+  await check("the key counts are office answers: hidden, 2 original keys, duplicates empty or 0", () => {
+    const page = fakePage();
+    const original = page.makeInput({
+      name: "vehicle.originalkeycount",
+      placeholder: "Бр. оригинални ключове:",
+    });
+    const duplicate = page.makeInput({
+      name: "vehicle.duplicatekeycount",
+      placeholder: "Бр. ключове дубликати:",
+    });
+    const requiredDuplicate = page.makeInput({
+      name: "vehicle.sparekeycount",
+      placeholder: "Бр. ключове дубликати:",
+    });
+    requiredDuplicate.required = true;
+    page.makeInput({ name: "border.ClientFullName", placeholder: "Име:" });
+    runOverlay(
+      page,
+      overlayPayload(
+        { mode: "walkin", source: "scan", scanFile: "f.jpg", autonomous: true, visitId: "vKeys", fields: {} },
+        { ready: true, fill: false, issued: false }
+      )
+    );
+    const shadow = page.overlayShadow();
+    languageThenCountry(shadow, "autoLangEn");
+    const fields = shadow.getElementById("autoFields");
+    const labels = findClass(fields, "auto-card-label").map((n) => n.textContent);
+    ok(
+      !labels.some((text) => /key|ключ/i.test(text)),
+      `no key-count card is drawn (got ${JSON.stringify(labels)})`
+    );
+    eq(original.value, "2", "the original keys default to 2");
+    eq(duplicate.value, "", "the duplicate keys stay empty");
+    eq(requiredDuplicate.value, "0", "a required duplicate-keys field gets 0");
+  });
+
+  await check("a missing required field is named in the wizard, never the portal's bare alert", () => {
+    const page = fakePage();
+    const declaration = page.makeInput({
+      name: "some.check",
+      type: "checkbox",
+      placeholder: "Декларирам, че нося отговорност за данните.",
+    });
+    declaration.required = true;
+    page.makeButton("Напред");
+    runOverlay(
+      page,
+      overlayPayload(
+        { mode: "walkin", source: "scan", scanFile: "f.jpg", autonomous: true, visitId: "vReqMsg", fields: {} },
+        { ready: true, fill: false, issued: false }
+      )
+    );
+    const shadow = page.overlayShadow();
+    languageThenCountry(shadow, "autoLangEn");
+    const shell = shadow.getElementById("autoShell");
+    const fields = shadow.getElementById("autoFields");
+    const card = findClass(fields, "auto-card")[0];
+    const notice = shadow.getElementById("autoNotice");
+    ok(notice, "the wizard draws a notice line above the step buttons");
+    ok(notice.classList.contains("auto-hidden"), "nothing is shown before Next is pressed");
+
+    shadow.getElementById("autoNext").click();
+    ok(card.classList.contains("auto-missing"), "the missing required card is outlined in red");
+    eq(notice.textContent, "Declaration is required", "the notice names the field");
+    ok(!notice.classList.contains("auto-hidden"), "the notice is shown");
+    ok(!shell.classList.contains("auto-nav-busy"), "no step is taken while a required field is empty");
+    ok(card.scrolledIntoView, "the missing card is scrolled into view");
+
+    // The portal's own alert ("Полето е задължително.") is caught the same way:
+    // no native box, the same named message instead.
+    page.window.alert("Полето е задължително.");
+    eq(page.alertCalls.length, 0, "the portal's bare alert never reaches the customer");
+    eq(notice.textContent, "Declaration is required", "the wizard still names the field");
+
+    // A different alert still reaches the page.
+    page.window.alert("Something else");
+    eq(page.alertCalls, ["Something else"], "an unrelated alert is left alone");
+
+    // Ticking the checkbox clears the outline and the notice, and Next moves on.
+    const check = findClass(fields, "auto-check")[0].children[0];
+    check.checked = true;
+    check.dispatchEvent({ type: "change" });
+    shadow.__insuranceSync();
+    ok(!card.classList.contains("auto-missing"), "a ticked checkbox clears the outline");
+    ok(notice.classList.contains("auto-hidden"), "nothing missing: the notice is hidden");
+    shadow.getElementById("autoNext").click();
+    ok(shell.classList.contains("auto-nav-busy"), "Next goes through once the box is ticked");
+  });
+
+  await check("every option of the purpose, vehicle type and make lists is translated", () => {
+    const page = fakePage();
+    page.makeInput({
+      tag: "select",
+      name: "vehicle.purpose.id",
+      placeholder: "Предназначение",
+      options: [
+        { text: "--- изберете ---", value: "0" },
+        { text: "Лични нужди", value: "1" },
+        { text: "Търговски цели", value: "2" },
+        { text: "Превоз на товари", value: "3" },
+        { text: "Таксиметров превоз", value: "4" },
+      ],
+      selectedIndex: 1,
+    });
+    page.makeInput({
+      tag: "select",
+      name: "vehicle.type.id",
+      placeholder: "Вид МПС по обем/тонаж/места",
+      options: [
+        { text: "--- изберете ---", value: "0" },
+        { text: "Леки автомобили до 1200 см3", value: "1" },
+        { text: "Леки автомобили от 1201 см3 до 1500 см3", value: "2" },
+        { text: "Товарни автомобили до 3.5 т", value: "3" },
+        { text: "Автобуси до 22 места", value: "4" },
+      ],
+      selectedIndex: 1,
+    });
+    const make = page.makeInput({
+      tag: "select",
+      name: "vehicle.make",
+      placeholder: "Марка",
+      options: [
+        { text: "-", value: "-" },
+        { text: "АУДИ", value: "1" },
+        { text: "DACIA", value: "2" },
+        { text: "ДРУГА МАРКА", value: "3" },
+      ],
+      selectedIndex: 0,
+    });
+    runOverlay(
+      page,
+      overlayPayload(
+        { mode: "walkin", source: "scan", scanFile: "f.jpg", autonomous: true, visitId: "vOptAll", fields: {} },
+        { ready: true, fill: false, issued: false }
+      )
+    );
+    const shadow = page.overlayShadow();
+    languageThenCountry(shadow, "autoLangEn");
+    const shell = shadow.getElementById("autoShell");
+    const fields = shadow.getElementById("autoFields");
+    const picks = findClass(fields, "auto-pick");
+    eq(picks.length, 3, "purpose, vehicle type and make are pickers");
+    eq(picks[0].children[0].textContent, "Personal use", "the chosen purpose is shown in English");
+
+    picks[0].click();
+    let box = findClass(shell, "auto-pick-box")[0];
+    let items = findClass(box, "auto-pick-item").map((n) => n.textContent);
+    ok(items.includes("Choose"), `the list's own placeholder is translated (got ${JSON.stringify(items)})`);
+    ok(items.includes("Personal use"), "the personal-use option");
+    ok(items.includes("Commercial use"), "the commercial-use option");
+    ok(items.includes("Freight transport"), "the freight option");
+    ok(items.includes("Taxi"), "the taxi option");
+    ok(!items.some((text) => /[\u0400-\u04FF]/.test(text)), "no Bulgarian option is left in the purpose list");
+    findClass(box, "auto-pick-close")[0].click();
+
+    eq(
+      picks[1].children[0].textContent,
+      "Passenger cars up to 1200 cm³",
+      "the chosen vehicle type is shown in English"
+    );
+    picks[1].click();
+    box = findClass(shell, "auto-pick-box")[0];
+    items = findClass(box, "auto-pick-item").map((n) => n.textContent);
+    ok(items.includes("Passenger cars from 1201 to 1500 cm³"), `a volume band (got ${JSON.stringify(items)})`);
+    ok(items.includes("Trucks up to 3.5 t"), "a tonnage band");
+    ok(items.includes("Buses up to 22 seats"), "a seats band");
+    ok(!items.some((text) => /[\u0400-\u04FF]/.test(text)), "no Bulgarian option is left in the vehicle type list");
+    findClass(box, "auto-pick-close")[0].click();
+
+    // The make list opens on "Another (I'll type it in myself)"; a Cyrillic
+    // brand is shown in Latin, the portal's own "other" option translated.
+    eq(
+      picks[2].children[0].textContent,
+      "Another (I'll type it in myself)",
+      "the make card shows the type-it-in choice"
+    );
+    picks[2].click();
+    box = findClass(shell, "auto-pick-box")[0];
+    items = findClass(box, "auto-pick-item").map((n) => n.textContent);
+    eq(items[0], "Another (I'll type it in myself)", "the type-it-in choice is the first entry");
+    ok(items.includes("AUDI"), "a Cyrillic make is shown in Latin");
+    ok(items.includes("DACIA"), "a Latin make stays as it is");
+    ok(items.includes("Other brand"), "the portal's own other-make option is translated");
+    ok(!items.some((text) => /[\u0400-\u04FF]/.test(text)), "no Cyrillic is left in the make list");
+
+    // Picking "Another (I'll type it in myself)" selects the portal's other option.
+    findClass(box, "auto-pick-item")[0].click();
+    eq(make.selectedIndex, 3, "choosing the type-it-in entry picks the portal's other option");
+  });
+
   await check("the non-Turk tax follows the country choice automatically", () => {
     const page = fakePage();
     const nonTurk = page.makeInput({
@@ -1865,10 +2291,23 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     );
     let picks = findClass(fields, "auto-pick");
     eq(picks.length, 2, "make and model are pickers");
-    eq(picks[1].children[0].textContent, "Choose make first", "the empty model says to choose the make first");
+    eq(
+      picks[0].children[0].textContent,
+      "Another (I'll type it in myself)",
+      "the make defaults to typing it in"
+    );
+    eq(
+      picks[1].children[0].textContent,
+      "Another (I'll type it in myself)",
+      "the model defaults to typing it in too"
+    );
     picks[1].click();
     let box = findClass(shell, "auto-pick-box")[0];
     ok(box && box.textContent.includes("Choose make first"), "the empty picker explains itself");
+    ok(
+      findClass(box, "auto-pick-item")[0].textContent === "Another (I'll type it in myself)",
+      "the empty model list still offers typing it in"
+    );
     findClass(box, "auto-pick-close")[0].click();
 
     // The portal loads the model list (same select element).
@@ -1879,7 +2318,11 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     ];
     shadow.__insuranceSync();
     picks = findClass(fields, "auto-pick");
-    eq(picks[1].children[0].textContent, "Choose", "once options load the placeholder is localized");
+    eq(
+      picks[1].children[0].textContent,
+      "Another (I'll type it in myself)",
+      "once options load the model still defaults to typing it in"
+    );
     picks[1].click();
     box = findClass(shell, "auto-pick-box")[0];
     const duster = page
@@ -2071,6 +2514,63 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     ok(!cards[0].classList.contains("auto-awaiting"), "no loading sweep once the value is in");
   });
 
+  await check("a side pass landing while the page is still building keeps the preparing screen", () => {
+    // The app re-injects the wizard on its own too: the branch tariff arrives
+    // right after the visit opens, an error is noted, the error list changes.
+    // Such a pass can land between dom-ready and did-finish-load with ready:
+    // true - the document's own readyState is what counts then. Before, that
+    // pass lifted the preparing veil and drew the half-built form, and the
+    // finished pass rebuilt it: the "Preparing..." screen flickered a couple
+    // of times while a slow page loaded.
+    const page = fakePage();
+    const plate = page.makeInput({
+      name: "vehicle.dkn",
+      placeholder: "Регистрационен номер (ДКН):",
+    });
+    const context = {
+      mode: "walkin",
+      source: "scan",
+      scanFile: "f.jpg",
+      autonomous: true,
+      visitId: "vSlow",
+      autoLang: "bg",
+      autoCountry: "TR",
+      fields: { CarNumber: "34ABC123" },
+      suspicious: [],
+      translations: {},
+      conflicts: {},
+    };
+    page.document.readyState = "interactive";
+    runOverlay(page, overlayPayload(context, { ready: false, fill: false, issued: false }));
+    let shadow = page.overlayShadow();
+    let shell = shadow.getElementById("autoShell");
+    ok(shell.classList.contains("auto-waiting"), "the preparing veil is up at dom-ready");
+
+    // The tariff reaches the page while the document is still being built.
+    runOverlay(page, overlayPayload(context, { ready: true, fill: false, issued: false }));
+    shadow = page.overlayShadow();
+    shell = shadow.getElementById("autoShell");
+    ok(
+      shell.classList.contains("auto-waiting"),
+      "a ready pass on an unfinished document keeps the preparing veil"
+    );
+    const busy = shadow.getElementById("autoBusy");
+    eq(
+      findClass(busy, "auto-busy-text")[0].textContent,
+      "Подготовка…",
+      "the veil still says it is preparing"
+    );
+    eq(plate.value, "", "nothing is typed into a document that is still loading");
+
+    // The finished page: only now does the veil come off and the value go in.
+    page.document.readyState = "complete";
+    runOverlay(page, overlayPayload(context, { ready: true, fill: true, issued: false }));
+    shadow = page.overlayShadow();
+    shell = shadow.getElementById("autoShell");
+    ok(!shell.classList.contains("auto-waiting"), "the veil comes off on the finished document");
+    eq(plate.value, "34ABC123", "the finished page is filled");
+  });
+
   await check("a field whose value is still on its way pulses its border until the value is in", () => {
     const page = fakePage();
     page.makeInput({
@@ -2218,6 +2718,7 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     const shadow = page.overlayShadow();
     const saved = shadow.getElementById("autoSaved");
     eq(saved.style.display, "flex", "the saved screen is up");
+    ok(!saved.classList.contains("auto-hidden"), "and its .auto-hidden class is off (it would beat the inline display)");
     eq(shadow.getElementById("completeBanner").style.display, "none", "the worker's banner is hidden");
     ok(saved.textContent.includes("25.00 €"), "the tariff price is shown");
     const cardButton = page.findAll(
@@ -2247,6 +2748,10 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     runOverlay(page, payload);
     const shadow = page.overlayShadow();
     eq(shadow.getElementById("autoPrep").style.display, "flex", "the preparing screen is up");
+    ok(
+      !shadow.getElementById("autoPrep").classList.contains("auto-hidden"),
+      "and its .auto-hidden class is off (it would beat the inline display)"
+    );
     eq(shadow.getElementById("autoNav").style.display, "none", "no nav buttons on the login page");
   });
 

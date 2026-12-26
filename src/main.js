@@ -79,6 +79,11 @@ import {
   saveAutonomousSettings,
 } from "./autonomous.js";
 import {
+  adminSettingsPath,
+  loadAdminSettings,
+  saveAdminSettings,
+} from "./adminSettings.js";
+import {
   AutonomousCredentialStore,
   AUTONOMOUS_CREDENTIALS_FILE,
 } from "./autonomousCredentials.js";
@@ -2231,11 +2236,24 @@ async function drainDesktopPrintQueue() {
       const job = DesktopPrintQueue.shift();
 
       let result;
-      try {
-        result = await PrintDocument(job.base64, job.filename);
-      } catch (err) {
-        console.error(`[DesktopPdfWatch] Print threw for "${job.filename}":`, err);
-        result = { ok: false, error: String((err && err.message) || err) };
+      if (SkipPrintingEnabled()) {
+        // The admin's "skip printing" setting: the PDF was still read for its
+        // numbers and its Desktop file is still cleaned up (or kept attached,
+        // for a broker policy) exactly like a printed copy - it just is not
+        // sent to a printer. `ok: true` makes the cleanup below treat it as a
+        // finished copy, so the watcher stops and nothing is left behind.
+        LogPrint(
+          "[DesktopPdfWatch]",
+          `Printing of "${job.filename}" skipped (skip printing is on).`
+        );
+        result = { ok: true, skipped: true };
+      } else {
+        try {
+          result = await PrintDocument(job.base64, job.filename);
+        } catch (err) {
+          console.error(`[DesktopPdfWatch] Print threw for "${job.filename}":`, err);
+          result = { ok: false, error: String((err && err.message) || err) };
+        }
       }
 
       // The paper copy is finished one way or another: it printed, it was
@@ -3306,6 +3324,63 @@ const SetupAutonomous = () => {
 };
 
 // ---------------------------------------------------------------------------
+// Admin settings (Settings tab, admins only)
+// ---------------------------------------------------------------------------
+// Per-computer switches the signed-in admin sets in the Settings tab. The file
+// lives in userData/admin-settings.json (see ./adminSettings.js).
+//
+// "Skip printing" is the one switch so far: while it is on, every printing step
+// the app does by itself is skipped - the certificate print before Bulins opens
+// (renderer/AddInsurance), the kiosk's silent print of the scanned certificate
+// (PrintAutonomousScan below) and the automatic printing of the downloaded
+// policy / invoice PDFs (the Desktop PDF print queue below) - so a computer
+// with no printer (or one the office does not want printing) still runs the
+// whole flow. The manual Print buttons keep working: the switch only drops the
+// prints the flow itself requires.
+let adminSettings = { skipPrinting: false };
+
+const AdminSettingsFile = () => adminSettingsPath(app.getPath("userData"));
+
+const AdminSettingsSnapshot = () => ({
+  skipPrinting: adminSettings.skipPrinting === true,
+});
+
+// Read at the moment a print would happen, so flipping the switch in Settings
+// never needs a restart or a new page.
+const SkipPrintingEnabled = () => adminSettings.skipPrinting === true;
+
+const PersistAdminSettings = () => {
+  adminSettings = saveAdminSettings(AdminSettingsFile(), adminSettings);
+};
+
+const SetupAdminSettings = () => {
+  adminSettings = loadAdminSettings(AdminSettingsFile());
+
+  ipcMain.handle("AdminSettingsGet", () => AdminSettingsSnapshot());
+  // The Settings tab's switch. Only the app window (the dashboard) may change
+  // it, and only an admin session may turn it on: the dashboard tells main the
+  // account role with AutonomousSetAdmin after every sign-in, so main already
+  // knows whether the signed-in account is an admin. Turning it off is always
+  // allowed.
+  ipcMain.handle("AdminSettingsSetSkipPrinting", (event, enabled) => {
+    if (!win || win.isDestroyed() || event.sender !== win.webContents) {
+      return { ok: false, error: "Unauthorized.", ...AdminSettingsSnapshot() };
+    }
+    if (enabled === true && !autonomousAdmin) {
+      return { ok: false, error: "Admins only.", ...AdminSettingsSnapshot() };
+    }
+    adminSettings.skipPrinting = enabled === true;
+    PersistAdminSettings();
+    const state = AdminSettingsSnapshot();
+    BroadcastToWindows("AdminSettingsChanged", state);
+    console.log(
+      `[AdminSettings] skip printing: ${adminSettings.skipPrinting ? "on" : "off"}.`
+    );
+    return { ok: true, ...state };
+  });
+};
+
+// ---------------------------------------------------------------------------
 // Scans folder (Desktop\Scans)
 // ---------------------------------------------------------------------------
 // Created on start when it is missing. Every scan dropped into it is read with
@@ -3598,6 +3673,14 @@ async function PrintAutonomousScan(context) {
   if (!scanId) return { ok: false };
   const entry = pendingScans.find((scan) => scan.id === scanId && scan.active);
   if (!entry || entry.scanPrinted) return { ok: false };
+  // The admin's "skip printing" setting (Settings tab, per computer): no paper
+  // copy comes out at all - the visit still runs and the scan is still read,
+  // it just is not printed.
+  if (SkipPrintingEnabled()) {
+    entry.scanPrinted = true;
+    LogScan(`"${entry.name || scanId}" scanned copy skipped (skip printing is on).`);
+    return { ok: false, skipped: true };
+  }
   let picture = entry.picture || "";
   let mimeType = "image/jpeg";
   // After a restart only the plan is kept: rebuild the same colour preview
@@ -4284,6 +4367,7 @@ app.whenReady().then(() => {
   CreateWindow();
   SetupBulins();
   SetupScans();
+  SetupAdminSettings();
   SetupAutonomous();
   Menu.setApplicationMenu(null);
   SetupAutoUpdater();

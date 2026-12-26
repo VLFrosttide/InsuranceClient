@@ -122,6 +122,7 @@ const SCREEN_TEXT = {
     portalHint: "Lütfen birkaç saniye bekleyin.",
     doneTitle: "Tamamlandı!",
     doneHint: "Poliçeniz yazdırılıyor. Lütfen belgelerinizi alın.",
+    doneHintNoPrint: "Poliçeniz hazır.",
     errorTitle: "Lütfen bir görevliye başvurun",
     errorHint: "Belge otomatik olarak işlenemedi.",
     unreadableTitle: "Belge okunamadı",
@@ -143,6 +144,7 @@ const SCREEN_TEXT = {
     portalHint: "Please wait a few seconds.",
     doneTitle: "Done!",
     doneHint: "Your policy is being printed. Please take your documents.",
+    doneHintNoPrint: "Your policy is ready.",
     errorTitle: "Please ask an employee at the desk",
     errorHint: "The document could not be processed automatically.",
     unreadableTitle: "The document could not be read",
@@ -165,6 +167,7 @@ const SCREEN_TEXT = {
     portalHint: "Моля, изчакайте няколко секунди.",
     doneTitle: "Готово!",
     doneHint: "Полицата ви се отпечатва. Моля, вземете документите си.",
+    doneHintNoPrint: "Полицата ви е готова.",
     errorTitle: "Моля, обърнете се към служител",
     errorHint: "Документът не можа да бъде обработен автоматично.",
     unreadableTitle: "Документът не можа да бъде прочетен",
@@ -468,6 +471,10 @@ function resetKioskFlow() {
     clearTimeout(resetTimer);
     resetTimer = null;
   }
+  // Anything still in flight (a claim, the portal opening, the visit
+  // reconciler) belongs to the cancelled customer: the epoch makes it drop its
+  // answer instead of landing on the next customer's screen.
+  flowEpoch += 1;
   visit = null;
   busy = false;
   handoffDone = false;
@@ -618,7 +625,12 @@ function setState(state, title, hint) {
     ProcessingHint.textContent = hint || kioskText("processingHint");
   } else if (target === "done") {
     DoneTitle.textContent = title || kioskText("doneTitle");
-    DoneHint.textContent = hint || kioskText("doneHint");
+    // With the admin's "Skip printing" switch on nothing is printed, so the
+    // Done screen does not tell the customer to wait for paper.
+    const skipPrint =
+      typeof isSkipPrintingEnabled === "function" && isSkipPrintingEnabled();
+    DoneHint.textContent =
+      hint || kioskText(skipPrint ? "doneHintNoPrint" : "doneHint");
   } else if (target === "error") {
     ErrorTitle.textContent = title || kioskText("errorTitle");
     ErrorHint.textContent = hint || kioskText("errorHint");
@@ -1160,11 +1172,18 @@ async function checkPendingScans() {
 // the portal view is still open. If it is gone, the kiosk must not sit on a
 // stale screen (or refuse every later scan because `visit` is still set).
 async function reconcileVisit() {
-  if (!visit) return;
-  if (Date.now() - (visit.startedAt || 0) < 5000) return;
+  const current = visit;
+  if (!current) return;
+  if (Date.now() - (current.startedAt || 0) < 5000) return;
   if (!window.bridge || typeof window.bridge.BulinsGetState !== "function") return;
+  // The answer describes the visit that was open when the question was asked.
+  // If that visit was cancelled (or another one started) while main was
+  // answering, the answer must not touch the screen the next customer is on -
+  // that turned a cancelled visit into the "ask an employee" screen.
+  const epoch = flowEpoch;
   try {
     const state = await window.bridge.BulinsGetState();
+    if (visit !== current || epoch !== flowEpoch) return;
     if (!state || state.open) return;
     klog("visit reconciled: main reports the portal view closed");
     visit = null;

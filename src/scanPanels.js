@@ -13,7 +13,8 @@
 //   by matching it against the label the cell is known to carry - and the rest
 //   of the cell is the value. The value is then cleaned to the field's own
 //   shape (a plate, a date, a 17-character VIN, a number...), and the Turkish
-//   fuel/purpose values are translated where the Bulgarian option is known.
+//   fuel/purpose/colour values are translated where the Bulgarian option is
+//   known.
 // - RIGHT (the owner panel): the first four rows are closed by four rules
 //   printed in a fixed pattern - rows 1-3 the same height, the address row
 //   twice as tall (r1, r1+s, r1+2s, r1+4s). The printed label sits in the left
@@ -920,10 +921,44 @@ const FUEL_BG = [
   [/^D[I1]?ZEL$/, "Дизел"],
   [/^BENZ[I1]?NL[I1]?$/, "Бензин"],
 ];
+// The colour (R) RENGİ. The certificate prints it in Turkish ("BEYAZ (Buz)",
+// "GRİ (GÜMÜŞ)") while the portal's Цвят dropdown is a Bulgarian list ("Бял",
+// "Черен", "Сив", ...). With no translation the read value matched no option
+// at all, so the field kept the office's "Бял" default however clearly the
+// cell was read. Only the base colour is translated: the bracket carries the
+// paint's trade name, which the portal's list does not offer. Every pattern is
+// matched on the folded text (foldText: upper case, Turkish letters to ASCII),
+// so "GRİ (GÜMÜŞ)" is seen as "GRI (GUMUS)".
+const COLOUR_BG = [
+  [/^BEYAZ\b/, "Бял"],
+  [/^SIYAH\b/, "Черен"],
+  [/^GUMUS\s+GRI\b/, "Сив"],
+  [/^GRI\b/, "Сив"],
+  [/^GUMUS\b/, "Сребрист"],
+  [/^KIRMIZI\b/, "Червен"],
+  [/^LACIVERT\b/, "Тъмносин"],
+  [/^MAVI\b/, "Син"],
+  [/^YESIL\b/, "Зелен"],
+  [/^SARI\b/, "Жълт"],
+  [/^TURUNCU\b/, "Оранжев"],
+  [/^KAHVERENGI\b/, "Кафяв"],
+  [/^KAHVE\b/, "Кафяв"],
+  [/^BEJ\b/, "Бежов"],
+  [/^MOR\b/, "Лилав"],
+  [/^PEMBE\b/, "Розов"],
+  [/^ALTIN\b/, "Златен"],
+  [/^BORDO\b/, "Бордо"],
+  [/^VISNE\b/, "Вишнев"],
+];
 
 export function translate(table, turkish) {
+  const text = String(turkish == null ? "" : turkish);
+  // The Turkish letters are folded first, so a pattern only has to name the
+  // ASCII spelling ("SIYAH" also matches "SİYAH"); the raw text stays a
+  // fallback for a value that already is Bulgarian.
+  const folded = foldText(text);
   for (const [pattern, bulgarian] of table) {
-    if (pattern.test(turkish)) return bulgarian;
+    if (pattern.test(folded) || pattern.test(text)) return bulgarian;
   }
   return "";
 }
@@ -944,7 +979,11 @@ const CLEANERS = {
 const TRANSLATORS = {
   "(P.3)": FUEL_BG,
   "(Y.3)": PURPOSE_BG,
+  "(R)": COLOUR_BG,
 };
+// The code -> its translation table, for the tests (the injected form only
+// ever sees the translated value, see readLeftField).
+export { TRANSLATORS };
 
 // The mapped cells whose form control is a dropdown (a <select> on the Bulins
 // form): an employee's answer learned for one is the option text itself (in

@@ -279,10 +279,24 @@ check("the attachments themselves are the certificate picker", () => {
     viewerPrint.includes("window.bridge.PrintImage(ViewerImage.src)"),
     "the existing print window is the print path"
   );
+  const skipPrintAt = viewerPrint.indexOf("isSkipPrintingEnabled()");
+  ok(skipPrintAt >= 0, "the admin's skip printing switch is honoured");
+  const certificatePrintAt = viewerPrint.indexOf(
+    "window.bridge.PrintImage(ViewerImage.src)"
+  );
   ok(
-    viewerPrint.indexOf("window.bridge.PrintImage(ViewerImage.src)") <
-      viewerPrint.indexOf("certificateConfirmedKey"),
-    "the picture is printed before it is accepted as the certificate"
+    skipPrintAt < certificatePrintAt,
+    "the switch is read before a print is attempted"
+  );
+  ok(
+    viewerPrint
+      .slice(skipPrintAt, certificatePrintAt)
+      .includes("await certificateOpenHandler()"),
+    "with skip printing on, the file is accepted and Bulins opens without printing"
+  );
+  ok(
+    viewerPrint.slice(certificatePrintAt).includes("certificateConfirmedKey"),
+    "with the switch off the picture is printed before it is accepted as the certificate"
   );
   ok(
     viewerPrint.indexOf("certificatePicking") <

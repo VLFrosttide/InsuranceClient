@@ -199,6 +199,7 @@ setTimeout(() => {
     cleanName,
     cleanAddress,
     combineName,
+    translate,
     applyLearned,
     learnFromAnswers,
     learnAnswersFromRecord,
@@ -232,6 +233,7 @@ setTimeout(() => {
     eq(byCode["(D.3)"].typed, "KANGOO", "trade name");
     eq(byCode["(D.5)"].typed, "OTOMOBİL (AF", "vehicle kind raw text");
     eq(byCode["(R)"].typed, "BEYAZ", "colour");
+    eq(byCode["(R)"].translated, "Бял", "colour translated to the portal's option");
     eq(byCode["(P.5)"].typed, "BBV524557", "engine number");
     eq(byCode["(E)"].typed, "VF1KW98C5S4872176", "VIN (I read as 1)");
     eq(byCode["(S.1)"].typed, "5", "seats");
@@ -244,6 +246,53 @@ setTimeout(() => {
     ok(
       read.fields.every((field) => !field.ocrKey || panels.OPTION_FIELDS.has(field.code)), "translation cells only"
     );
+  });
+  await check("the Turkish colour is translated to the portal's Bulgarian option", async () => {
+    // The colour is printed in Turkish, the portal's Цвят list is Bulgarian: an
+    // untranslated value matched no option, so the field kept the office default.
+    const cases = {
+      "(R)": [
+        ["BEYAZ", "Бял"],
+        ["BEYAZ (Buz)", "Бял"],
+        ["BEYAZ (Sedef)", "Бял"],
+        ["SİYAH", "Черен"],
+        ["SIYAH (Perla)", "Черен"],
+        ["GRİ", "Сив"],
+        ["GRİ (GÜMÜŞ)", "Сив"],
+        ["GÜMÜŞ GRİ", "Сив"],
+        ["GÜMÜŞ", "Сребрист"],
+        ["KIRMIZI", "Червен"],
+        ["MAVİ", "Син"],
+        ["LACİVERT", "Тъмносин"],
+        ["YEŞİL", "Зелен"],
+        ["SARI", "Жълт"],
+        ["TURUNCU", "Оранжев"],
+        ["KAHVERENGİ", "Кафяв"],
+        ["BEJ", "Бежов"],
+        ["MOR", "Лилав"],
+        ["PEMBE", "Розов"],
+        ["ALTIN", "Златен"],
+        ["BORDO", "Бордо"],
+        ["VİŞNE", "Вишнев"],
+      ],
+      "(P.3)": [
+        ["DİZEL", "Дизел"],
+        ["BENZİNLİ", "Бензин"],
+      ],
+      "(Y.3)": [["YOLCU NAKLI - HUSUSİ", "Лични нужди"]],
+    };
+    for (const [code, list] of Object.entries(cases)) {
+      for (const [turkish, bulgarian] of list) {
+        eq(
+          translate(panels.TRANSLATORS[code], turkish),
+          bulgarian,
+          `${code} "${turkish}" -> ${bulgarian}`
+        );
+      }
+    }
+    eq(translate(panels.TRANSLATORS["(R)"], "НЕИЗВЕСТЕН"), "", "an unknown colour stays untranslated");
+    eq(panels.TRANSLATORS["(A)"], undefined, "only the dropdown fields have a table");
+    eq(translate([], "BEYAZ"), "", "an empty table translates nothing");
   });
   await check("the right panel's four rows give the owner's name and address", async () => {
     const { panel } = rightPanelPixels();

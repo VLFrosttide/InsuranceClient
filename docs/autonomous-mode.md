@@ -160,8 +160,12 @@ dismissed (the file stays in `Scans`, its dismissal marker keeps the watcher and
 every queue from opening it again), a scan the watcher is reading right now is
 dropped when its read finishes, every scan waiting for the kiosk is dismissed
 with the process, and the kiosk page returns to its landing page (`start`). Work
-already under way (a scan claim, the portal opening) is abandoned by an epoch
-counter in the kiosk page, so it cannot land on the next customer's screen.
+already under way (a scan claim, the portal opening, the visit reconciler) is
+abandoned by an epoch counter in the kiosk page, so it cannot land on the next
+customer's screen: `reconcileVisit` remembers the visit it asked about (and the
+epoch) before its `BulinsGetState` call and drops the answer when the visit was
+cancelled meanwhile - that late "the portal view is closed" answer used to turn
+a cancelled visit into the "ask an employee" error screen.
 
 **The scanned certificate is printed silently.** The kiosk has no worker to
 press the blue Print button in the scan window, so when the visit opens
@@ -207,10 +211,15 @@ overlay's shadow root instead of the worker's bars and arrows:
 * **Dark touch shell** (`#autoShell`, app colour tokens): header with the step
   name (language / country / guessed portal step: client / vehicle / policy),
   a TR / EN / BG switch, a **Cancel** button (with its own confirmation card -
-  see "Cancel & start over" above; hidden once the policy is issued), a
-  scrolling list of field cards, and a bottom navigation
-  bar. Its scroll areas use the same thin rounded scrollbar pills as the
-  employee app (`renderer/app.css`).
+  see "Cancel & start over" above; hidden once the policy is issued), the field
+  cards, and the Back / Next bar. The whole wizard is **one scrolling page**
+  (`#autoScroll`, `.auto-scroll`): the header scrolls away with the cards and
+  the step buttons are the last thing on the page - in normal flow, never a
+  pinned (`sticky` / `fixed`) bar over the cards. Only the overlays - the
+  spinner veil, the cancel confirmation, the picker and the calendar sheets -
+  sit on the fixed shell itself, so they always cover the whole screen; a new
+  screen of the wizard starts at the top of the page. Its scroll areas use the
+  same thin rounded scrollbar pills as the employee app (`renderer/app.css`).
 * **Language and country first, on the kiosk landing page**: the customer picks
   the country from the **ISO country list without the EU member states and
   Kosovo** (`START_COUNTRY_CODES` minus `START_COUNTRY_EXCLUDED`; the portal
@@ -235,8 +244,15 @@ overlay's shadow root instead of the worker's bars and arrows:
 * **Proxied controls**: for each visible portal control the customer gets a big
   touch control - text/number inputs and textareas (`input.auto-input`),
   `<select>` as a large picker (`button.auto-pick` + bottom-sheet list cloned
-  from the portal's own options), checkboxes as large toggle rows. A **date
-  field** (the contract's start/end, the first-registration date, the ДКН dates)
+  from the portal's own options), checkboxes as large toggle rows. The picker
+  and the calendar sheets (`auto-pick-box`) sit **inside the shell** as
+  `position: absolute` overlays of the fixed full-screen shell, with the panel
+  capped at the box's own height (`max-height: 100%`) and a 16px margin on every
+  side - never `position: fixed` / `vh` units of their own, which the portal
+  page's own document (a zoom, a scroll) could push below the visible screen so
+  the bottom of the list was cut off. The list scrolls (`flex: 1 1 auto;
+  min-height: 0`) and opens scrolled to the option the portal already has. A
+  **date field** (the contract's start/end, the first-registration date, the ДКН dates)
   also gets a 📅 calendar button beside the input: it opens the wizard's own
   dark calendar (Monday first, month arrows, Today / Clear) and writes the
   picked day into both the wizard's field and the portal's input in the
@@ -255,6 +271,58 @@ overlay's shadow root instead of the worker's bars and arrows:
   fill pass never overwrites them) and queued as the visit's remembered edits.
   Picking an option sets the portal's `selectedIndex` and fires its own change
   events.
+* **The dropdown options are translated too**: the portal's option texts are
+  Bulgarian (Turkish on some pages), so the customer would read `Бял` /
+  `Черен - перла` / `Тонаж` / `--- изберете ---` whatever language the wizard
+  speaks. `AUTO_OPTION_ROWS` (the exact options) and `AUTO_OPTION_WORDS` (the
+  word table, numbers and units pass through) in the injected script translate
+  the **whole list**, not just the chosen option: the picker list and the chosen
+  option follow the language switch, an option built from known words is
+  translated word by word (`ЧЕРЕН - ПЕРЛА` -> `Siyah İnci`, `Търговски цели` ->
+  `Commercial use`, `Превоз на товари` -> `Freight transport`), and the vehicle
+  type by volume / tonnage / seats bands are built from their class, numbers
+  and unit (`Леки автомобили от 1201 см3 до 1500 см3` -> `Passenger cars from
+  1201 to 1500 cm³`, `1201 - 1500 cm³ arası otomobil`; `Автобуси до 22 места` ->
+  `Buses up to 22 seats`, `22 koltuğa kadar otobüs`). The make and model lists
+  are proper names: a Cyrillic brand (`АУДИ`, `МЕРЦЕДЕС`) is shown in Latin
+  when English or Turkish is chosen, and the portal's own `Друга марка` /
+  `Друг модел` option is translated (`Other brand` / `Other model`). Anything
+  the wizard does not know (an unknown wording, a model) stays exactly as the
+  portal wrote it. The country list keeps its own ISO names. The payload
+  (`Товароносимост = F.1 - G (кг)`) and the vehicle's `IsRightWheel` box are
+  labelled by the wizard as well (`Товароносимост (F.1 - G, kg)` / `Payload
+  capacity (F.1 - G, kg)`, `Дясно управление (волан отдясно)` / `Right-hand
+  drive (steering wheel on the right)`), never by the portal's Bulgarian label
+  or the bare control name.
+* **Make and model default to "Another (I'll type it in myself)"**: their
+  pickers carry that entry first (`AUTO_OTHER_KEYS`, `autoText("chooseOther")`)
+  and show it while the portal's select is still on its `-` placeholder, so the
+  customer types the make / model in the Other brand / Other model box instead
+  of scrolling the portal's list (which stays one tap away). Picking the entry
+  selects the portal's own "other" option when its list has one and otherwise
+  leaves the list on its placeholder.
+* **The alarm and the immobilizer are never asked**: their cards are not drawn
+  (`autoSkipControl`) and both are kept at **Да** (`autoForceYes`) - the portal
+  opens them on Да or on nothing, and a value the portal left as Не is put to Да.
+  The number of remote controls (`Бр. дистанционни управления`) is hidden the
+  same way and left exactly as the portal shows it. The key counts (`Бр.
+  оригинални ключове` and `Бр. ключове дубликати`) are hidden too: the original
+  keys are set to **2** and the duplicates are left **empty** - or **0** when
+  the portal marks that field required, so its own validation passes
+  (`autoForceKeys`). The worker's own overlay still fills and defaults these
+  fields.
+* **A missing required field is named instead of the portal's bare alert**: the
+  portal's validation message `Полето е задължително.` says nothing about which
+  field it means. The wizard checks the required fields the portal marks
+  (`required` / `aria-required`, `data-val-required`, `validate="required"`, or
+  its own validator next to the control) when **Next / Next step** is pressed,
+  outlines their cards in red, scrolls the first one into view and shows a
+  notice line above the step buttons naming them in the customer's language
+  ("Declaration is required" / `Декларацията е задължително поле`, up to three
+  names). The portal's own `window.alert` with a required message is caught the
+  same way (no blocking native box), and a validator the portal leaves visible
+  in the page is read on the next sync - the notice always names the field, and
+  clears itself once the value is in.
 * **Native typing**: there is no hand-made on-screen keyboard. The inputs stay
   real, native inputs (numeric/date-like fields ask for `inputmode="numeric"`),
   so the Windows touch keyboard types into them directly.
@@ -282,13 +350,26 @@ overlay's shadow root instead of the worker's bars and arrows:
   the step's cards are drawn (also on a same-document step swap), so the first
   paint of a step already holds them and the navigation veil comes off only when
   nothing is still waiting.
+  - The document's own `document.readyState` is what makes a run the ready
+    pass: a side pass that lands while the page is still building (the branch
+    tariff right after the visit opened, a new error, the saved page) is forced
+    back to the not-ready form, so it cannot lift the preparing veil or draw the
+    half-built form.
+  - Those side passes wait for the finished page altogether
+    (`overlayRefreshAllowed` in `src/bulins.js`, `pageLoaded` from
+    `did-finish-load` / `dom-ready` / `did-navigate` / `did-fail-load`): every
+    one of them re-injects the whole wizard, and doing that mid-load tore the
+    preparing screen down and rebuilt it a few times. The finished page's own
+    injection carries the same fresh payload.
 * **Smooth hand-over from the reading screen to the form**:
   - The portal view is put over the kiosk window only when its first page is
     ready to be drawn (`attachOnReady` in `src/bulins.js`, on `dom-ready`); the
     kiosk page keeps showing its own "Preparing your form…" screen while the
-    portal answers (a view that is already on a page - a resumed visit - attaches
-    at once; a 4 s fallback attaches it anyway and the load watchdog ends a visit
-    that never loads).
+    portal answers (a view that is already showing this visit's own portal form
+    step - a resumed visit - attaches at once; a reused view left on the
+    previous visit's page is not shown, it waits for the new document's
+    dom-ready; a 4 s fallback attaches it anyway and the load watchdog ends a
+    visit that never loads).
   - Every portal page's very first paint is a dark preparing cover with a
     spinner and the same "Preparing…" words in the kiosk's language (the view
     preload asks main: `BulinsViewPreparing` -> `autonomousPreparingLabel()`),

@@ -374,6 +374,24 @@ export const OVERLAY_SCRIPT = String.raw`
 (() => {
   try {
     var PAYLOAD = __PAYLOAD__;
+    // The document itself decides whether this run is the "ready" pass. Every
+    // portal page is injected at dom-ready (not ready) and again once it has
+    // finished loading; a side pass (a new price, the error list, the saved
+    // page) can land in between with ready: true while the document is still
+    // being built. That pass used to lift the kiosk's dark preparing veil and
+    // draw the half-built form (and the finished pass then rebuilt everything),
+    // so the "Preparing..." screen flickered a few times on a slow page. Only a
+    // complete document is the ready pass.
+    try {
+      if (
+        PAYLOAD &&
+        PAYLOAD.ready === true &&
+        document.readyState &&
+        document.readyState !== "complete"
+      ) {
+        PAYLOAD.ready = false;
+      }
+    } catch (e) {}
     var HOST_ID = "__insurance_overlay__";
     var STYLE_ID = "__insurance_scan_style__";
     var SUSPECT = "insurance-scan-suspect";
@@ -652,7 +670,9 @@ export const OVERLAY_SCRIPT = String.raw`
         var candidates = valueCandidates(value, key);
         // Exact first, over the WHOLE list: "ЧЕРЕН" must pick "ЧЕРЕН", not
         // "ЧЕРЕН - ПЕРЛА" just because that option comes first. Only when no
-        // exact value/text exists is a partial match used.
+        // exact value/text exists is a partial match used - also for a value
+        // that came from a translation ("Сив" into a list offering only
+        // "Сив металик").
         var partial = null;
         for (var c = 0; c < candidates.length; c++) {
           var want = norm(candidates[c]);
@@ -665,7 +685,7 @@ export const OVERLAY_SCRIPT = String.raw`
               notify(el);
               return true;
             }
-            if (!PAYLOAD.translations[key] && partial === null && want.length > 2 && text.indexOf(want) !== -1) {
+            if (partial === null && want.length > 2 && text.indexOf(want) !== -1) {
               partial = option;
             }
           }
@@ -1800,6 +1820,15 @@ export const OVERLAY_SCRIPT = String.raw`
       window.alert = function (message) {
         var text = String(message == null ? "" : message);
         if (PAGE_ERROR_PATTERN.test(text)) reportPageError(text);
+        // The kiosk's validation alert ("Полето е задължително." / "This field
+        // is required."): drawn in the wizard, naming the field that is
+        // missing, never a blocking native box that says nothing.
+        if (
+          typeof autoHandleValidationAlert === "function" &&
+          autoHandleValidationAlert(text)
+        ) {
+          return;
+        }
         return originalAlert.apply(window, arguments);
       };
     }
@@ -3507,7 +3536,15 @@ export const OVERLAY_SCRIPT = String.raw`
         ".auto-shell{position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483600;display:flex;",
         "flex-direction:column;background:#1e222a;color:#e8ecf3;",
         "font-family:'Segoe UI',system-ui,-apple-system,sans-serif;}",
-        ".auto-top{position:relative;z-index:2147483632;display:flex;align-items:center;justify-content:space-between;gap:14px;padding:14px 22px;",
+        // The wizard is ONE scrolling page: the header, the cards and the
+        // Back / Next bar all live in this scroll area, so the step buttons sit
+        // at the bottom of the page, in normal flow - never pinned (sticky or
+        // fixed) over the cards. Only the overlays (the spinner veil, the
+        // cancel confirmation, the picker and the calendar sheets) stay on the
+        // fixed shell itself, so they always cover the whole screen.
+        ".auto-scroll{position:absolute;left:0;top:0;right:0;bottom:0;overflow-y:auto;overflow-x:hidden;",
+        "display:flex;flex-direction:column;}",
+        ".auto-top{position:relative;z-index:2147483632;flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:14px;padding:14px 22px;",
         "background:#2a303b;border-bottom:1px solid #3a4250;}",
         ".auto-step{font-size:22px;font-weight:700;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
         ".auto-top-right{display:flex;align-items:center;gap:14px;flex:0 0 auto;}",
@@ -3516,8 +3553,14 @@ export const OVERLAY_SCRIPT = String.raw`
         ".auto-lang-btn{min-height:42px;min-width:56px;padding:6px 12px;border-radius:10px;border:1px solid #3a4250;",
         "background:#1b2029;color:#c7cfdb;font-size:15px;font-weight:700;cursor:pointer;touch-action:manipulation;}",
         ".auto-lang-btn.active{background:#4f8cff;border-color:#4f8cff;color:#fff;}",
-        ".auto-body{flex:1;min-height:0;overflow-y:auto;padding:20px 22px;}",
+        ".auto-body{flex:1 0 auto;min-height:0;padding:20px 22px;}",
         ".auto-fields{display:flex;flex-direction:column;gap:14px;max-width:1100px;margin:0 auto;width:100%;}",
+        // The required-fields notice (above the step buttons) and the red
+        // outline on the cards whose required value is still missing.
+        ".auto-notice{flex:0 0 auto;padding:12px 22px;background:#3a2020;border-top:1px solid #e5534b;color:#ffb4af;",
+        "font-size:17px;font-weight:700;line-height:1.35;}",
+        ".auto-card.auto-missing .auto-input,.auto-card.auto-missing .auto-pick,.auto-card.auto-missing .auto-check{",
+        "border-color:#e5534b;box-shadow:0 0 0 3px rgba(229,83,75,.28);}",
         ".auto-card{display:flex;flex-direction:column;gap:6px;}",
         ".auto-card-label{font-size:15px;font-weight:600;color:#c7cfdb;}",
         // An empty field that still needs a value (the fill pass is on its way,
@@ -3574,7 +3617,9 @@ export const OVERLAY_SCRIPT = String.raw`
         ".auto-country-item:active{background:#2a313d;}",
         ".auto-country-item.selected{border-color:#4f8cff;background:rgba(79,140,255,.16);}",
         ".auto-country-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
-        ".auto-nav{display:flex;align-items:center;gap:14px;padding:14px 22px;background:#2a303b;",
+        // The step buttons close the page: the last thing in the scroll area,
+        // never a pinned bar over the form.
+        ".auto-nav{flex:0 0 auto;display:flex;align-items:center;gap:14px;padding:14px 22px;background:#2a303b;",
         "border-top:1px solid #3a4250;}",
         ".auto-btn{flex:1;min-height:68px;display:flex;align-items:center;justify-content:center;gap:10px;",
         "font-size:22px;font-weight:700;border-radius:14px;border:1px solid #3a4250;background:#3a4250;",
@@ -3589,7 +3634,7 @@ export const OVERLAY_SCRIPT = String.raw`
         "color:#ffb4af;font-size:15px;font-weight:700;cursor:pointer;touch-action:manipulation;}",
         ".auto-cancel-btn:active{background:#4a2b2b;}",
         ".auto-btn-danger{background:#b3402f;border-color:#b3402f;color:#fff;}",
-        ".auto-confirm{position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483647;",
+        ".auto-confirm{position:absolute;left:0;top:0;right:0;bottom:0;z-index:2147483647;",
         "background:rgba(10,13,18,.72);display:flex;align-items:center;justify-content:center;padding:24px;}",
         ".auto-confirm-card{width:min(620px,94vw);display:flex;flex-direction:column;gap:14px;",
         "padding:26px;border-radius:18px;border:1px solid #3a4250;background:#272d38;text-align:center;",
@@ -3613,16 +3658,25 @@ export const OVERLAY_SCRIPT = String.raw`
         ".auto-spinner{width:64px;height:64px;border-radius:50%;border:6px solid #3a4250;",
         "border-top-color:#4f8cff;animation:auto-spin 900ms linear infinite;}",
         "@keyframes auto-spin{to{transform:rotate(360deg);}}",
-        ".auto-pick-box{position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483647;",
-        "background:rgba(10,13,18,.72);display:flex;align-items:flex-end;justify-content:center;}",
-        ".auto-pick-panel{width:min(760px,96vw);max-height:70vh;background:#272d38;border:1px solid #3a4250;",
-        "border-radius:16px 16px 0 0;display:flex;flex-direction:column;overflow:hidden;}",
-        ".auto-pick-head{padding:14px 18px;font-size:18px;font-weight:700;border-bottom:1px solid #3a4250;",
+        // The select picker and the calendar are sheets over the wizard. They
+        // sit inside the shell (position:absolute over the fixed full-screen
+        // shell, NOT position:fixed with vh units of their own): the portal page
+        // under us may zoom or scroll its own document, and a fixed box or a
+        // 70vh panel measured against that document came out below the visible
+        // screen with its bottom cut off. Inside the shell the sheet is exactly
+        // the screen the customer sees, the panel is at most the box's own
+        // height and it keeps a margin from every edge (bottom included).
+        ".auto-pick-box{position:absolute;left:0;top:0;right:0;bottom:0;z-index:2147483647;",
+        "background:rgba(10,13,18,.72);display:flex;align-items:flex-end;justify-content:center;",
+        "padding:16px;box-sizing:border-box;}",
+        ".auto-pick-panel{width:min(760px,100%);max-height:100%;background:#272d38;border:1px solid #3a4250;",
+        "border-radius:16px;display:flex;flex-direction:column;overflow:hidden;}",
+        ".auto-pick-head{flex:0 0 auto;padding:14px 18px;font-size:18px;font-weight:700;border-bottom:1px solid #3a4250;",
         "display:flex;justify-content:space-between;align-items:center;gap:12px;}",
-        ".auto-pick-panel .auto-input-row{padding:10px 12px 0;}",
+        ".auto-pick-panel .auto-input-row{flex:0 0 auto;padding:10px 12px 0;}",
         ".auto-pick-search{min-height:48px;font-size:18px;}",
         ".auto-pick-panel .auto-clear{flex:0 0 52px;min-height:48px;font-size:26px;}",
-        ".auto-pick-list{overflow-y:auto;padding:8px;display:flex;flex-direction:column;gap:8px;}",
+        ".auto-pick-list{flex:1 1 auto;min-height:0;overflow-y:auto;padding:8px;display:flex;flex-direction:column;gap:8px;}",
         ".auto-pick-item{min-height:56px;padding:12px 16px;font-size:19px;text-align:left;border-radius:10px;",
         "border:1px solid #3a4250;background:#1b2029;color:#e8ecf3;cursor:pointer;}",
         ".auto-pick-item.selected{border-color:#4f8cff;background:rgba(79,140,255,.16);}",
@@ -3641,7 +3695,10 @@ export const OVERLAY_SCRIPT = String.raw`
         ".auto-date-day.selected{background:#4f8cff;border-color:#4f8cff;color:#fff;font-weight:700;}",
         ".auto-date-foot{display:flex;gap:10px;padding:10px 12px 12px;}",
         ".auto-date-foot button{flex:1;min-height:52px;border-radius:10px;border:1px solid #3a4250;",
-        "background:#1b2029;color:#e8ecf3;font-size:18px;cursor:pointer;touch-action:manipulation;}"
+        "background:#1b2029;color:#e8ecf3;font-size:18px;cursor:pointer;touch-action:manipulation;}",
+        // A short screen: the calendar scrolls inside its card instead of
+        // clipping the day grid or the Today / Clear row at the bottom.
+        ".auto-date-panel{overflow-y:auto;}"
       ].join("");
       var autoShell = null;
       var autoTopStep = null;
@@ -3671,6 +3728,9 @@ export const OVERLAY_SCRIPT = String.raw`
       var autoConfirmYes = null;
       var autoPickBox = null;
       var autoDateBox = null;
+      var autoNotice = null;
+      var autoPage = null;
+      var autoPageStage = "";
       var autoCards = [];
       var autoSignature = "";
       var autoBusy = false;
@@ -3703,6 +3763,9 @@ export const OVERLAY_SCRIPT = String.raw`
           pickTitle: "Seçin",
           unavailable: "Lütfen bir görevliye başvurun",
           emptyPage: "Bu sayfada doldurulacak alan yok",
+          requiredField: "{field} zorunludur",
+          requiredFields: "{fields} zorunludur",
+          requiredMissing: "Lütfen zorunlu alanları doldurun",
           nonTurk: "Türk değil (+5 €)",
           cash: "Nakit",
           card: "Kart",
@@ -3716,6 +3779,7 @@ export const OVERLAY_SCRIPT = String.raw`
           clear: "Temizle",
           field: "Alan",
           choose: "Seçin",
+          chooseOther: "Diğer (kendim yazacağım)",
           chooseMakeFirst: "Önce marka seçin",
           noOptions: "Seçenek yok",
           pickSearch: "Ara...",
@@ -3751,6 +3815,9 @@ export const OVERLAY_SCRIPT = String.raw`
           pickTitle: "Choose",
           unavailable: "Please ask an employee",
           emptyPage: "No fields to fill on this page",
+          requiredField: "{field} is required",
+          requiredFields: "{fields} are required",
+          requiredMissing: "Please fill in the required fields",
           nonTurk: "Non-Turk (+5 €)",
           cash: "Cash",
           card: "Card",
@@ -3764,6 +3831,7 @@ export const OVERLAY_SCRIPT = String.raw`
           clear: "Clear",
           field: "Field",
           choose: "Choose",
+          chooseOther: "Another (I'll type it in myself)",
           chooseMakeFirst: "Choose make first",
           noOptions: "No options",
           pickSearch: "Search...",
@@ -3800,6 +3868,9 @@ export const OVERLAY_SCRIPT = String.raw`
           pickTitle: "Изберете",
           unavailable: "Моля, обърнете се към служител",
           emptyPage: "Няма полета за попълване на тази страница",
+          requiredField: "{field} е задължително поле",
+          requiredFields: "{fields} са задължителни полета",
+          requiredMissing: "Моля, попълнете задължителните полета",
           nonTurk: "Не турчин (+5 €)",
           cash: "В брой",
           card: "Карта",
@@ -3813,6 +3884,7 @@ export const OVERLAY_SCRIPT = String.raw`
           clear: "Изчисти",
           field: "Поле",
           choose: "Изберете",
+          chooseOther: "Друга (ще я напиша сам)",
           chooseMakeFirst: "Първо изберете марка",
           noOptions: "Няма опции",
           pickSearch: "Търсене...",
@@ -3849,11 +3921,13 @@ export const OVERLAY_SCRIPT = String.raw`
           dknValidEnd: "Plaka Geçerlilik Bitişi",
           vehicleKind: "Araç Cinsi",
           typeVolume: "Araç Tipi (Hacim/Tonaj/Koltuk)",
+          payload: "Taşıma Kapasitesi (F.1 - G, kg)",
           coupe: "Kasa Tipi",
           seats: "Koltuk Sayısı",
           doors: "Kapı Sayısı",
           alarm: "Alarm",
           immobilizer: "İmmobilizer",
+          rightWheel: "Sağ direksiyon (direksiyon sağda)",
           make: "Marka",
           otherMark: "Diğer Marka",
           model: "Model",
@@ -3869,6 +3943,7 @@ export const OVERLAY_SCRIPT = String.raw`
           engineNumber: "Motor No",
           currency: "Döviz",
           declaration: "Beyan",
+          consent: "Onay",
           ggoBonus: "GGO Bonusu"
         },
         en: {
@@ -3888,11 +3963,13 @@ export const OVERLAY_SCRIPT = String.raw`
           dknValidEnd: "Plate valid to",
           vehicleKind: "Vehicle kind",
           typeVolume: "Vehicle type (volume/tonnage/seats)",
+          payload: "Payload capacity (F.1 - G, kg)",
           coupe: "Body type",
           seats: "Number of seats",
           doors: "Number of doors",
           alarm: "Alarm",
           immobilizer: "Immobilizer",
+          rightWheel: "Right-hand drive (steering wheel on the right)",
           make: "Make",
           otherMark: "Other brand",
           model: "Model",
@@ -3908,6 +3985,7 @@ export const OVERLAY_SCRIPT = String.raw`
           engineNumber: "Engine number",
           currency: "Currency",
           declaration: "Declaration",
+          consent: "Consent",
           ggoBonus: "GGO Bonus"
         },
         bg: {
@@ -3927,11 +4005,13 @@ export const OVERLAY_SCRIPT = String.raw`
           dknValidEnd: "Валидност на ДКН до",
           vehicleKind: "Вид МПС",
           typeVolume: "Вид МПС по обем/тонаж/места",
+          payload: "Товароносимост (F.1 - G, kg)",
           coupe: "Тип купе",
           seats: "Брой места",
           doors: "Брой врати",
           alarm: "Аларма",
           immobilizer: "Имобилайзер",
+          rightWheel: "Дясно управление (волан отдясно)",
           make: "Марка",
           otherMark: "Друга марка",
           model: "Модел",
@@ -3947,6 +4027,7 @@ export const OVERLAY_SCRIPT = String.raw`
           engineNumber: "Номер на двигател",
           currency: "Валута",
           declaration: "Декларирам",
+          consent: "Съгласие",
           ggoBonus: "ГГО бонус"
         }
       };
@@ -3967,6 +4048,11 @@ export const OVERLAY_SCRIPT = String.raw`
         "vehicle.dknvalidityend": "dknValidEnd",
         "vehicle.vehiclehp.id": "vehicleKind",
         "vehicle.type.id": "typeVolume",
+        // The payload ("Товароносимост = F.1 - G (кг)") and the right-hand
+        // drive box: both are shown with the wizard's own words, never the
+        // portal's Bulgarian label or the bare control name.
+        "vehicle.payload": "payload",
+        "vehicle.isrightwheel": "rightWheel",
         "vehicle.coupe.id": "coupe",
         "vehicle.seats": "seats"
       };
@@ -4048,6 +4134,17 @@ export const OVERLAY_SCRIPT = String.raw`
             portal.required === true ||
             String((portal.getAttribute && portal.getAttribute("aria-required")) || "").toLowerCase() === "true";
         } catch (e) {}
+        // A make / model typed in the Other brand / Other model box answers the
+        // select: no pulse while the portal's list is still on its placeholder.
+        if (required && (key === "make" || key === "model")) {
+          var otherKey = key === "make" ? "otherMark" : "otherModel";
+          try {
+            var all = autoControls();
+            for (var c = 0; c < all.length; c += 1) {
+              if (autoFieldKeyFor(all[c]) === otherKey && !autoControlEmpty(all[c])) return false;
+            }
+          } catch (e2) {}
+        }
         if (required) return true;
         var expected = target && PAYLOAD.fields ? PAYLOAD.fields[target] : "";
         return Boolean(expected && state.fillSettled === true);
@@ -4248,6 +4345,8 @@ export const OVERLAY_SCRIPT = String.raw`
       var AUTO_FIELD_LABEL_RULES = [
         [["ggo", "гго"], "ggoBonus"],
         [["declar", "деклар", "beyan", "taahhut", "taahhüt"], "declaration"],
+        // A consent / personal-data box (the portal's other required ticks).
+        [["съглас", "consent", "onay", "agree"], "consent"],
         [["друга марка", "other mark", "other brand"], "otherMark"],
         [["друг модел", "other model"], "otherModel"],
         // The chassis number before the certificate number: "Рама" / "VIN" is
@@ -4268,6 +4367,9 @@ export const OVERLAY_SCRIPT = String.raw`
         [["гориво", "fuel", "yakit"], "fuel"],
         [["обем на двигателя", "engine capacity", "motor hacmi"], "engineCapacity"],
         [["мощност", "power", "motor gucu"], "power"],
+        // Товароносимост = F.1 - G (кг), the payload: the portal prints the
+        // formula in the label, so the words alone name the field.
+        [["товароносимост", "payload", "tasima kapasitesi"], "payload"],
         [["вид мпс по обем", "тонаж", "vehicle type by volume"], "typeVolume"],
         [["вид мпс", "vehicle kind", "arac cinsi"], "vehicleKind"],
         [["купе", "coupe", "kasa tipi"], "coupe"],
@@ -4275,6 +4377,10 @@ export const OVERLAY_SCRIPT = String.raw`
         [["брой врати", "doors", "kapi"], "doors"],
         [["аларма", "alarm"], "alarm"],
         [["имобилайзер", "immobilizer", "immobiliser"], "immobilizer"],
+        // IsRightWheel: the portal's own control name is all a label-less box
+        // carries, so it is matched too and shown as the right-hand drive
+        // question ("Дясно управление (волан отдясно)").
+        [["isrightwheel", "right wheel", "right-hand drive", "десен волан", "дясно управление", "sag direksiyon"], "rightWheel"],
         [["име", "ad soyad", "adi soyadi", "isim", "owner", "собственик"], "clientName"],
         [["адрес", "address", "adres"], "clientAddress"],
         [["полица", "policy", "poliçe", "police"], "policyNumber"],
@@ -4331,6 +4437,473 @@ export const OVERLAY_SCRIPT = String.raw`
         }
         if (autoFold(raw) === autoFold("Поле")) return autoText("field");
         return raw;
+      };
+      // The portal's dropdown options are written in Bulgarian (some pages in
+      // Turkish); only the country list is the wizard's own. The customer sees
+      // them in the language picked at the kiosk: a known option text is
+      // replaced, an option built only from known words is translated word by
+      // word ("ЧЕРЕН - ПЕРЛА" -> "Siyah İnci"), and anything else (a model, a
+      // number range) stays exactly as the portal wrote it. Each row: the
+      // Bulgarian word, the Turkish word ("" when the portal does not print it
+      // in Turkish), then the Turkish, English and Bulgarian texts the wizard
+      // shows.
+      var AUTO_OPTION_ROWS = [
+        // Colours (Цвят).
+        ["бял", "beyaz", "Beyaz", "White", "Бял"],
+        ["черен", "siyah", "Siyah", "Black", "Черен"],
+        ["сив", "gri", "Gri", "Grey", "Сив"],
+        ["сребрист", "gumus", "Gümüş", "Silver", "Сребрист"],
+        ["червен", "kirmizi", "Kırmızı", "Red", "Червен"],
+        ["син", "mavi", "Mavi", "Blue", "Син"],
+        ["зелен", "yesil", "Yeşil", "Green", "Зелен"],
+        ["жълт", "sari", "Sarı", "Yellow", "Жълт"],
+        ["оранжев", "turuncu", "Turuncu", "Orange", "Оранжев"],
+        ["кафяв", "kahverengi", "Kahverengi", "Brown", "Кафяв"],
+        ["бежов", "bej", "Bej", "Beige", "Бежов"],
+        ["лилав", "mor", "Mor", "Purple", "Лилав"],
+        ["розов", "pembe", "Pembe", "Pink", "Розов"],
+        ["златен", "altin", "Altın", "Gold", "Златен"],
+        ["тъмносин", "lacivert", "Lacivert", "Dark blue", "Тъмносин"],
+        ["бордо", "bordo", "Bordo", "Burgundy", "Бордо"],
+        ["вишнев", "visne", "Vişne", "Cherry", "Вишнев"],
+        ["перла", "inci", "İnci", "Pearl", "Перла"],
+        ["металик", "metalik", "Metalik", "Metallic", "Металик"],
+        // The alarm, the immobilizer and every other yes/no select.
+        ["да", "evet", "Evet", "Yes", "Да"],
+        ["не", "hayir", "Hayır", "No", "Не"],
+        ["няма", "yok", "Yok", "None", "- няма -"],
+        // The period (Период / Süre): the portal's own option texts, in the
+        // spellings the pages have used ("1 AY", "1 месец", "15 GÜN").
+        ["1 месец", "1 ay", "1 Ay", "1 month", "1 месец"],
+        ["1 месеца", "1 ay", "1 Ay", "1 month", "1 месец"],
+        ["3 месеца", "3 ay", "3 Ay", "3 months", "3 месеца"],
+        ["15 дена", "15 gun", "15 Gün", "15 days", "15 дена"],
+        ["15 дни", "15 gun", "15 Gün", "15 days", "15 дена"],
+        // Fuel (Гориво).
+        ["дизел", "dizel", "Dizel", "Diesel", "Дизел"],
+        ["бензин", "benzinli", "Benzinli", "Petrol", "Бензин"],
+        ["газ", "lpg", "LPG", "LPG", "Газ"],
+        ["метан", "", "Doğal gaz", "Natural gas", "Метан"],
+        ["електрически", "elektrik", "Elektrik", "Electric", "Електрически"],
+        ["хибрид", "hibrit", "Hibrit", "Hybrid", "Хибрид"],
+        // Purpose (Предназначение).
+        ["лични нужди", "", "Hususi (kişisel kullanım)", "Personal use", "Лични нужди"],
+        ["", "hususi", "Hususi (kişisel kullanım)", "Personal use", "Лични нужди"],
+        ["търговски", "ticari", "Ticari", "Commercial", "Търговски"],
+        ["товарен", "yuk", "Yük", "Freight", "Товарен"],
+        ["такси", "taksi", "Taksi", "Taxi", "Такси"],
+        // Vehicle kind (Вид МПС) and the Turkish class printed on the talon.
+        ["лек автомобил до 120 kw", "", "120 kW'a kadar otomobil", "Car up to 120 kW", "Лек автомобил до 120 Kw"],
+        ["лек автомобил над 120 kw", "", "120 kW üzeri otomobil", "Car over 120 kW", "Лек автомобил над 120 Kw"],
+        ["леки автомобили до 120 kw", "", "120 kW'a kadar otomobil", "Car up to 120 kW", "Леки автомобили до 120 Kw"],
+        ["леки автомобили над 120 kw", "", "120 kW üzeri otomobil", "Car over 120 kW", "Леки автомобили над 120 Kw"],
+        ["автомобил", "otomobil", "Otomobil", "Car", "Автомобил"],
+        ["мотопед", "", "Moped", "Moped", "Мотопед"],
+        ["мотоциклет", "motosiklet", "Motosiklet", "Motorcycle", "Мотоциклет"],
+        ["мотор", "", "Motosiklet", "Motorcycle", "Мотор"],
+        ["автобус", "otobus", "Otobüs", "Bus", "Автобус"],
+        ["микробус", "minibus", "Minibüs", "Minibus", "Микробус"],
+        ["камион", "kamyon", "Kamyon", "Truck", "Камион"],
+        ["камионет", "kamyonet", "Kamyonet", "Van", "Камионет"],
+        ["трактор", "traktor", "Traktör", "Tractor", "Трактор"],
+        ["ремарке", "romork", "Römork", "Trailer", "Ремарке"],
+        // Body type (Купе).
+        ["седан", "sedan", "Sedan", "Sedan", "Седан"],
+        ["хечбек", "hatchback", "Hatchback", "Hatchback", "Хечбек"],
+        ["хетчбек", "", "Hatchback", "Hatchback", "Хечбек"],
+        ["комби", "", "Station wagon", "Station wagon", "Комби"],
+        ["купе", "coupe", "Coupé", "Coupé", "Купе"],
+        ["кабрио", "cabrio", "Cabrio", "Convertible", "Кабрио"],
+        ["джип", "", "SUV", "SUV", "Джип"],
+        ["ван", "van", "Van", "Van", "Ван"],
+        ["пикап", "pickup", "Pickup", "Pickup", "Пикап"],
+        ["лимузина", "", "Limuzin", "Limousine", "Лимузина"],
+        ["родстер", "", "Roadster", "Roadster", "Родстер"],
+        // The words of the volume / tonnage / seats list.
+        ["тонаж", "", "Tonaj", "Tonnage", "Тонаж"],
+        ["обем", "", "Hacim", "Volume", "Обем"],
+        ["места", "", "Koltuk", "Seats", "Места"],
+        // The "choose..." placeholder every list opens with ("--- изберете ---").
+        ["изберете", "seçiniz", "Seçiniz", "Choose", "Изберете"],
+        ["избор", "seçim", "Seçim", "Choose", "Избор"],
+        // Purpose (Предназначение): the longer wordings the portal prints.
+        ["търговски цели", "ticari amaç", "Ticari amaç", "Commercial use", "Търговски цели"],
+        ["търговска дейност", "ticari faaliyet", "Ticari faaliyet", "Commercial activity", "Търговска дейност"],
+        ["служебни нужди", "resmî kullanım", "Resmî kullanım", "Official use", "Служебни нужди"],
+        ["превоз на товари", "yük taşımacılığı", "Yük taşımacılığı", "Freight transport", "Превоз на товари"],
+        ["превоз на пътници", "yolcu taşımacılığı", "Yolcu taşımacılığı", "Passenger transport", "Превоз на пътници"],
+        ["таксиметров превоз", "taksi", "Taksi", "Taxi", "Таксиметров превоз"],
+        ["таксиметрови услуги", "taksi hizmeti", "Taksi hizmeti", "Taxi service", "Таксиметрови услуги"],
+        ["обществен превоз", "toplu taşıma", "Toplu taşıma", "Public transport", "Обществен превоз"],
+        ["международен превоз", "uluslararası taşıma", "Uluslararası taşıma", "International transport", "Международен превоз"],
+        ["вътрешен превоз", "yurt içi taşıma", "Yurt içi taşıma", "Domestic transport", "Вътрешен превоз"],
+        ["селскостопански", "tarımsal", "Tarımsal", "Agricultural", "Селскостопански"],
+        // The "other" entries of the make / model lists.
+        ["друга марка", "diğer marka", "Diğer Marka", "Other brand", "Друга марка"],
+        ["друг модел", "diğer model", "Diğer Model", "Other model", "Друг модел"],
+        ["друга", "diğer", "Diğer", "Other", "Друга"],
+        ["друг", "diğer", "Diğer", "Other", "Друг"],
+        // Body types and fuels the portal also prints.
+        ["лифтбек", "liftback", "Liftback", "Liftback", "Лифтбек"],
+        ["кабриолет", "kabriolet", "Cabrio", "Convertible", "Кабриолет"],
+        ["миниван", "minivan", "Minivan", "Minivan", "Миниван"],
+        ["всъдеход", "", "SUV", "SUV", "Всъдеход"],
+        ["бензин/газ", "benzin/lpg", "Benzin/LPG", "Petrol/LPG", "Бензин/Газ"],
+        ["пропан-бутан", "propan-bütan", "Propan-Bütan", "Propane-butane", "Пропан-бутан"],
+        ["електро", "elektrik", "Elektrik", "Electric", "Електро"]
+      ];
+      // Single words the option lists are built from, so a long option the
+      // exact rows do not name still comes out translated: "Търговски цели",
+      // "Превоз на товари", "Таксиметров превоз" and the rest of every list.
+      // An option with a word the wizard does not know is never half-translated:
+      // the portal's own text stays.
+      var AUTO_OPTION_WORDS = {
+        "до": { tr: "kadar", en: "up to", bg: "до" },
+        "от": { tr: "", en: "from", bg: "от" },
+        "над": { tr: "üzeri", en: "over", bg: "над" },
+        "под": { tr: "altı", en: "under", bg: "под" },
+        "и": { tr: "ve", en: "and", bg: "и" },
+        "или": { tr: "veya", en: "or", bg: "или" },
+        "на": { tr: "", en: "of", bg: "на" },
+        "за": { tr: "için", en: "for", bg: "за" },
+        "с": { tr: "ile", en: "with", bg: "с" },
+        "без": { tr: "olmadan", en: "without", bg: "без" },
+        "см3": { tr: "cm³", en: "cm³", bg: "см3" },
+        "cm3": { tr: "cm³", en: "cm³", bg: "см3" },
+        "kw": { tr: "kW", en: "kW", bg: "kW" },
+        "кв": { tr: "kW", en: "kW", bg: "kW" },
+        "кг": { tr: "kg", en: "kg", bg: "кг" },
+        "kg": { tr: "kg", en: "kg", bg: "kg" },
+        "т": { tr: "ton", en: "t", bg: "т" },
+        "тона": { tr: "ton", en: "tonnes", bg: "тона" },
+        "тонаж": { tr: "tonaj", en: "tonnage", bg: "тонаж" },
+        "обем": { tr: "hacim", en: "volume", bg: "обем" },
+        "места": { tr: "koltuk", en: "seats", bg: "места" },
+        "място": { tr: "koltuk", en: "seat", bg: "място" },
+        "литра": { tr: "litre", en: "litres", bg: "литра" },
+        // Vehicle classes.
+        "лек": { tr: "binek", en: "passenger", bg: "лек" },
+        "леки": { tr: "binek", en: "passenger", bg: "леки" },
+        "автомобил": { tr: "otomobil", en: "car", bg: "автомобил" },
+        "автомобили": { tr: "otomobil", en: "cars", bg: "автомобили" },
+        "товарен": { tr: "yük", en: "freight", bg: "товарен" },
+        "товарни": { tr: "yük", en: "freight", bg: "товарни" },
+        "камион": { tr: "kamyon", en: "truck", bg: "камион" },
+        "камиони": { tr: "kamyon", en: "trucks", bg: "камиони" },
+        "камионет": { tr: "kamyonet", en: "van", bg: "камионет" },
+        "автобус": { tr: "otobüs", en: "bus", bg: "автобус" },
+        "автобуси": { tr: "otobüs", en: "buses", bg: "автобуси" },
+        "микробус": { tr: "minibüs", en: "minibus", bg: "микробус" },
+        "микробуси": { tr: "minibüs", en: "minibuses", bg: "микробуси" },
+        "мотоциклет": { tr: "motosiklet", en: "motorcycle", bg: "мотоциклет" },
+        "мотоциклети": { tr: "motosiklet", en: "motorcycles", bg: "мотоциклети" },
+        "мотор": { tr: "motosiklet", en: "motorcycle", bg: "мотор" },
+        "мотопед": { tr: "moped", en: "moped", bg: "мотопед" },
+        "трактор": { tr: "traktör", en: "tractor", bg: "трактор" },
+        "ремарке": { tr: "römork", en: "trailer", bg: "ремарке" },
+        "ремаркета": { tr: "römork", en: "trailers", bg: "ремаркета" },
+        "специализиран": { tr: "özel", en: "specialised", bg: "специализиран" },
+        "обществен": { tr: "toplu", en: "public", bg: "обществен" },
+        "международен": { tr: "uluslararası", en: "international", bg: "международен" },
+        "вътрешен": { tr: "yurt içi", en: "domestic", bg: "вътрешен" },
+        // The purpose list (Предназначение).
+        "предназначение": { tr: "kullanım amacı", en: "purpose", bg: "предназначение" },
+        "нужди": { tr: "ihtiyaç", en: "use", bg: "нужди" },
+        "лични": { tr: "hususi", en: "personal", bg: "лични" },
+        "търговски": { tr: "ticari", en: "commercial", bg: "търговски" },
+        "търговска": { tr: "ticari", en: "commercial", bg: "търговска" },
+        "цели": { tr: "amaç", en: "use", bg: "цели" },
+        "дейност": { tr: "faaliyet", en: "activity", bg: "дейност" },
+        "служебни": { tr: "resmî", en: "official", bg: "служебни" },
+        "служебен": { tr: "resmî", en: "official", bg: "служебен" },
+        "превоз": { tr: "taşıma", en: "transport", bg: "превоз" },
+        "превози": { tr: "taşıma", en: "transport", bg: "превози" },
+        "пътници": { tr: "yolcu", en: "passengers", bg: "пътници" },
+        "пътнически": { tr: "yolcu", en: "passenger", bg: "пътнически" },
+        "товари": { tr: "yük", en: "goods", bg: "товари" },
+        "такси": { tr: "taksi", en: "taxi", bg: "такси" },
+        "таксиметров": { tr: "taksi", en: "taxi", bg: "таксиметров" },
+        "таксиметрови": { tr: "taksi", en: "taxi", bg: "таксиметрови" },
+        "услуги": { tr: "hizmet", en: "services", bg: "услуги" },
+        "селскостопански": { tr: "tarımsal", en: "agricultural", bg: "селскостопански" },
+        // Body types and fuels the portal also prints.
+        "лифтбек": { tr: "liftback", en: "liftback", bg: "лифтбек" },
+        "кабриолет": { tr: "kabriolet", en: "convertible", bg: "кабриолет" },
+        "миниван": { tr: "minivan", en: "minivan", bg: "миниван" },
+        "всъдеход": { tr: "arazi", en: "off-road", bg: "всъдеход" },
+        "бензин": { tr: "benzin", en: "petrol", bg: "бензин" },
+        "дизел": { tr: "dizel", en: "diesel", bg: "дизел" },
+        "пропан": { tr: "propan", en: "propane", bg: "пропан" },
+        "бутан": { tr: "bütan", en: "butane", bg: "бутан" },
+        "електрически": { tr: "elektrik", en: "electric", bg: "електрически" },
+        "хибрид": { tr: "hibrit", en: "hybrid", bg: "хибрид" },
+        "метан": { tr: "doğal gaz", en: "natural gas", bg: "метан" }
+      };
+      // Built once: the folded portal word -> { tr, en, bg }.
+      var autoOptionMap = null;
+      var autoOptionLookup = function () {
+        if (autoOptionMap) return autoOptionMap;
+        autoOptionMap = {};
+        AUTO_OPTION_ROWS.forEach(function (row) {
+          var entry = { tr: row[2], en: row[3], bg: row[4] };
+          for (var i = 0; i < 2; i += 1) {
+            var key = autoFold(row[i]);
+            if (key && !autoOptionMap[key]) autoOptionMap[key] = entry;
+          }
+        });
+        Object.keys(AUTO_OPTION_WORDS).forEach(function (word) {
+          var key = autoFold(word);
+          if (key && !autoOptionMap[key]) autoOptionMap[key] = AUTO_OPTION_WORDS[word];
+        });
+        return autoOptionMap;
+      };
+      // One option's text in the wizard's language, or "" when the option is
+      // not made of words the wizard knows: the caller then shows the portal's
+      // own text, so a model or an unknown wording is never mangled.
+      var autoOptionText = function (text) {
+        var raw = String(text == null ? "" : text).replace(/\s+/g, " ").trim();
+        if (!raw) return "";
+        var map = autoOptionLookup();
+        var lang = autoLangKey();
+        var whole = autoFold(raw);
+        if (map[whole]) return map[whole][lang] || "";
+        // Bulgarian is the portal's own language: everything the exact rows do
+        // not name is shown as the portal wrote it (casing included).
+        if (lang === "bg") return "";
+        var band = autoBandText(raw, lang);
+        if (band) return band;
+        // Words only: the signs fold away ("ЧЕРЕН - ПЕРЛА" -> "Siyah İnci").
+        var words = whole.split(" ").filter(Boolean);
+        if (words.length >= 2) {
+          var wordOut = [];
+          var allKnown = true;
+          for (var w = 0; w < words.length; w += 1) {
+            var wEntry = map[words[w]];
+            if (!wEntry) {
+              allKnown = false;
+              break;
+            }
+            var wText = wEntry[lang] || "";
+            if (wText) wordOut.push(wText);
+          }
+          if (allKnown && wordOut.length) return wordOut.join(" ");
+        }
+        // Mixed text with numbers or brackets ("Бензин/Газ", "120 kW"): numbers
+        // and separators stay as the portal wrote them, every word is
+        // translated.
+        var pieces = raw.split(/(\s+|[()[\]{},./\\\-–—+:;])/);
+        var out = [];
+        var known = 0;
+        for (var i = 0; i < pieces.length; i += 1) {
+          var piece = pieces[i];
+          if (!piece) continue;
+          if (/^[\s()[\]{},./\\\-–—+:;]+$/.test(piece)) {
+            out.push(piece);
+            continue;
+          }
+          if (/^[0-9]+([.,][0-9]+)?$/.test(piece)) {
+            out.push(piece);
+            known += 1;
+            continue;
+          }
+          var numUnit = /^([0-9]+(?:[.,][0-9]+)?)([a-zA-Z\u00C0-\u024F\u0400-\u04FF]+)$/.exec(piece);
+          if (numUnit) {
+            var unit = map[autoFold(numUnit[2])];
+            if (!unit || !unit[lang]) return "";
+            out.push(numUnit[1] + " " + unit[lang]);
+            known += 1;
+            continue;
+          }
+          var folded = autoFold(piece);
+          var entry = folded ? map[folded] : null;
+          if (!entry) return "";
+          var pieceText = entry[lang] || "";
+          if (pieceText) out.push(pieceText);
+          known += 1;
+        }
+        if (!known) return "";
+        var joined = out.join("").replace(/\s+/g, " ").replace(/\s+([.,;:])/g, "$1").trim();
+        return joined && joined !== raw ? joined : "";
+      };
+      // The volume / tonnage / seats bands: "Леки автомобили до 1200 см3",
+      // "Леки автомобили от 1201 см3 до 1500 см3", "Товарни автомобили до 3.5 т",
+      // "Автобуси до 22 места". Turkish puts the number first ("1200 cm³'e kadar
+      // otomobil"), so these are built from the class, the numbers and the
+      // unit instead of translated word by word.
+      var AUTO_BAND_CLASSES = [
+        [/^(леки автомобили|леки автомобил|лек автомобил|леки автомобила|автомобили|автомобил|леки|лек)$/, { tr: "otomobil", en: "Passenger cars" }],
+        [/^(товарни автомобили|товарни автомобил|товарен автомобил|товарни|товарен|камиони|камион)$/, { tr: "kamyonet", en: "Trucks" }],
+        [/^(автобуси|автобус)$/, { tr: "otobüs", en: "Buses" }],
+        [/^(микробуси|микробус)$/, { tr: "minibüs", en: "Minibuses" }],
+        [/^(мотоциклети|мотоциклет)$/, { tr: "motosiklet", en: "Motorcycles" }],
+        [/^(мотопеди|мотопед)$/, { tr: "moped", en: "Mopeds" }],
+        [/^(ремаркета|ремарке)$/, { tr: "römork", en: "Trailers" }],
+        [/^(трактори|трактор)$/, { tr: "traktör", en: "Tractors" }]
+      ];
+      var AUTO_BAND_UNITS = [
+        [/^(см3|cm3|куб ?см)$/, { tr: "cm³", en: "cm³", trUp: "cm³'e" }],
+        [/^(kw|кв)$/, { tr: "kW", en: "kW", trUp: "kW'a" }],
+        [/^(т|тона)$/, { tr: "ton", en: "t", trUp: "tona" }],
+        [/^(кг|kg)$/, { tr: "kg", en: "kg", trUp: "kg'a" }],
+        [/^(места|място|пътници)$/, { tr: "koltuk", en: "seats", trUp: "koltuğa" }]
+      ];
+      // Folded the band's own way: numbers keep their decimal point ("3.5 т")
+      // and a "³" becomes "3", which autoFold would both break apart.
+      var autoBandFold = function (raw) {
+        var text = String(raw == null ? "" : raw).toLowerCase();
+        try {
+          text = text.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+        } catch (e) {}
+        return text
+          .replace(/\u0307/g, "")
+          .replace(/\u0131/g, "i")
+          .replace(/\u00b3/g, "3")
+          .replace(/\s+/g, " ")
+          .trim();
+      };
+      var autoBandClass = function (text) {
+        var folded = autoFold(text);
+        for (var i = 0; i < AUTO_BAND_CLASSES.length; i += 1) {
+          if (AUTO_BAND_CLASSES[i][0].test(folded)) return AUTO_BAND_CLASSES[i][1];
+        }
+        return null;
+      };
+      var autoBandUnit = function (text) {
+        var folded = autoFold(text);
+        if (!folded) return null;
+        for (var j = 0; j < AUTO_BAND_UNITS.length; j += 1) {
+          if (AUTO_BAND_UNITS[j][0].test(folded)) return AUTO_BAND_UNITS[j][1];
+        }
+        return null;
+      };
+      var autoBandText = function (raw, lang) {
+        if (lang === "bg") return "";
+        var text = autoBandFold(raw);
+        var m = /^(.*?)\s*(от|до|над|под)\s+([0-9]+(?:[.,][0-9]+)?)\s*([^\s]+)?(?:\s+(?:до|и)\s+([0-9]+(?:[.,][0-9]+)?)\s*([^\s]+)?)?$/.exec(text);
+        if (!m) return "";
+        var cls = m[1] ? autoBandClass(m[1]) : { tr: "", en: "" };
+        if (!cls) return "";
+        var num1 = m[3];
+        var unit1 = autoBandUnit(m[4]) || autoBandUnit(m[6]);
+        var num2 = m[5] || "";
+        var unit2 = autoBandUnit(m[6]) || unit1;
+        if (!unit1) return "";
+        var name = (lang === "tr" ? cls.tr : cls.en) || "";
+        var out = "";
+        if (m[2] === "от") {
+          if (num2) {
+            out = lang === "tr"
+              ? num1 + " - " + num2 + " " + unit1.tr + " arası"
+              : "from " + num1 + " to " + num2 + " " + unit2.en;
+          } else {
+            out = lang === "tr"
+              ? num1 + " " + unit1.tr + " ve üzeri"
+              : "from " + num1 + " " + unit1.en;
+          }
+        } else if (m[2] === "над") {
+          out = lang === "tr" ? num1 + " " + unit1.tr + " üzeri" : "over " + num1 + " " + unit1.en;
+        } else if (m[2] === "под") {
+          out = lang === "tr" ? num1 + " " + unit1.tr + " altı" : "under " + num1 + " " + unit1.en;
+        } else {
+          out = lang === "tr"
+            ? num1 + " " + (unit1.trUp || unit1.tr) + " kadar"
+            : "up to " + num1 + " " + unit1.en;
+        }
+        if (!name) {
+          if (lang !== "tr" && out) out = out.charAt(0).toUpperCase() + out.slice(1);
+          return out;
+        }
+        return lang === "tr" ? out + " " + name : name + " " + out;
+      };
+      // The make and model lists open on "Another (I'll type it in myself)":
+      // the customer types a make / model the portal's list does not offer into
+      // the Other brand / Other model box (the portal's list stays one tap
+      // away). Picking it selects the portal's own "other" option when the list
+      // has one, and otherwise leaves the list on its empty placeholder.
+      var AUTO_OTHER_KEYS = { make: 1, model: 1 };
+      var autoIsOtherOption = function (text) {
+        var folded = autoFold(text);
+        return /^(друга|друг|друга марка|друг модел|other|other mark|other brand|other model|diğer|diger|diğer marka|diğer model)$/.test(folded);
+      };
+      var autoPickOther = function (portal) {
+        var list = portal && portal.options ? portal.options : [];
+        var emptyIndex = -1;
+        var otherIndex = -1;
+        for (var i = 0; i < list.length; i += 1) {
+          var opt = list[i];
+          if (otherIndex === -1 && autoIsOtherOption(String((opt && opt.text) || ""))) {
+            otherIndex = i;
+          }
+          if (
+            emptyIndex === -1 &&
+            EMPTY_VALUES.indexOf(norm(opt && opt.value)) !== -1 &&
+            bareChoiceText(String((opt && opt.text) || "")) === ""
+          ) {
+            emptyIndex = i;
+          }
+        }
+        if (otherIndex !== -1) return otherIndex;
+        return emptyIndex;
+      };
+      // The make / model lists are proper names. The portal prints some of them
+      // in Cyrillic ("АУДИ", "МЕРЦЕДЕС"): the customer reads them in Latin when
+      // English or Turkish is chosen.
+      var AUTO_MAKE_LATIN = {
+        "ауди": "AUDI", "бмв": "BMW", "мерцедес": "MERCEDES", "мерцедес бенц": "MERCEDES-BENZ",
+        "фолксваген": "VOLKSWAGEN", "волксваген": "VOLKSWAGEN", "опел": "OPEL", "форд": "FORD",
+        "рено": "RENAULT", "пежо": "PEUGEOT", "ситроен": "CITROEN", "тойота": "TOYOTA",
+        "хонда": "HONDA", "хюндай": "HYUNDAI", "хюндаи": "HYUNDAI", "киа": "KIA",
+        "нисан": "NISSAN", "мазда": "MAZDA", "шкода": "SKODA", "сеат": "SEAT",
+        "шевролет": "CHEVROLET", "фиат": "FIAT", "дачия": "DACIA", "лада": "LADA",
+        "ваз": "VAZ", "волво": "VOLVO", "субару": "SUBARU", "мицубиши": "MITSUBISHI",
+        "сузуки": "SUZUKI", "лексус": "LEXUS", "алфа ромео": "ALFA ROMEO",
+        "ягуар": "JAGUAR", "ленд ровър": "LAND ROVER", "рейндж ровър": "RANGE ROVER",
+        "мини": "MINI", "порше": "PORSCHE", "тесла": "TESLA", "джип": "JEEP",
+        "додж": "DODGE", "крайслер": "CHRYSLER", "ивеко": "IVECO", "скания": "SCANIA",
+        "ман": "MAN", "даф": "DAF", "тата": "TATA", "инфинити": "INFINITI",
+        "кадилак": "CADILLAC", "бюик": "BUICK", "москвич": "MOSKVICH", "газ": "GAZ",
+        "зил": "ZIL", "камаз": "KAMAZ"
+      };
+      var AUTO_TRANSLIT = {
+        "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ж": "zh",
+        "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m", "н": "n",
+        "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u", "ф": "f",
+        "х": "h", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "sht", "ъ": "a",
+        "ь": "y", "ю": "yu", "я": "ya"
+      };
+      var autoTranslit = function (text) {
+        var raw = String(text == null ? "" : text).replace(/\s+/g, " ").trim();
+        if (!raw) return "";
+        var known = AUTO_MAKE_LATIN[autoFold(raw)];
+        if (known) return known;
+        var out = "";
+        for (var i = 0; i < raw.length; i += 1) {
+          var ch = raw.charAt(i);
+          var lower = ch.toLowerCase();
+          var latin = AUTO_TRANSLIT[lower];
+          if (!latin) {
+            out += ch;
+            continue;
+          }
+          out += ch === lower
+            ? latin
+            : latin.charAt(0).toUpperCase() + latin.slice(1);
+        }
+        return out.replace(/\s+/g, " ").trim();
+      };
+      // One option's text for one control: the make and model lists are proper
+      // names, so a Cyrillic brand is shown in Latin instead of left in
+      // Bulgarian (the Bulgarian wizard keeps the portal's own Cyrillic).
+      var autoOptionTextFor = function (portal, text) {
+        var translated = autoOptionText(text);
+        if (translated) return translated;
+        var key = "";
+        try { key = autoFieldKeyFor(portal); } catch (e) {}
+        if ((key === "make" || key === "model") && autoLangKey() !== "bg") {
+          var raw = String(text == null ? "" : text).replace(/\s+/g, " ").trim();
+          if (/[\u0400-\u04FF]/.test(raw)) return autoTranslit(raw);
+        }
+        return "";
       };
       var AUTO_COUNTRY_CODES = (
         "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS XK YE YT ZA ZM ZW"
@@ -4484,6 +5057,29 @@ export const OVERLAY_SCRIPT = String.raw`
         }
         return null;
       };
+      // The kiosk never asks the customer these: the alarm and the immobilizer
+      // are always "Да" (set silently - see autoForceYes), the number of
+      // remote controls is left exactly as the portal shows it, and the key
+      // counts ("Бр. оригинални ключове", "Бр. ключове дубликати") are office
+      // answers set by autoForceKeys. The worker's own overlay (and the fill
+      // pass) still handles them.
+      var AUTO_SKIP_KEYS = { alarm: 1, immobilizer: 1 };
+      var AUTO_SKIP_WORDS = /дистанционни|дистанционно|remote|kumanda/;
+      var AUTO_KEYS_WORDS = /оригиналн[\u0400-\u04ffa-z]*\s*ключ|original\s*keys?|orijinal\s*anahtar|дубликат|duplicate\s*keys?|kopya\s*anahtar|yedek\s*anahtar|originalkeys?|duplicatekeys?|keycount|keynumber|keyqty|\bkeys?\b/;
+      var autoSkipControl = function (el) {
+        if (!el) return false;
+        var key = "";
+        try { key = autoFieldKeyFor(el); } catch (e) {}
+        if (key && AUTO_SKIP_KEYS[key]) return true;
+        var text = "";
+        try {
+          text = autoFold(
+            autoFieldLabel(el) + " " + String((el.getAttribute && el.getAttribute("name")) || "")
+          );
+        } catch (e) {}
+        if (AUTO_SKIP_WORDS.test(text)) return true;
+        return AUTO_KEYS_WORDS.test(text);
+      };
       var autoControls = function () {
         var out = [];
         var nodes = document.querySelectorAll
@@ -4498,6 +5094,7 @@ export const OVERLAY_SCRIPT = String.raw`
             continue;
           }
           if (autoIsCountryControl(el)) continue;
+          if (autoSkipControl(el)) continue;
           var tag = String(el.tagName || "").toUpperCase();
           var type = String(el.type || "text").toLowerCase();
           if (tag === "INPUT") {
@@ -4518,6 +5115,137 @@ export const OVERLAY_SCRIPT = String.raw`
           }
           if (!fillable(el)) continue;
           out.push(el);
+        }
+        return out;
+      };
+      // --- Which fields the portal wants filled ----------------------------
+      // The portal's own validators say what is required: a required /
+      // aria-required control (the HTML attributes), an ASP.NET MVC
+      // data-val-required hint, the portal's own validate="required", or a
+      // RequiredFieldValidator next to the control (controltovalidate /
+      // data-valmsg-for). The kiosk uses this to NAME the missing field
+      // ("Declaration is required") instead of the portal's bare
+      // "Полето е задължително." which never says which field it means.
+      var autoPortalValidators = function () {
+        var out = [];
+        var nodes = [];
+        try {
+          nodes = document.querySelectorAll
+            ? document.querySelectorAll("span, em, div, label")
+            : [];
+        } catch (e) {
+          nodes = [];
+        }
+        for (var i = 0; i < nodes.length; i += 1) {
+          var n = nodes[i];
+          if (!n || typeof n.getAttribute !== "function") continue;
+          var target =
+            n.getAttribute("controltovalidate") || n.getAttribute("data-valmsg-for") || "";
+          if (!target) continue;
+          out.push({
+            node: n,
+            target: String(target),
+            text: String(n.innerText || n.textContent || "").trim()
+          });
+        }
+        return out;
+      };
+      var autoValidatorTargetsControl = function (target, el) {
+        var wanted = autoFold(target).replace(/[_\s]+/g, ".");
+        if (!wanted) return false;
+        var names = [];
+        try {
+          if (el.name) names.push(autoFold(el.name).replace(/[_\s]+/g, "."));
+          if (el.id) names.push(autoFold(el.id).replace(/[_\s]+/g, "."));
+        } catch (e) {}
+        for (var i = 0; i < names.length; i += 1) {
+          var name = names[i];
+          if (!name) continue;
+          if (name === wanted) return true;
+          if (wanted.length > name.length && wanted.slice(-(name.length + 1)) === "." + name) return true;
+          if (name.length > wanted.length && name.slice(-(wanted.length + 1)) === "." + wanted) return true;
+        }
+        return false;
+      };
+      var autoControlRequired = function (el, validators) {
+        if (!el) return false;
+        try {
+          if (el.required === true) return true;
+          if (String(el.getAttribute("aria-required") || "").toLowerCase() === "true") return true;
+          if (el.getAttribute("data-val-required") != null) return true;
+          var validate = String(
+            el.getAttribute("validate") || el.getAttribute("data-validate") || ""
+          ).toLowerCase();
+          if (validate.indexOf("required") !== -1) return true;
+          var cls = " " + String(el.className || "").toLowerCase() + " ";
+          if (cls.indexOf(" required ") !== -1 || cls.indexOf(" mandatory ") !== -1) return true;
+        } catch (e) {}
+        var list = validators || autoPortalValidators();
+        for (var i = 0; i < list.length; i += 1) {
+          if (autoValidatorTargetsControl(list[i].target, el)) return true;
+        }
+        return false;
+      };
+      var autoControlEmpty = function (el) {
+        if (!el) return false;
+        var tag = String(el.tagName || "").toUpperCase();
+        var type = String(el.type || "").toLowerCase();
+        if (tag === "INPUT" && (type === "checkbox" || type === "radio")) return el.checked !== true;
+        if (tag === "SELECT") return fieldIsEmpty(el);
+        return !String(el.value == null ? "" : el.value).trim();
+      };
+      var autoRequiredMissing = function () {
+        var out = [];
+        var controls = autoControls();
+        var validators = autoPortalValidators();
+        // A make / model the customer typed in the Other brand / Other model box
+        // is an answer too: a required make / model select left on its
+        // placeholder does not block the step then.
+        var otherFilled = { make: false, model: false };
+        for (var c = 0; c < controls.length; c += 1) {
+          var otherKey = "";
+          try { otherKey = autoFieldKeyFor(controls[c]); } catch (e) {}
+          if (otherKey === "otherMark" && !autoControlEmpty(controls[c])) otherFilled.make = true;
+          if (otherKey === "otherModel" && !autoControlEmpty(controls[c])) otherFilled.model = true;
+        }
+        for (var i = 0; i < controls.length; i += 1) {
+          var el = controls[i];
+          if (!autoControlEmpty(el)) continue;
+          var key = "";
+          try { key = autoFieldKeyFor(el); } catch (e) {}
+          if (key === "make" && otherFilled.make) continue;
+          if (key === "model" && otherFilled.model) continue;
+          if (!autoControlRequired(el, validators)) continue;
+          out.push(el);
+        }
+        return out;
+      };
+      // The controls the portal's own validators are showing an error for right
+      // now (the message the portal's alert quotes: "Полето е задължително.").
+      var AUTO_REQUIRED_TEXT = /задължително|задължителни|попълнете|required|zorunlu|doldurun|fill in|must be|необходимо/i;
+      var autoValidatorShown = function (node) {
+        if (!node) return false;
+        try {
+          if (node.style && (node.style.display === "none" || node.style.visibility === "hidden")) {
+            return false;
+          }
+        } catch (e) {}
+        return visible(node);
+      };
+      var autoFlaggedControls = function () {
+        var out = [];
+        var controls = autoControls();
+        var validators = autoPortalValidators();
+        for (var i = 0; i < validators.length; i += 1) {
+          var v = validators[i];
+          if (!v.text || !AUTO_REQUIRED_TEXT.test(autoFold(v.text))) continue;
+          if (!autoValidatorShown(v.node)) continue;
+          for (var c = 0; c < controls.length; c += 1) {
+            if (autoValidatorTargetsControl(v.target, controls[c])) {
+              if (out.indexOf(controls[c]) === -1) out.push(controls[c]);
+              break;
+            }
+          }
         }
         return out;
       };
@@ -4730,6 +5458,122 @@ export const OVERLAY_SCRIPT = String.raw`
         queueRemember(control, true);
         flushRemembered();
       };
+      // The kiosk's two silent answers: the alarm and the immobilizer are
+      // always "Да". The portal opens them on "Да" (or on nothing at all), and
+      // the customer is never asked - see autoSkipControl. A value the portal
+      // left as "Не" (or a remembered edit) is put to "Да" here, whether the
+      // control is a Да/Не select or a tick box.
+      var autoForceYes = function () {
+        var nodes = document.querySelectorAll ? document.querySelectorAll("select, input") : [];
+        var wanted = ["Да", "Evet", "Yes"];
+        for (var i = 0; i < nodes.length; i += 1) {
+          var el = nodes[i];
+          if (!el || el.disabled || !visible(el)) continue;
+          var tag = String(el.tagName || "").toUpperCase();
+          var type = String(el.type || "").toLowerCase();
+          if (tag === "INPUT" && type !== "checkbox") continue;
+          var key = "";
+          try { key = autoFieldKeyFor(el); } catch (e) {}
+          if (key !== "alarm" && key !== "immobilizer") continue;
+          if (tag === "INPUT") {
+            if (el.checked === true) continue;
+            try { el.click(); } catch (e) {}
+            if (el.checked !== true) {
+              try { el.checked = true; } catch (e) {}
+              notify(el);
+            }
+            try { el.setAttribute("data-insurance-worker-edited", "1"); } catch (e) {}
+            continue;
+          }
+          var already = false;
+          for (var w = 0; w < wanted.length; w += 1) {
+            if (choiceIs(el, wanted[w])) { already = true; break; }
+          }
+          if (already) continue;
+          for (var a = 0; a < wanted.length; a += 1) {
+            var target = key === "alarm" ? "Alarm" : "Immobilizer";
+            if (setValue(el, wanted[a], target)) {
+              markSource(el, "office");
+              break;
+            }
+          }
+        }
+      };
+      // The key counts on the vehicle form ("Бр. оригинални ключове", "Бр.
+      // ключове дубликати") are office answers, not questions for the customer:
+      // their cards are not drawn (see autoSkipControl) and the portal's own
+      // fields are set here - 2 original keys, duplicates left empty (0 when
+      // the portal marks the field required, so its own validation lets the
+      // form through).
+      var AUTO_KEYS_ORIGINAL_DEFAULT = "2";
+      var autoKeyFieldKind = function (el) {
+        if (!el) return "";
+        var text = "";
+        try {
+          text = autoFold(
+            autoFieldLabel(el) + " " +
+              String((el.getAttribute && el.getAttribute("name")) || "") + " " +
+              String(el.id || "")
+          );
+        } catch (e) {}
+        if (!text) return "";
+        if (!/ключ|anahtar|key/.test(text)) return "";
+        if (/дубликат|duplicate|kopya|yedek/.test(text)) return "duplicate";
+        // Anything else that names a key count is the original-keys field: 2
+        // original keys is the office's answer.
+        return "original";
+      };
+      var autoForceKeys = function () {
+        var nodes = document.querySelectorAll ? document.querySelectorAll("select, input") : [];
+        var validators = autoPortalValidators();
+        for (var i = 0; i < nodes.length; i += 1) {
+          var el = nodes[i];
+          if (!el || el.disabled) continue;
+          var kind = "";
+          try { kind = autoKeyFieldKind(el); } catch (e) { kind = ""; }
+          if (!kind) continue;
+          var tag = String(el.tagName || "").toUpperCase();
+          var type = String(el.type || "text").toLowerCase();
+          if (
+            tag === "INPUT" &&
+            type !== "text" && type !== "number" && type !== "tel" && type !== ""
+          ) {
+            continue;
+          }
+          var want = AUTO_KEYS_ORIGINAL_DEFAULT;
+          if (kind === "duplicate") {
+            want = autoControlRequired(el, validators) ? "0" : "";
+          }
+          if (tag === "SELECT") {
+            var options = el.options || [];
+            var index = -1;
+            for (var o = 0; o < options.length; o += 1) {
+              var opt = options[o];
+              if (want === "") {
+                if (EMPTY_VALUES.indexOf(norm(opt && opt.value)) !== -1) {
+                  index = o;
+                  break;
+                }
+              } else if (
+                norm(opt && opt.value) === norm(want) ||
+                norm(opt && opt.text) === norm(want)
+              ) {
+                index = o;
+                break;
+              }
+            }
+            if (index === -1 || Number(el.selectedIndex) === index) continue;
+            try { el.selectedIndex = index; } catch (e) {}
+            notify(el);
+            try { el.setAttribute("data-insurance-worker-edited", "1"); } catch (e) {}
+            continue;
+          }
+          if (String(el.value == null ? "" : el.value).trim() === want) continue;
+          try { el.value = want; } catch (e) {}
+          notify(el);
+          try { el.setAttribute("data-insurance-worker-edited", "1"); } catch (e) {}
+        }
+      };
       var autoClearButton = function (input, after) {
         var btn = autoEl("button", "auto-clear", "✕");
         btn.type = "button";
@@ -4905,6 +5749,9 @@ export const OVERLAY_SCRIPT = String.raw`
         var portal = card.el;
         if (card.kind === "checkbox") {
           if (card.ourInput) card.ourInput.checked = portal.checked === true;
+          if (card.node && card.node.classList && portal.checked === true) {
+            card.node.classList.remove("auto-missing");
+          }
           return;
         }
         if (card.kind === "select") {
@@ -4913,15 +5760,22 @@ export const OVERLAY_SCRIPT = String.raw`
           var empty = !option || fieldIsEmpty(portal);
           var hasOptions = autoSelectOptions(portal).length > 0;
           if (card.valueEl) {
-            if (!hasOptions) {
-              var key = autoFieldKeyFor(portal);
-              card.valueEl.textContent =
-                key === "model" ? autoText("chooseMakeFirst") : autoText("noOptions");
-              empty = true;
-            } else if (empty) {
-              card.valueEl.textContent = autoText("choose");
+            var key = "";
+            try { key = autoFieldKeyFor(portal); } catch (e) {}
+            if (empty) {
+              // The make and model lists open on "Another (I'll type it in
+              // myself)": the customer types that make / model in the Other
+              // brand / Other model box; the portal's list stays one tap away.
+              card.valueEl.textContent = AUTO_OTHER_KEYS[key]
+                ? autoText("chooseOther")
+                : hasOptions
+                  ? autoText("choose")
+                  : key === "model" ? autoText("chooseMakeFirst") : autoText("noOptions");
+              if (!hasOptions) empty = true;
+            } else if (AUTO_OTHER_KEYS[key] && autoIsOtherOption(text)) {
+              card.valueEl.textContent = autoText("chooseOther");
             } else {
-              card.valueEl.textContent = text || "—";
+              card.valueEl.textContent = autoOptionTextFor(portal, text) || text || "—";
             }
             var btn = card.valueEl.parentNode;
             if (btn && btn.classList) {
@@ -4934,6 +5788,9 @@ export const OVERLAY_SCRIPT = String.raw`
           var selectAwaiting = autoAwaitingCard(portal, empty || !hasOptions);
           if (card.node && card.node.classList) {
             card.node.classList.toggle("auto-awaiting", Boolean(selectAwaiting));
+            if (card.node.classList.contains("auto-missing") && !autoControlEmpty(portal)) {
+              card.node.classList.remove("auto-missing");
+            }
           }
           if (card.node && typeof card.node.setAttribute === "function") {
             card.node.setAttribute("aria-busy", selectAwaiting ? "true" : "false");
@@ -4947,10 +5804,94 @@ export const OVERLAY_SCRIPT = String.raw`
         var awaiting = autoAwaitingCard(portal, !String(portal.value == null ? "" : portal.value).trim());
         if (card.node && card.node.classList) {
           card.node.classList.toggle("auto-awaiting", Boolean(awaiting));
+          if (card.node.classList.contains("auto-missing") && !autoControlEmpty(portal)) {
+            card.node.classList.remove("auto-missing");
+          }
         }
         if (card.node && typeof card.node.setAttribute === "function") {
           card.node.setAttribute("aria-busy", awaiting ? "true" : "false");
         }
+      };
+      // The required-fields notice, above the step buttons: names the field the
+      // portal wants filled ("Declaration is required") in the customer's
+      // language. The portal's own error sits under the wizard shell - or is a
+      // bare "Полето е задължително." alert that names nothing at all.
+      var autoShowNotice = function (text) {
+        if (!autoNotice) return;
+        autoNotice.textContent = String(text || "");
+        autoNotice.classList.toggle("auto-hidden", !text);
+      };
+      var autoHideNotice = function () {
+        autoShowNotice("");
+      };
+      var autoRequiredLabel = function (el) {
+        var label = "";
+        try { label = autoFieldLabelFor(el); } catch (e) { label = ""; }
+        return label || autoText("field");
+      };
+      // Red-outlines the cards whose value is still missing and shows the
+      // notice naming them. Returns true when nothing is missing.
+      var autoMarkRequired = function (extra, opts) {
+        var missing = autoRequiredMissing();
+        var fromAlert = Boolean(opts && opts.alert === true);
+        if (extra && extra.length) {
+          for (var x = 0; x < extra.length; x += 1) {
+            if (missing.indexOf(extra[x]) === -1) missing.push(extra[x]);
+          }
+        }
+        var firstCard = null;
+        for (var i = 0; i < autoCards.length; i += 1) {
+          var card = autoCards[i];
+          if (!card || !card.node || !card.node.classList) continue;
+          var bad = missing.indexOf(card.el) !== -1;
+          card.node.classList.toggle("auto-missing", bad);
+          if (bad && !firstCard) firstCard = card;
+        }
+        if (!missing.length) {
+          if (fromAlert) {
+            autoShowNotice(autoText("requiredMissing"));
+            return false;
+          }
+          autoHideNotice();
+          return true;
+        }
+        var names = [];
+        for (var n = 0; n < missing.length && n < 3; n += 1) {
+          var label = autoRequiredLabel(missing[n]);
+          if (names.indexOf(label) === -1) names.push(label);
+        }
+        var text;
+        if (names.length === 1) {
+          text = String(autoText("requiredField")).replace("{field}", names[0]);
+        } else {
+          text = String(autoText("requiredFields")).replace("{fields}", names.join(", "));
+        }
+        if (missing.length > names.length) text += " …";
+        autoShowNotice(text);
+        if (firstCard && (!opts || opts.scroll !== false)) {
+          if (typeof firstCard.node.scrollIntoView === "function") {
+            try {
+              firstCard.node.scrollIntoView({ block: "center" });
+            } catch (e) {
+              try { firstCard.node.scrollIntoView(); } catch (e2) {}
+            }
+          }
+        }
+        return false;
+      };
+      // The portal's own validation alert ("Полето е задължително." / "This
+      // field is required."): never a blocking native box, and never without
+      // saying WHICH field. The wizard names the field and outlines its card.
+      var autoHandleValidationAlert = function (text) {
+        if (PAYLOAD.autonomous !== true) return false;
+        if (!autoShell) return false;
+        var raw = String(text == null ? "" : text);
+        if (!raw) return false;
+        if (PAGE_ERROR_PATTERN.test(raw)) return false;
+        if (!AUTO_REQUIRED_TEXT.test(autoFold(raw))) return false;
+        state.requiredMarked = true;
+        autoMarkRequired(autoFlaggedControls(), { alert: true });
+        return true;
       };
 
       var autoClosePicker = function () {
@@ -4986,26 +5927,58 @@ export const OVERLAY_SCRIPT = String.raw`
         var listBox = autoEl("div", "auto-pick-list");
         var currentIndex = Number(portal.selectedIndex);
         var pickSearch = null;
+        var pickKey = "";
+        try { pickKey = autoFieldKeyFor(portal); } catch (e) {}
+        // The make and model lists carry "Another (I'll type it in myself)" as
+        // their first entry (and their default choice): the customer types that
+        // make / model in the Other brand / Other model box.
+        var otherEntry = AUTO_OTHER_KEYS[pickKey] ? { index: -1, text: "", other: true } : null;
+        var pickOption = function (entry) {
+          if (entry.other) {
+            var otherIndex = autoPickOther(portal);
+            if (otherIndex < 0) return;
+            var before = Number(portal.selectedIndex);
+            try { portal.selectedIndex = otherIndex; } catch (e) {}
+            if (Number(portal.selectedIndex) === before) return;
+            notify(portal);
+            try { portal.setAttribute("data-insurance-worker-edited", "1"); } catch (e) {}
+            queueRemember(portal, true);
+            flushRemembered();
+            return;
+          }
+          try { portal.selectedIndex = entry.index; } catch (e) {}
+          // The portal's own validation and postbacks run on the change, just
+          // as they do for a pick made in the portal page itself.
+          notify(portal);
+          try { portal.setAttribute("data-insurance-worker-edited", "1"); } catch (e) {}
+          queueRemember(portal, true);
+          flushRemembered();
+        };
         var renderList = function () {
           listBox.textContent = "";
           var query = autoFold(pickSearch ? pickSearch.value : "");
           var shown = 0;
-          options.forEach(function (entry) {
-            if (query && autoFold(entry.text).indexOf(query) === -1) return;
+          var selectedNode = null;
+          var rows = otherEntry ? [otherEntry].concat(options) : options;
+          rows.forEach(function (entry) {
+            // The portal's option text stays the list's identity; what the
+            // customer reads (and searches) is its translation, when known.
+            var label = entry.other
+              ? autoText("chooseOther")
+              : (autoOptionTextFor(portal, entry.text) || entry.text);
+            if (query && autoFold(entry.text + " " + label).indexOf(query) === -1) return;
+            var isSelected = entry.other
+              ? (currentIndex < 0 || fieldIsEmpty(portal))
+              : entry.index === currentIndex;
             var item = autoEl(
               "button",
-              "auto-pick-item" + (entry.index === currentIndex ? " selected" : ""),
-              entry.text
+              "auto-pick-item" + (isSelected ? " selected" : ""),
+              label
             );
             item.type = "button";
+            if (isSelected) selectedNode = item;
             item.addEventListener("click", function () {
-              try { portal.selectedIndex = entry.index; } catch (e) {}
-              // The portal's own validation and postbacks run on the change, just
-              // as they do for a pick made in the portal page itself.
-              notify(portal);
-              try { portal.setAttribute("data-insurance-worker-edited", "1"); } catch (e) {}
-              queueRemember(portal, true);
-              flushRemembered();
+              pickOption(entry);
               autoClosePicker();
               if (__autonomousRefresh) __autonomousRefresh();
               setTimeout(function () {
@@ -5019,11 +5992,24 @@ export const OVERLAY_SCRIPT = String.raw`
             shown += 1;
           });
           if (!shown) {
-            var key = autoFieldKeyFor(portal);
             var emptyText = options.length
               ? autoText("pickNoMatch")
-              : key === "model" ? autoText("chooseMakeFirst") : autoText("noOptions");
+              : pickKey === "model" ? autoText("chooseMakeFirst") : autoText("noOptions");
             listBox.appendChild(autoEl("div", "auto-hint", emptyText));
+          } else if (!options.length && pickKey === "model") {
+            // The model list is still waiting for the make: the hint sits under
+            // the "Another" entry, so the empty list explains itself.
+            listBox.appendChild(autoEl("div", "auto-hint", autoText("chooseMakeFirst")));
+          }
+          // A long list (the models, the makes) opens scrolled to the option
+          // the portal already has: the customer sees the current choice, not
+          // the top of the list.
+          if (selectedNode && typeof selectedNode.scrollIntoView === "function") {
+            try {
+              selectedNode.scrollIntoView({ block: "center" });
+            } catch (e) {
+              try { selectedNode.scrollIntoView(); } catch (e2) {}
+            }
           }
         };
         // A long list (e.g. the models) gets a filter input on top; a short one
@@ -5476,6 +6462,15 @@ export const OVERLAY_SCRIPT = String.raw`
       var autoHideNavVeil = function () {
         if (autoShell && autoShell.classList) autoShell.classList.remove("auto-nav-busy");
       };
+      // The wizard's page scrolls as a whole (see .auto-scroll): a new screen
+      // of the wizard starts at the top, so the customer never lands on the
+      // bottom of a step they have not seen yet.
+      var autoResetPageScroll = function () {
+        if (!autoPage) return;
+        try {
+          autoPage.scrollTop = 0;
+        } catch (e) {}
+      };
       var autoBuildShell = function () {
         if (autoShell) return;
         // Every injection runs this script afresh: drop the shell an earlier
@@ -5493,6 +6488,15 @@ export const OVERLAY_SCRIPT = String.raw`
         var style = document.createElement("style");
         style.textContent = AUTO_CSS;
         autoShell.appendChild(style);
+
+        // The wizard's page: it scrolls as a whole (see .auto-scroll), so the
+        // Back / Next bar is the last thing on the page instead of a bar pinned
+        // over the cards. Everything inside it moves with the scroll; the
+        // overlays below stay on the fixed shell.
+        var autoScroll = autoEl("div", "auto-scroll");
+        autoScroll.id = "autoScroll";
+        autoPage = autoScroll;
+        autoShell.appendChild(autoScroll);
 
         var top = autoEl("div", "auto-top");
         autoTopStep = autoEl("div", "auto-step", "");
@@ -5529,7 +6533,7 @@ export const OVERLAY_SCRIPT = String.raw`
         });
         topRight.appendChild(autoCancelBtn);
         top.appendChild(topRight);
-        autoShell.appendChild(top);
+        autoScroll.appendChild(top);
 
         autoBody = autoEl("div", "auto-body");
         autoLangBox = autoEl("div", "auto-choice auto-hidden");
@@ -5569,21 +6573,24 @@ export const OVERLAY_SCRIPT = String.raw`
         autoFieldsBox = autoEl("div", "auto-fields auto-hidden");
         autoFieldsBox.id = "autoFields";
         autoBody.appendChild(autoFieldsBox);
-        autoShell.appendChild(autoBody);
+        autoScroll.appendChild(autoBody);
 
         autoPrepBox = autoEl("div", "auto-prep auto-hidden");
         autoPrepBox.id = "autoPrep";
         autoPrepBox.appendChild(autoEl("div", "auto-spinner"));
         autoPrepText = autoEl("div", "auto-saved-hint", autoText("preparing"));
         autoPrepBox.appendChild(autoPrepText);
-        autoShell.appendChild(autoPrepBox);
+        autoScroll.appendChild(autoPrepBox);
 
         autoSavedBox = autoEl("div", "auto-saved auto-hidden");
         autoSavedBox.id = "autoSaved";
-        autoShell.appendChild(autoSavedBox);
+        autoScroll.appendChild(autoSavedBox);
 
         autoNavBar = autoEl("div", "auto-nav");
         autoNavBar.id = "autoNav";
+        autoNotice = autoEl("div", "auto-notice auto-hidden", "");
+        autoNotice.id = "autoNotice";
+        autoNotice.setAttribute("role", "alert");
         var makeButton = function (id, icon, text, cls) {
           var btn = document.createElement("button");
           btn.type = "button";
@@ -5606,7 +6613,10 @@ export const OVERLAY_SCRIPT = String.raw`
         autoNavBar.appendChild(autoPrevBtn);
         autoNavBar.appendChild(autoIssueBtn);
         autoNavBar.appendChild(autoNextBtn);
-        autoShell.appendChild(autoNavBar);
+        // The notice and the step buttons end the page: they scroll with the
+        // cards above them (never a sticky/fixed bar over them).
+        autoScroll.appendChild(autoNotice);
+        autoScroll.appendChild(autoNavBar);
 
         // The spinner shown on the dark veil while a step runs or a freshly
         // loaded page is still preparing (see .auto-nav-busy / .auto-waiting).
@@ -5690,6 +6700,10 @@ export const OVERLAY_SCRIPT = String.raw`
             if (__autonomousRefresh) __autonomousRefresh();
             return;
           }
+          // An empty required field: name it (and outline its card) instead of
+          // letting the portal's bare "Полето е задължително." say nothing.
+          state.requiredMarked = true;
+          if (!autoMarkRequired(null, { scroll: true })) return;
           autoShowNavVeil();
           activateNav("next");
           setTimeout(function () { if (__autonomousRefresh) __autonomousRefresh(); }, 1500);
@@ -5699,6 +6713,8 @@ export const OVERLAY_SCRIPT = String.raw`
           var ready = PAYLOAD.ready === true && !portalHasError();
           var target = ready ? findSaveTarget() : null;
           if (!target) return;
+          state.requiredMarked = true;
+          if (!autoMarkRequired(null, { scroll: true })) return;
           flushRemembered();
           flushSuggestions();
           autoBusy = true;
@@ -5834,9 +6850,36 @@ export const OVERLAY_SCRIPT = String.raw`
           if (autoFieldsBox) {
             autoFieldsBox.classList.toggle("auto-hidden", !( !issued && !login && !langStage && !countryStage ));
           }
-          if (autoPrepBox) autoPrepBox.style.display = login ? "flex" : "none";
-          if (autoSavedBox) autoSavedBox.style.display = issued ? "flex" : "none";
+          if (autoPrepBox) {
+            autoPrepBox.style.display = login ? "flex" : "none";
+            // The box carries .auto-hidden (display:none !important): an inline
+            // display alone cannot beat it, so the class goes with it.
+            autoPrepBox.classList.toggle("auto-hidden", !login);
+          }
+          if (autoSavedBox) {
+            autoSavedBox.style.display = issued ? "flex" : "none";
+            autoSavedBox.classList.toggle("auto-hidden", !issued);
+          }
           if (autoNavBar) autoNavBar.style.display = issued || login ? "none" : "flex";
+          // The required-fields notice belongs to the form step only.
+          if (autoNotice && (issued || login || langStage || countryStage)) {
+            autoNotice.classList.add("auto-hidden");
+          }
+          // Another screen of the wizard starts at the top of the page: the
+          // customer was at the bottom (the step buttons) of the old one.
+          var pageStage = issued
+            ? "saved"
+            : login
+              ? "login"
+              : langStage
+                ? "lang"
+                : countryStage
+                  ? "country"
+                  : "form";
+          if (pageStage !== autoPageStage) {
+            autoPageStage = pageStage;
+            autoResetPageScroll();
+          }
         } catch (e) {}
         if (issued) {
           try {
@@ -5868,6 +6911,12 @@ export const OVERLAY_SCRIPT = String.raw`
         }
         try {
           if (PAYLOAD.ready === true) autoApplyCountry();
+          // The alarm and the immobilizer are always "Да" on the kiosk; the
+          // cards for them are not drawn (see autoSkipControl).
+          if (PAYLOAD.ready === true) autoForceYes();
+          // The key counts: 2 original keys, duplicates left empty (0 when the
+          // portal requires them). Hidden cards too - see autoForceKeys.
+          if (PAYLOAD.ready === true) autoForceKeys();
           // The visit's values are typed into the portal BEFORE the cards are
           // drawn: the first paint of a step already holds them, and a
           // same-document step swap (a changed control signature) is filled the
@@ -5892,6 +6941,25 @@ export const OVERLAY_SCRIPT = String.raw`
             }
           }
           var rebuilt = autoRenderFields();
+          if (rebuilt) {
+            // A new step (or a redrawn one): the old required message belongs
+            // to the old cards, and the page starts at its top again (the
+            // customer pressed the buttons at the bottom of the old step).
+            state.requiredMarked = false;
+            autoHideNotice();
+            autoResetPageScroll();
+          } else {
+            // The portal's own inline validation ("Полето е задължително." next
+            // to a field) sits under the wizard shell: when one of its
+            // validators is showing, the field is named here instead.
+            var flaggedNow = autoFlaggedControls();
+            if (flaggedNow.length) {
+              state.requiredMarked = true;
+              autoMarkRequired(flaggedNow, { scroll: false });
+            } else if (state.requiredMarked) {
+              autoMarkRequired(null, { scroll: false });
+            }
+          }
           // A same-document postback (an UpdatePanel step) swaps the fields in
           // place: the veil comes off once the new cards carry their values.
           if ((rebuilt || !state.navBusy) && !autoAnythingAwaiting()) autoHideNavVeil();

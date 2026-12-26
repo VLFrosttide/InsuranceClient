@@ -3775,6 +3775,19 @@ async function printViewerImage() {
         toast(t("serverError"), "error");
         return;
       }
+      // The admin's "Skip printing" switch (Settings tab): no paper copy is
+      // required to go on. The file is accepted as the certificate and Bulins
+      // opens at once - the same path as a successful print, minus the print.
+      if (typeof isSkipPrintingEnabled === "function" && isSkipPrintingEnabled()) {
+        selectCertificate(choice.kind, choice.item);
+        certificateConfirmedKey = certificateKey(choice.kind, choice.item.id);
+        applyCertificateMarks();
+        // The certificate window shows the picture the worker saw.
+        certificatePicture = ViewerImage.src;
+        closeImageViewer();
+        await certificateOpenHandler();
+        return;
+      }
       if (!(window.bridge && typeof window.bridge.PrintImage === "function")) {
         toast(t("email.printFailed"), "error");
         return;
@@ -5975,6 +5988,11 @@ function setupCertificateMode() {
   panel.appendChild(el("h2", t("pickCert.title")));
   panel.appendChild(el("p", t("pickCert.hint"), { class: "muted" }));
   panel.appendChild(el("p", t("pickCert.zoomHint"), { class: "muted" }));
+  // While the admin's "Skip printing" switch is on, the blue button does not
+  // print: it only opens Bulins with the tapped file as the certificate.
+  if (typeof isSkipPrintingEnabled === "function" && isSkipPrintingEnabled()) {
+    panel.appendChild(el("p", t("pickCert.skipPrintHint"), { class: "muted" }));
+  }
 
   const actions = el("div", null, { class: "cert-panel-actions" });
   const status = el("p", "", { class: "cert-panel-status muted" });

@@ -339,6 +339,13 @@ export class BulinsController {
     // login page the automatic login never leaves (see open / handleLoginState).
     this.loadWatch = null;
     this.loginWatch = null;
+    // True once the current portal document has finished loading
+    // (did-finish-load). The overlay's side passes - a new price, the error
+    // list, the saved page - wait for it: re-injecting into a page that is
+    // still building tears the kiosk wizard down and builds it again, so the
+    // preparing screen flickered a few times while a slow page loaded (see
+    // overlayRefreshAllowed).
+    this.pageLoaded = false;
     // How many times this visit opened the border form after an automatic
     // login (see openAutonomousForm): a bounded count, never a redirect loop.
     this.autonomousFormNav = 0;
@@ -436,9 +443,31 @@ export class BulinsController {
       } catch (err) {
         // The page is gone: the list still reaches the form.
       }
-      if (this.isOpen) void this.injectOverlay({ fill: false, ready: true });
+      // The list is drawn by the finished page's own pass while a page is
+      // still loading: re-injecting then would rebuild the kiosk wizard (and
+      // its preparing screen) for nothing.
+      if (this.overlayRefreshAllowed()) {
+        void this.injectOverlay({ fill: false, ready: true });
+      }
     }
     return list;
+  }
+
+  // True when a side pass (a new price, the error list, the saved page) may
+  // touch the overlay right now: the visit is open and the current document
+  // has finished loading. Every such pass re-injects the whole wizard, and
+  // doing that while a portal page is still building tore the kiosk's
+  // preparing screen down and rebuilt it - the screen flickered a few times
+  // on a slow page. The finished page's own injection (did-finish-load)
+  // carries the same fresh payload, so a side pass simply waits for it.
+  overlayRefreshAllowed() {
+    const wc = this.view && this.view.webContents;
+    if (!wc || wc.isDestroyed() || !this.isOpen) return false;
+    if (!this.pageLoaded) return false;
+    try {
+      if (wc.isLoading()) return false;
+    } catch (err) {}
+    return true;
   }
 
   /**
@@ -800,7 +829,12 @@ export class BulinsController {
       source.tryPricing && typeof source.tryPricing === "object"
         ? source.tryPricing
         : null;
-    if (this.isOpen) void this.injectOverlay({ fill: false, ready: true });
+    // The tariff reaches the overlay as soon as the page is finished; while a
+    // page is still loading the finished page's own pass carries it (see
+    // overlayRefreshAllowed).
+    if (this.overlayRefreshAllowed()) {
+      void this.injectOverlay({ fill: false, ready: true });
+    }
     return { ok: true };
   }
 
@@ -922,9 +956,25 @@ export class BulinsController {
       attach();
       return;
     }
-    // A view that is already on a page (a resumed visit) needs no wait.
+    // A view that is already showing this visit's own page (the worker went
+    // back to the form and opened the portal again) needs no wait. A reused
+    // view still holding the PREVIOUS visit's last page must not be put over
+    // the kiosk window: those old controls (and the previous customer's
+    // values) would flash for as long as the new page takes to commit. Only a
+    // portal form step of the same visit attaches at once (the same rule
+    // open() uses to decide the page it loads); anything else waits for the
+    // new document's dom-ready, while the kiosk keeps showing its own
+    // "Preparing your form..." screen.
     try {
-      if (!wc.isLoading() && wc.getURL()) attach();
+      const current = String(wc.getURL() || "");
+      if (
+        !wc.isLoading() &&
+        current &&
+        current === this.lastPageUrl &&
+        BULINS_FORM_URL_PATTERN.test(current)
+      ) {
+        attach();
+      }
     } catch (err) {}
     // Never leave the kiosk covered by nothing if the page answers late: the
     // load watchdog ends the visit when it never loads.
@@ -1513,7 +1563,13 @@ export class BulinsController {
       console.error("[Bulins] saved-page handler failed:", err);
     }
     this.publishDownloads();
-    this.injectOverlay({ fill: false, ready: true });
+    // The saved page is drawn by the pass of the page that just finished
+    // loading (did-finish-load): the navigation that brought us here is still
+    // loading the document, and re-injecting into it now would only tear the
+    // kiosk's preparing screen down and rebuild it.
+    if (this.overlayRefreshAllowed()) {
+      this.injectOverlay({ fill: false, ready: true });
+    }
   }
 
   // One PDF downloaded by the portal. Everything is written to the Desktop, so
@@ -1715,6 +1771,9 @@ export class BulinsController {
     // to retype what the app already knows. A corrected value is non-empty and
     // is never overwritten (see the injected script in ./bulinsFields.js).
     wc.on("did-finish-load", () => {
+      // The document is complete: the side overlay passes (a price, the error
+      // list, the saved page) may touch it again (see overlayRefreshAllowed).
+      this.pageLoaded = true;
       // A page finished: the load watchdog of an autonomous visit is done.
       if (this.loadWatch) {
         clearTimeout(this.loadWatch);
@@ -1734,6 +1793,10 @@ export class BulinsController {
       void overlay.then(() => this.scrape());
     });
     wc.on("dom-ready", () => {
+      // A new document that is still building: a side pass waits for
+      // did-finish-load instead of rebuilding the wizard mid-load (see
+      // overlayRefreshAllowed).
+      this.pageLoaded = false;
       // Belt-and-braces: make sure the bar exists even on pages that never
       // report did-finish-load with a usable document. The values are typed
       // only once the document is complete (see did-finish-load), and so are
@@ -1741,6 +1804,8 @@ export class BulinsController {
       this.injectOverlay({ fill: false, ready: false });
     });
     wc.on("did-navigate", (_event, url) => {
+      // A navigation committed: its document is loading until did-finish-load.
+      this.pageLoaded = false;
       if (isBulinsPageUrl(url)) this.lastPageUrl = url;
       // The save confirmation is a navigation of its own: detect it before the
       // page finishes loading, so the Desktop watch starts before the two
@@ -1762,6 +1827,7 @@ export class BulinsController {
         })`
       );
       // The error page can still host the overlay so the worker can return.
+      this.pageLoaded = false;
       this.injectOverlay({ fill: false, ready: false });
       // A sub-frame failing, or a navigation the app itself replaced
       // (ERR_ABORTED = -3), is not an error of the visit.
@@ -1950,6 +2016,9 @@ export class BulinsController {
       this.retriedUrls = new Set();
       this.publishedDownloads = { policy: false, invoice: false };
       this.lastPageUrl = "";
+      // The new visit loads its own first page: until that page has finished
+      // loading, no side pass touches the overlay (see overlayRefreshAllowed).
+      this.pageLoaded = false;
       this.autonomousFormNav = 0;
     }
 

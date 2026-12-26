@@ -1641,6 +1641,10 @@ const I18N = {
     "pickCert.opening": "Opening Bulins…",
     "pickCert.printOpen": "Print certificate & open Bulins",
     "pickCert.openWithoutPrint": "Open Bulins without printing",
+    // Shown instead of the usual hint while the admin's "skip printing" switch
+    // is on: nothing is printed, the blue button just opens Bulins.
+    "pickCert.skipPrintHint":
+      "Printing is skipped on this computer: click the file, then the blue button to open Bulins without printing.",
     "pickCert.fillMyself": "Fill it in myself",
     "pickCert.windowTitle": "Registration certificate",
     "bulinsScan.title": "From the scan",
@@ -1723,6 +1727,19 @@ const I18N = {
     "autonomous.credentialsNone": "No saved login - the kiosk asks for it on its screen.",
     "autonomous.credentialsDelete": "Delete saved login",
     "autonomous.credentialsDeleted": "The kiosk's Bulins login was deleted",
+    // The Settings tab's admin-only Skip printing switch: the app skips the
+    // printing steps it normally does by itself (the certificate print before
+    // Bulins opens, the kiosk's scan print, the downloaded PDFs).
+    "settings.skipPrinting": "Skip printing",
+    "settings.skipPrintingHint":
+      "On: the app skips its printing steps on this computer - the certificate is not printed before Bulins opens, the kiosk does not print the scan and the downloaded policy PDFs are not printed. The Print buttons still print when you press them. Admins only.",
+    "skipPrinting.toggle": "Turn on Skip printing",
+    "skipPrinting.toggleHint":
+      "Skips every printing step the app does by itself: the certificate print before Bulins opens, the kiosk's scan print and the automatic printing of the downloaded policy and invoice PDFs.",
+    "skipPrinting.on": "Skip printing: on",
+    "skipPrinting.off": "Skip printing: off",
+    "skipPrinting.savedOn": "Printing is skipped on this computer",
+    "skipPrinting.savedOff": "Printing is required again",
     "add.emailInfo": "Email",
     "add.emailInfoHint":
       "Show the email title and description in its own window, so it stays readable while the Bulins form covers this page.",
@@ -3675,6 +3692,10 @@ const I18N = {
     "pickCert.opening": "Bulins се отваря…",
     "pickCert.printOpen": "Принтирай и отвори Bulins",
     "pickCert.openWithoutPrint": "Отвори Bulins без печат",
+    // Показва се, докато „Пропускане на печата“ е включено: нищо не се принтира,
+    // синият бутон само отваря Bulins.
+    "pickCert.skipPrintHint":
+      "Печатът е пропуснат на този компютър: натиснете файла, после синия бутон, за да отворите Bulins без принтиране.",
     "pickCert.fillMyself": "Ще го попълня сам",
     "pickCert.windowTitle": "Свидетелство за регистрация",
     "bulinsScan.title": "От скана",
@@ -3758,6 +3779,18 @@ const I18N = {
     "autonomous.credentialsNone": "Няма запазен вход - терминалът го иска на екрана си.",
     "autonomous.credentialsDelete": "Изтрий запазения вход",
     "autonomous.credentialsDeleted": "Входът на терминала за Bulins е изтрит",
+    // Пропускане на печата (само за админи): приложението пропуска стъпките
+    // за печат, които прави само.
+    "settings.skipPrinting": "Пропускане на печата",
+    "settings.skipPrintingHint":
+      "Включено: приложението пропуска стъпките за печат на този компютър - свидетелството не се принтира преди отваряне на Bulins, терминалът не принтира скана, а изтеглените PDF файлове на полицата не се принтират. Бутоните „Принтирай“ принтират, когато ги натиснете. Само за админи.",
+    "skipPrinting.toggle": "Включи пропускане на печата",
+    "skipPrinting.toggleHint":
+      "Пропуска всяка стъпка за печат, която приложението прави само: печата на свидетелството преди отваряне на Bulins, печата на скана в терминала и автоматичния печат на изтеглените PDF файлове на полицата и фактурата.",
+    "skipPrinting.on": "Пропускане на печата: включено",
+    "skipPrinting.off": "Пропускане на печата: изключено",
+    "skipPrinting.savedOn": "Печатът е пропуснат на този компютър",
+    "skipPrinting.savedOff": "Печатът отново е задължителен",
     "add.emailInfo": "Имейл",
     "add.emailInfoHint":
       "Покажи заглавието и описанието на имейла в отделен прозорец, за да останат четими, докато формата на Bulins покрива тази страница.",
@@ -4577,6 +4610,32 @@ function getAutonomousDisplayId() {
 function setAutonomousDisplayId(displayId) {
   try {
     localStorage.setItem(AUTONOMOUS_DISPLAY_KEY, String(displayId || ""));
+    return true;
+  } catch (err) {
+    return false;
+  }
+}
+
+// Skip printing (admin only, Settings tab): a per-computer switch that makes
+// the app skip the printing steps it normally does by itself - the certificate
+// print before Bulins opens, the kiosk's silent scan print and the automatic
+// printing of the downloaded policy PDFs. The main process keeps the real state
+// (userData/admin-settings.json); this localStorage copy is the mirror the form
+// page reads synchronously when the certificate step runs, and the kiosk page
+// reads for its Done screen. Only an admin can turn it on, but it applies to
+// every flow on this computer.
+const SKIP_PRINTING_KEY = "skipPrinting";
+function isSkipPrintingEnabled() {
+  try {
+    return localStorage.getItem(SKIP_PRINTING_KEY) === "1";
+  } catch (err) {
+    return false;
+  }
+}
+function setSkipPrintingEnabled(enabled) {
+  try {
+    if (enabled) localStorage.setItem(SKIP_PRINTING_KEY, "1");
+    else localStorage.removeItem(SKIP_PRINTING_KEY);
     return true;
   } catch (err) {
     return false;

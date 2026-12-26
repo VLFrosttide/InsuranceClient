@@ -123,11 +123,21 @@ worker fills the field in.
 | `(Y.3) KULLANIM AMACI` | from the first usage word up to `HUSUSİ` | `AM -ı Yoku Nakli - HUSUSİ` -> `YOKU NAKLI - HUSUSI` |
 | free text (`(D.1)`, `(D.2)`, `(D.3)`, `(D.5)`, `(R)`, `(P.5)`) | typed as read, its own label's scraps trimmed off the ends (a token with a bracket/apostrophe, a label word or its cut tail, a trailing junk token) | `(1)-9 ciN8TOMOBİL (AA Sedan)` -> `ciN8TOMOBİL (AA Sedan)`, `KASI` -> `` |
 
-The Turkish fuel and purpose values are also translated where the table knows
-the Bulgarian option (`FUEL_BG`, `PURPOSE_BG`): `DIZEL -> Дизел`,
-`BENZINLI -> Бензин`, `YOLCU NAKLI - HUSUSI -> Лични нужди`; the other
-options' Bulgarian texts are not known yet and stay Turkish (the `.txt` shows
-`typed => translated` when a translation was made).
+The Turkish fuel, purpose and colour values are also translated where the table
+knows the Bulgarian option (`FUEL_BG`, `PURPOSE_BG`, `COLOUR_BG`): `DIZEL ->
+Дизел`, `BENZINLI -> Бензин`, `YOLCU NAKLI - HUSUSI -> Лични нужди`,
+`BEYAZ (Buz) -> Бял`, `GRİ (GÜMÜŞ) -> Сив`; the other options' Bulgarian texts
+are not known yet and stay Turkish (the `.txt` shows `typed => translated` when
+a translation was made).
+
+The colour is the one dropdown that relies on this: the certificate prints it in
+Turkish while the portal's Цвят list is Bulgarian, so an untranslated reading
+matched no option at all and the field kept the office's `Бял` default however
+clearly the cell was read. `COLOUR_BG` translates the base colour only - the
+paint's own name in brackets (`(Buz)`, `(GÜMÜŞ)`, `(Sedef)`) is not part of the
+portal's list - and every pattern is matched on the folded text
+(`GRİ (GÜMÜŞ)` -> `GRI (GUMUS)`). A translated value still falls back to a
+partial option match, so `Сив` reaches a list that only offers `Сив металик`.
 
 ## Two passes, merged per field
 
@@ -476,4 +486,3 @@ All 46: rules 4/4. Fields read / typed / conflict (of 46 pictures):
 Still to do: the full Bulgarian option lists for Purpose/Fuel/Colour/Vehicle
 kind (the learned table collects them as employees submit them); mapping the
 body type (`Купе`) out of `(D.5) CİNSİ`.
-

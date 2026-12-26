@@ -116,6 +116,14 @@ function bulinsWebFormEnabled() {
   return isBulinsWebFormEnabled();
 }
 
+// The admin's "Skip printing" switch (Settings tab, see skipPrintingSettingsCard
+// and syncSkipPrinting below): while it is on the app skips the printing steps
+// it normally does by itself. common.js mirrors main's answer in localStorage so
+// the form page reads the same answer synchronously.
+function skipPrintingEnabled() {
+  return isSkipPrintingEnabled();
+}
+
 function emailTitle(email) {
   return email.subject || email.from || t("email.noSubject");
 }
@@ -21680,6 +21688,7 @@ function settingsView() {
   // Autonomous mode: admins only. The kiosk that runs a walk-in insurance on a
   // second monitor by itself (see docs/autonomous-mode.md).
   const cards = [card, passwordCard];
+  if (userRole === "1") cards.push(skipPrintingSettingsCard());
   if (userRole === "1") cards.push(autonomousSettingsCard());
 
   Content.replaceChildren(heading, ...cards);
@@ -21895,6 +21904,93 @@ async function syncAutonomousMode() {
   if (typeof window.bridge.OnAutonomousCredentialsChanged === "function") {
     window.bridge.OnAutonomousCredentialsChanged((next) => {
       if (!next || typeof next !== "object") return;
+      if (activeNav && activeNav.load === settingsView) settingsView();
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Skip printing (admin only, Settings tab)
+// ---------------------------------------------------------------------------
+// The admin-only card with the "Skip printing" switch. While it is on the app
+// skips the printing steps it normally does by itself: the certificate print
+// before Bulins opens (the form page), the kiosk's silent scan print and the
+// automatic printing of the downloaded policy / invoice PDFs (main). The main
+// process owns the real state (userData/admin-settings.json) and refuses to turn
+// it on for a non-admin session; the localStorage mirror (common.js) is what the
+// form page and the kiosk page read synchronously.
+function skipPrintingSettingsCard() {
+  const card = el("section", null, { class: "settings-card" });
+  card.appendChild(el("h3", t("settings.skipPrinting")));
+
+  const row = el("div", null, { class: "settings-row" });
+  const toggle = checkboxToggle(t("skipPrinting.toggle"), skipPrintingEnabled());
+  toggle.classList.add("settings-toggle");
+  toggle.title = t("skipPrinting.toggleHint");
+  const state = el("span", "", { class: "settings-state" });
+  const syncState = () => {
+    const on = skipPrintingEnabled();
+    toggle.input.checked = on;
+    state.textContent = t(on ? "skipPrinting.on" : "skipPrinting.off");
+    state.classList.toggle("is-off", !on);
+  };
+  syncState();
+  toggle.input.addEventListener("change", async () => {
+    const on = toggle.input.checked;
+    setSkipPrintingEnabled(on);
+    syncState();
+    try {
+      if (
+        window.bridge &&
+        typeof window.bridge.AdminSettingsSetSkipPrinting === "function"
+      ) {
+        const result = await window.bridge.AdminSettingsSetSkipPrinting(on);
+        if (result && result.ok === false) {
+          // Main refused (not an admin session): mirror what main kept.
+          setSkipPrintingEnabled(result.skipPrinting === true);
+          syncState();
+          toast(String(result.error || t("serverError")), "error");
+          return;
+        }
+        if (result && typeof result.skipPrinting === "boolean") {
+          setSkipPrintingEnabled(result.skipPrinting);
+          syncState();
+        }
+      }
+    } catch (err) {
+      console.warn("[SkipPrinting] Could not change the setting:", err);
+    }
+    toast(
+      t(toggle.input.checked ? "skipPrinting.savedOn" : "skipPrinting.savedOff"),
+      "success"
+    );
+  });
+  row.append(toggle, state);
+  card.appendChild(row);
+  card.appendChild(el("p", t("settings.skipPrintingHint"), { class: "muted" }));
+  return card;
+}
+
+// Keep the localStorage copy of "Skip printing" in step with the main process
+// (which owns the settings file and does the kiosk's and the Desktop PDFs'
+// printing): the form page and the kiosk page read the copy, so it is mirrored
+// on every dashboard load, for workers too - the switch is per computer.
+async function syncSkipPrinting() {
+  if (!window.bridge || typeof window.bridge.AdminSettingsGet !== "function") {
+    return;
+  }
+  try {
+    const state = await window.bridge.AdminSettingsGet();
+    if (state && typeof state === "object") {
+      setSkipPrintingEnabled(state.skipPrinting === true);
+    }
+  } catch (err) {
+    console.warn("[SkipPrinting] Could not read the setting:", err);
+  }
+  if (typeof window.bridge.OnAdminSettings === "function") {
+    window.bridge.OnAdminSettings((next) => {
+      if (!next || typeof next !== "object") return;
+      setSkipPrintingEnabled(next.skipPrinting === true);
       if (activeNav && activeNav.load === settingsView) settingsView();
     });
   }
@@ -22546,6 +22642,7 @@ async function init() {
   setupScanHandlers();
   setupScanPoller();
   syncAutonomousMode();
+  syncSkipPrinting();
   setupPresenceSocket();
   fetchUnreadEmails();
   initializeBrokerPricing();

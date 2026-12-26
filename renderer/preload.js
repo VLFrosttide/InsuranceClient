@@ -299,5 +299,23 @@ contextBridge.exposeInMainWorld("bridge", {
     ipcRenderer.on("AutonomousCredentialsChanged", listener);
     return () => ipcRenderer.removeListener("AutonomousCredentialsChanged", listener);
   },
+
+  // ---------------------------------------------------------------------------
+  // Admin settings (Settings tab, admins only): per-computer switches main owns
+  // (userData/admin-settings.json). Right now "skip printing": while it is on
+  // the app skips the printing steps it normally does by itself (the
+  // certificate print before Bulins opens, the kiosk's scan print and the
+  // automatic printing of the downloaded PDFs). The dashboard mirrors the
+  // answer to localStorage (common.js: isSkipPrintingEnabled); the form page
+  // reads that copy synchronously.
+  // ---------------------------------------------------------------------------
+  AdminSettingsGet: () => ipcRenderer.invoke("AdminSettingsGet"),
+  AdminSettingsSetSkipPrinting: (enabled) =>
+    ipcRenderer.invoke("AdminSettingsSetSkipPrinting", enabled === true),
+  OnAdminSettings: (callback) => {
+    const listener = (event, state) => callback(state);
+    ipcRenderer.on("AdminSettingsChanged", listener);
+    return () => ipcRenderer.removeListener("AdminSettingsChanged", listener);
+  },
 });
 // GetIconPath: (callback) => ipcRenderer.on("GetIconPath", callback),

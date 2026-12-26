@@ -2,7 +2,8 @@
 
 // The daily document archive (InsuranceServer/db/documentArchive.js): the
 // documents older than the 7-day window are claimed by the PC of the worker
-// who ends a shift, downloaded, and only deleted when every file matches.
+// who ends a shift, downloaded, and only deleted when every file matches
+// (and then the table is rebuilt so the file gives the space back).
 //
 // The REAL server file is loaded (see test/serverPath.cjs) against a small
 // in-memory fake of the two tables it touches.
@@ -62,11 +63,13 @@ function doc(id, overrides = {}) {
   };
 }
 
-function fakeDb(seed = []) {
+function fakeDb(seed = [], options = {}) {
   let nextRunId = 1;
   const docs = new Map();
   for (const row of seed) docs.set(Number(row.id), { ...row });
   const runs = new Map();
+  /** How many table rebuilds the archive asked for. */
+  const stats = { optimized: 0 };
 
   const cutoff = (offsetDays) => {
     const d = new Date();
@@ -276,6 +279,24 @@ function fakeDb(seed = []) {
       return [{ affectedRows: dropped }, undefined];
     }
 
+    if (/^OPTIMIZE TABLE broker_request_documents/i.test(text)) {
+      if (options.failOptimize) {
+        throw new Error("OPTIMIZE refused: no room for the rebuilt table");
+      }
+      stats.optimized += 1;
+      return [
+        [
+          {
+            Table: "broker_request_documents",
+            Op: "optimize",
+            Msg_type: "status",
+            Msg_text: "OK",
+          },
+        ],
+        undefined,
+      ];
+    }
+
     if (/^UPDATE document_archive_runs SET Status = 'completed'/i.test(text)) {
       const [user, location, files, bytes, runId] = params;
       const row = runs.get(Number(runId));
@@ -323,6 +344,7 @@ function fakeDb(seed = []) {
   return {
     docs,
     runs,
+    stats,
     query: async (sql, params = []) => run(sql, params),
   };
 }
@@ -441,6 +463,7 @@ console.log("document archive: claim, manifest, completion, abort");
     });
     eq(empty.ok, false, "a completion that lists no files deletes nothing");
     eq(db.docs.size, 1, "still nothing deleted");
+    eq(db.stats.optimized, 0, "and nothing is rebuilt");
   });
 
   await check("a verified completion deletes exactly the claimed rows", async () => {
@@ -464,6 +487,113 @@ console.log("document archive: claim, manifest, completion, abort");
     eq(db.docs.size, 0, "both documents are gone from the database");
     eq(db.runs.get(claim.run.id).Status, "completed", "the run is completed");
     eq(db.runs.get(claim.run.id).Location, "C:/Archive", "location recorded");
+  });
+
+  await check("the deleted rows' space is handed back with a table rebuild", async () => {
+    const db = fakeDb([doc(1, { ageDays: 10, bytes: Buffer.from("abc") })]);
+    const claim = await archive.claimArchiveBatch(db, { username: "ivan" });
+    const done = await archive.completeArchiveRun(db, {
+      runId: claim.run.id,
+      username: "ivan",
+      files: [{ id: 1, bytes: 3, sha256: archive.sha256(Buffer.from("abc")) }],
+    });
+    eq(done.ok, true, "accepted");
+    eq(done.deleted, 1, "the row is gone");
+    eq(done.optimized, true, "the table is rebuilt");
+    eq(db.stats.optimized, 1, "exactly one OPTIMIZE");
+  });
+
+  await check("the rebuild waits for the last batch of the shift", async () => {
+    const db = fakeDb([
+      doc(1, { ageDays: 10, bytes: Buffer.from("abc") }),
+      doc(2, { ageDays: 10, bytes: Buffer.from("defg") }),
+    ]);
+    const first = await archive.claimArchiveBatch(db, {
+      username: "ivan",
+      maxFiles: 1,
+    });
+    const firstDone = await archive.completeArchiveRun(db, {
+      runId: first.run.id,
+      username: "ivan",
+      files: [{ id: 1, bytes: 3, sha256: archive.sha256(Buffer.from("abc")) }],
+    });
+    eq(firstDone.ok, true, "the first batch is accepted");
+    eq(firstDone.optimized, false, "nothing is rebuilt while more is due");
+    eq(firstDone.optimizeSkipped, "more-due", "it says why");
+    eq(db.stats.optimized, 0, "no OPTIMIZE yet");
+
+    const second = await archive.claimArchiveBatch(db, { username: "ivan" });
+    const secondDone = await archive.completeArchiveRun(db, {
+      runId: second.run.id,
+      username: "ivan",
+      files: [{ id: 2, bytes: 4, sha256: archive.sha256(Buffer.from("defg")) }],
+    });
+    eq(secondDone.ok, true, "the last batch is accepted");
+    eq(secondDone.optimized, true, "the last batch rebuilds the table");
+    eq(db.stats.optimized, 1, "one rebuild for the whole shift");
+  });
+
+  await check("a refused rebuild never undoes the archive", async () => {
+    const db = fakeDb([doc(1, { ageDays: 10, bytes: Buffer.from("abc") })], {
+      failOptimize: true,
+    });
+    const claim = await archive.claimArchiveBatch(db, { username: "ivan" });
+    const logged = [];
+    const realError = console.error;
+    console.error = (...args) => logged.push(args.map(String).join(" "));
+    let done;
+    try {
+      done = await archive.completeArchiveRun(db, {
+        runId: claim.run.id,
+        username: "ivan",
+        files: [{ id: 1, bytes: 3, sha256: archive.sha256(Buffer.from("abc")) }],
+      });
+    } finally {
+      console.error = realError;
+    }
+    eq(done.ok, true, "the run is still complete");
+    eq(done.deleted, 1, "the archived row stays deleted");
+    eq(done.optimized, false, "but the table was not rebuilt");
+    eq(done.optimizeSkipped, "failed", "and it says so");
+    eq(db.docs.size, 0, "nothing came back");
+    eq(db.runs.get(claim.run.id).Status, "completed", "the run stays closed");
+    ok(
+      logged.some((line) => /rebuild/i.test(line)),
+      "the failure is logged"
+    );
+  });
+
+  await check("the rebuild can be switched off", async () => {
+    const db = fakeDb([doc(1, { ageDays: 10, bytes: Buffer.from("abc") })]);
+    const claim = await archive.claimArchiveBatch(db, { username: "ivan" });
+    const done = await archive.completeArchiveRun(db, {
+      runId: claim.run.id,
+      username: "ivan",
+      optimize: false,
+      files: [{ id: 1, bytes: 3, sha256: archive.sha256(Buffer.from("abc")) }],
+    });
+    eq(done.ok, true, "accepted");
+    eq(done.optimized, false, "not rebuilt");
+    eq(done.optimizeSkipped, "off", "switched off by the caller");
+    eq(db.stats.optimized, 0, "no OPTIMIZE");
+
+    const was = process.env.DOCUMENT_ARCHIVE_OPTIMIZE;
+    process.env.DOCUMENT_ARCHIVE_OPTIMIZE = "0";
+    try {
+      const db2 = fakeDb([doc(1, { ageDays: 10, bytes: Buffer.from("abc") })]);
+      const claim2 = await archive.claimArchiveBatch(db2, { username: "ivan" });
+      const second = await archive.completeArchiveRun(db2, {
+        runId: claim2.run.id,
+        username: "ivan",
+        files: [{ id: 1, bytes: 3, sha256: archive.sha256(Buffer.from("abc")) }],
+      });
+      eq(second.ok, true, "accepted");
+      eq(second.optimizeSkipped, "off", "switched off in the environment");
+      eq(db2.stats.optimized, 0, "no OPTIMIZE then either");
+    } finally {
+      if (was === undefined) delete process.env.DOCUMENT_ARCHIVE_OPTIMIZE;
+      else process.env.DOCUMENT_ARCHIVE_OPTIMIZE = was;
+    }
   });
 
   await check("another user cannot finish the run, and an abort frees the rows", async () => {
