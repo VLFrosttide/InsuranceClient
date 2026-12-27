@@ -145,7 +145,7 @@ admin's own placement is otherwise left alone.
 | **scanning** | the same scan screen turns to "Scanning now" (in the chosen language) with a faster beam while the scanner is writing a new file (`onActivity` -> `ScanActivity`: a new or replaced file that has not settled yet); the invitation comes back if the file is removed and the **processing** screen takes over when the read starts |
 | **processing** | "Reading your document…" with the reading animation - a sheet of paper with its printed lines, a reading beam sweeping down over it and the lines lighting up one after the other - shown the moment `ScanWatcher` starts reading (`onBegin` -> `ScanProcessing`) and while the scan is claimed (`ScansTouchPending`); once the document is read the screen says "Preparing your form…" (`portalTitle` / `portalHint`) while the portal is opened |
 | **visit** | the Bulins portal, in the touch wizard (below) - it covers the kiosk page |
-| **done / error** | "Done" (policy printed) or "ask an employee"; back to the landing page after a few seconds, so the next customer chooses their own language and country |
+| **done / error** | the **"insurance issued, thank you"** screen (✓, *Insurance issued* / `Полицата е издадена` / `Poliçeniz düzenlendi` + *Thank you! Your policy has been printed. Please take your documents.*) once the policy's two paper copies are out, or "ask an employee"; the Done screen lingers **4 s** and then returns to the landing page, so the next customer chooses their own language and country |
 
 **Cancel & start over.** The customer can abandon the whole process and go back
 to the landing page at any time - after confirming. On the kiosk page a quiet
@@ -166,6 +166,22 @@ customer's screen: `reconcileVisit` remembers the visit it asked about (and the
 epoch) before its `BulinsGetState` call and drops the answer when the visit was
 cancelled meanwhile - that late "the portal view is closed" answer used to turn
 a cancelled visit into the "ask an employee" error screen.
+
+**The cancelled paper can be scanned again at once.** The dismissed scan keeps
+its file in `Scans`, and the dismissal marker keeps the app's own startup pass
+off that old file - but it does not swallow a picture the scanner has just put
+there: the customer puts the same document on the scanner again and the
+identical file arrives (same name, size and time, so the same scan identity),
+the marker is dropped and the paper is read (`ignore` in `SetupScans`,
+`src/main.js`; the watcher marks the startup pass as `options.startup`,
+`ScanWatcher.start` / `scan` in `src/scans.js`). Before that the watcher
+dropped the re-scanned picture in silence: `scans.log` showed "scanning
+started" with no read after it, nothing reached the kiosk and the scan screen
+came back with the invitation - a loop with no way out for three minutes (the
+marker's lifetime). Work already issued (`issued`) or still being cleaned up is
+never read again, however it lands: the same paper is never issued twice. The
+kiosk page's own cooldowns are dropped for the same reason when the kiosk login
+is entered again (`clearScanCooldowns`).
 
 **The scanned certificate is printed silently.** The kiosk has no worker to
 press the blue Print button in the scan window, so when the visit opens
@@ -250,7 +266,9 @@ overlay's shadow root instead of the worker's bars and arrows:
   capped at the box's own height (`max-height: 100%`) and a 16px margin on every
   side - never `position: fixed` / `vh` units of their own, which the portal
   page's own document (a zoom, a scroll) could push below the visible screen so
-  the bottom of the list was cut off. The list scrolls (`flex: 1 1 auto;
+  the bottom of the list was cut off. The panel is **centred in that box**, so a
+  short list sits in the middle of the screen instead of hugging the bottom of
+  the page. The list scrolls (`flex: 1 1 auto;
   min-height: 0`) and opens scrolled to the option the portal already has. A
   **date field** (the contract's start/end, the first-registration date, the ДКН dates)
   also gets a 📅 calendar button beside the input: it opens the wizard's own
@@ -274,26 +292,101 @@ overlay's shadow root instead of the worker's bars and arrows:
 * **The dropdown options are translated too**: the portal's option texts are
   Bulgarian (Turkish on some pages), so the customer would read `Бял` /
   `Черен - перла` / `Тонаж` / `--- изберете ---` whatever language the wizard
-  speaks. `AUTO_OPTION_ROWS` (the exact options) and `AUTO_OPTION_WORDS` (the
+  speaks. `AUTO_OPTION_EXACT` (the portal's own lists, translated entry by
+  entry), `AUTO_OPTION_ROWS` (the exact options) and `AUTO_OPTION_WORDS` (the
   word table, numbers and units pass through) in the injected script translate
   the **whole list**, not just the chosen option: the picker list and the chosen
   option follow the language switch, an option built from known words is
   translated word by word (`ЧЕРЕН - ПЕРЛА` -> `Siyah İnci`, `Търговски цели` ->
   `Commercial use`, `Превоз на товари` -> `Freight transport`), and the vehicle
   type by volume / tonnage / seats bands are built from their class, numbers
-  and unit (`Леки автомобили от 1201 см3 до 1500 см3` -> `Passenger cars from
-  1201 to 1500 cm³`, `1201 - 1500 cm³ arası otomobil`; `Автобуси до 22 места` ->
-  `Buses up to 22 seats`, `22 koltuğa kadar otobüs`). The make and model lists
+  and unit (`Леки автомобили от 1201 см3 до 1300 см3` -> `Passenger cars from
+  1201 to 1300 cm³`, `1201 - 1300 cm³ arası otomobil`; `Товарни автомобили с
+  товароносимост от 1.5 т. до 2.5 т.` -> `Trucks with payload from 1.5 to 2.5
+  t`, `1.5 - 2.5 ton arası taşıma kapasiteli kamyonet`). A compound class
+  (`Мотоциклети, мотопеди до 350 куб.см` -> `Motorcycles, mopeds up to 350
+  cm³`), a second bound (`Автобуси над 20 места до 40 места` -> `Buses over 20
+  seats up to 40 seats`) and two bands in one option (`Леки автомобили над 7
+  места и автобуси до 20 места` -> `Passenger cars over 7 seats and buses up to
+  20 seats`) are read too, and the fixed entries (`Седлови влекачи без прикачни
+  устройства`, `Ремаркета`, `Тролейбуси, трамвай`, `Строителна техника`) have
+  their own rows.
+  **`AUTO_OPTION_EXACT` holds the portal's real lists, taken from the app's own
+  captures of the Bulins pages** (17.11.2026): the whole colour list (211 names:
+  `ЧЕРЕН - ПЕРЛА` -> `Siyah İnci` / `Black Pearl`, `СВЕТЛО СИН МЕТАЛИК` ->
+  `Açık Mavi Metalik` / `Light Blue Metallic`, `ОСН. БЕЖОВ, ДОП. СИН` ->
+  `Ana Bej, Ek Mavi` / `Main Beige, Secondary Blue`), the purpose list
+  (`Отдаване под наем`, `Куриерска дейност`), the fuel list (`БЕНЗИН/ВТЕЧНЕН
+  НЕФТЕН ГАЗ` -> `Benzin/LPG`, `ВОДОРОДНО ГОРИВО` -> `Hydrogen fuel`), the body
+  types (`Катафалка`, `Линейка`), the vehicle kinds (`Микробуси и ЛТ автомобили
+  до 3.5 тона`, `Строителна и земеделска техн.`) and the periods. An option the
+  exact table does not name still goes through the word table and the bands
+  above, so a wording the portal has not printed yet is translated as well.
+  **The live pages also print wordings the capture did not have** - the vehicle
+  lists were reworded and grew entries: `Кемпери` -> `Campers` / `Karavanlar`,
+  `Къмпинг и багажни ремаркета` -> `Camping and luggage trailers` /
+  `Kamp ve bagaj römorkları`, `Строителна и земеделска техника` ->
+  `Construction and agricultural equipment` / `İnşaat ve tarım ekipmanı`,
+  `Мотоциклети, мотопеди, АТВ, триколки до 350 куб.` ->
+  `Motorcycles, mopeds, ATVs, tricycles up to 350 cm³` /
+  `350 cm³'e kadar motosiklet, moped, ATV, üç tekerli`. Those have exact rows
+  **and** the vocabulary to build a new combination: the band classes now know
+  `АТВ`, `триколки`, `кемпери`, the luggage / camping trailers and the
+  construction-and-agricultural equipment, the band units read a bare `куб`
+  (`350 куб.` -> `350 cm³`), and `AUTO_OPTION_WORDS` carries `кемпери`,
+  `каравани`, `къмпинг`, `багажни`, `триколки`, `атв`, `земеделска`,
+  `седлови`, `влекачи`, `прикачни`, `устройства` and `лт`. An all-caps class
+  name keeps its case inside a list (`Motorcycles, mopeds, ATV`).
+  `test/client/bulinsPortalOptions.json` is the captured fixture and
+  `autonomousMode.test.cjs` walks every list in English and Turkish, failing on
+  a single Bulgarian option left. The make and model lists
   are proper names: a Cyrillic brand (`АУДИ`, `МЕРЦЕДЕС`) is shown in Latin
   when English or Turkish is chosen, and the portal's own `Друга марка` /
   `Друг модел` option is translated (`Other brand` / `Other model`). Anything
   the wizard does not know (an unknown wording, a model) stays exactly as the
-  portal wrote it. The country list keeps its own ISO names. The payload
-  (`Товароносимост = F.1 - G (кг)`) and the vehicle's `IsRightWheel` box are
-  labelled by the wizard as well (`Товароносимост (F.1 - G, kg)` / `Payload
-  capacity (F.1 - G, kg)`, `Дясно управление (волан отдясно)` / `Right-hand
-  drive (steering wheel on the right)`), never by the portal's Bulgarian label
-  or the bare control name.
+  portal wrote it. The country list keeps its own ISO names. The vehicle's
+  `IsRightWheel` box is labelled by the wizard (`Дясно управление (волан
+  отдясно)` / `Right-hand drive (steering wheel on the right)`), never by the
+  portal's Bulgarian label or the bare control name; the payload
+  (`Товароносимост = F.1 - G (кг)`, `vehicle.vehicleload`) is not asked at all
+  (see below).
+* **The payload is never asked.** `Товароносимост = F.1 - G (кг)`
+  (`vehicle.vehicleload`) is an office figure the customer cannot read off the
+  windscreen: its card is not drawn (`AUTO_SKIP_KEYS` `payload`) and the
+  portal's field is left as it is. The worker's own overlay still has it.
+* **The ГГО Бонус box is never asked, and is always ticked.**
+  `border.IsBorderPromo` (`ГГО Бонус`) is sold with every policy: the card is
+  not drawn (`AUTO_SKIP_KEYS` `ggoBonus`) and `applyGgoBonus` keeps the box
+  ticked - the portal already prints `checked="checked"` and a box the portal
+  left unticked is ticked when the page loads. The box is recognised by its
+  caption and by its own control name (`isborderpromo`), and it is marked once
+  handled, so a worker who unticks it is never fought on the next sync.
+* **The declaration keeps its tick box and is translated in full.** The
+  vehicle page's `vehicle.AgreeWithData` box carries the sentence `Декларирам,
+  че нося отговорност за верността на събраните и предоставени данни за
+  субекта и обекта по застрахователния договор.` in its own table cell (its
+  `title` holds the portal's validation message, `Полето е задължително.`,
+  which is never used as a caption). The box stays where it is, is ticked
+  (`applyDeclaration`) and the customer reads the **whole sentence** in their
+  language (`AUTO_CHECK_TEXT`: the Turkish `…beyan ederim.`, the English `I
+  declare that I am responsible…`, the Bulgarian original); the short names in
+  `AUTO_FIELD_TEXT` (`Declaration` / `Декларирам`) stay for the "… is
+  required" notice.
+* **The period list never offers the 2-month cover, and reads 15 days, 1 month,
+  3 months.** The portal's `border.ValidityMonths` prints
+  `1 месеца | 2 месеца | 3 месеца | 15 дни`: the office does not sell a two-month
+  border policy, so that option is left out of the picker
+  (`AUTO_DROPPED_PERIOD`) and a select the portal opens on it is moved to the
+  first period the kiosk does offer - in the kiosk's own order, so **15 days**
+  (`autoAvoidDroppedPeriod`, `AUTO_PERIOD_ORDER` / `autoPeriodRank`). The
+  customer reads **`15 days` / `1 month` / `3 months`** (`15 Gün` / `1 Ay` /
+  `3 Ay`, `15 дни` / `1 месец` / `3 месеца`) whatever order the portal prints
+  them in: `autoSelectOptions` sorts the period list (and only that list) by
+  `autoPeriodRank`, while each button keeps the portal's own option index so a
+  tap still selects the right option of the real select. The period is **not a
+  dropdown**: its card is a row of big choice buttons (`autoChoiceButtons`,
+  `.auto-option-btn`), one tap each, the chosen one marked, and it sits **last
+  on the page** (`autoOrderControls`).
 * **Make and model default to "Another (I'll type it in myself)"**: their
   pickers carry that entry first (`AUTO_OTHER_KEYS`, `autoText("chooseOther")`)
   and show it while the portal's select is still on its `-` placeholder, so the
@@ -301,6 +394,37 @@ overlay's shadow root instead of the worker's bars and arrows:
   of scrolling the portal's list (which stays one tap away). Picking the entry
   selects the portal's own "other" option when its list has one and otherwise
   leaves the list on its placeholder.
+* **The starting date keeps its hour, and loses its minutes.** The policy page
+  puts three controls together - the starting date, its hour and its minute -
+  and all three carry the start words ("Başlangıç Tarihi", "Başlangıç Saati",
+  "Başlangıç Dakikası"), so the wizard drew three cards labelled "Start date".
+  The date is the date, the hour is asked as **Starting time (hours)**
+  (`Başlangıç Saati (saat)` / `Начален час (часове)`) and the **minute is not
+  asked at all** (`AUTO_SKIP_KEYS` `startMinute`): the portal keeps its own
+  minute. The control's own name (`contract.ContractBeginHour` / `...Minute`,
+  and the real page's `contract.startHour` / `contract.StartMinutes`) decides
+  too when the printed label is the date's own words on every one of them, and
+  the date value is never typed into the hour or the minute. The real page
+  prints **one** label - `Начален час и минути:` - for both the hour and the
+  minute, so the control's name is read **first**: without that the hour was
+  read as the minutes and its card was dropped altogether. The hour card is
+  drawn **right beside the date** (`autoOrderControls`): the portal prints the
+  period between them, which used to separate the date from its hour - the
+  hour is placed directly after the date and the period moved to the bottom.
+* **The policy starts at the next whole hour.** The portal opens on its own
+  moment (today, `00:xx`): the wizard sets the start hour to **now + 1 hour**
+  (`autoApplyStartMoment`, only while the portal still holds its own value - a
+  pick the customer made is never undone) and leaves the portal's minute alone.
+  **When that hour falls on the next day the date rolls over with it**: an
+  insurance made at 23:45 starts at 00 the next day, so the hour becomes `00`
+  and the start date moves to tomorrow - otherwise the start would be in the
+  past and the portal would refuse it. Changing the date afterwards is checked
+  the same way (`autoNudgeStartMoment`, on the calendar, on a typed date and on
+  an hour pick): a day or hour that would start in the past is moved to that
+  next whole hour, and the date with it when the hour alone cannot save it
+  (tapping "today" at 23:45 goes back to tomorrow `00`). A start that is
+  already in the future - a later day, a later hour - is left exactly as the
+  customer picked it.
 * **The alarm and the immobilizer are never asked**: their cards are not drawn
   (`autoSkipControl`) and both are kept at **Да** (`autoForceYes`) - the portal
   opens them on Да or on nothing, and a value the portal left as Не is put to Да.
@@ -330,7 +454,19 @@ overlay's shadow root instead of the worker's bars and arrows:
   own arrows (`activateNav`). On the page that carries the portal's save
   control (`findSaveTarget` - save words in Bulgarian/Turkish/English or a
   submit control, never the login button) a dark-blue **Next step** button
-  replaces Next (it still clicks the portal's save control).
+  replaces Next (it still clicks the portal's save control). Its veil is held
+  for the whole issuance (`AUTO_ISSUE_VEIL_MS`, 20 s): the portal answers a save
+  with the saved page, and issuing the policy plus drawing its two PDFs takes it
+  a while. The veil used to come off after three seconds, so the customer saw
+  the policy step again with the button live, tapped it once more and the portal
+  restarted the issuance - the wait after the last step felt endless. While the
+  veil is up the button stays disabled (a tap does nothing), the spinner reads
+  **"Issuing your policy…"** (`issuing`: `Издаване на полицата…` / `Poliçe
+  düzenleniyor…`) and the Back / Next buttons stay hidden; the answer (a new
+  document) runs
+  the script afresh, so the hold never has to be ended by hand. A portal error
+  on the save, or a save the portal simply ignored, releases it: the error is
+  drawn at once and after the 20 s the customer can tap again.
 * **The overlay never flashes the portal**: the view's own unpainted
   background is dark for an autonomous visit (`WebContentsView.setBackgroundColor`),
   clicking portal Next/Next step puts a dark veil over the shell while the
@@ -341,12 +477,16 @@ overlay's shadow root instead of the worker's bars and arrows:
   inline + `scrollbar-width: none`), paints the page dark and puts a dark
   full-screen cover at the very first paint of every portal page. The overlay
   shell sits above that cover, so moving between portal pages never shows the
-  real Bulins page or a white frame.
+  real Bulins page or a white frame; once the shell is up it hides the cover
+  (`#__insurance_auto_cover__`), whose spinner would otherwise keep animating
+  behind the wizard for the whole visit. The next portal page gets a fresh
+  cover from the preload.
 * **No flash between steps, and values before the cards**: every portal page is
   injected twice (dom-ready with `ready: false`, then did-finish-load with
   `ready: true`). While the page is not ready the shell keeps its dark veil and
-  a spinner ("Preparing…", `#autoBusy`) up, so the empty cards of the first
-  injection are never shown. The visit's values are typed into the portal BEFORE
+  a spinner ("Preparing…", `#autoBusy`) up, and the not-ready pass draws no
+  cards at all (see below), so the empty cards of the first injection are never
+  built or shown. The visit's values are typed into the portal BEFORE
   the step's cards are drawn (also on a same-document step swap), so the first
   paint of a step already holds them and the navigation veil comes off only when
   nothing is still waiting.
@@ -361,6 +501,26 @@ overlay's shadow root instead of the worker's bars and arrows:
     one of them re-injects the whole wizard, and doing that mid-load tore the
     preparing screen down and rebuilt it a few times. The finished page's own
     injection carries the same fresh payload.
+  - The not-ready pass draws **no cards at all**: the finished page injects the
+    script again and rebuilds the shell, so a card build there was thrown away a
+    moment later - and it ran while the portal's page was still loading. The
+    timers of a run whose shell a later injection replaced do nothing either
+    (`autoRefresh` bails out when its `#autoShell` has no parentNode): they used
+    to read every control and rebuild the cards for a shell that was no longer
+    on the page, at the very moment the customer was on the new one.
+* **The form is handed over settled, not the instant the page loads**: the fill
+  pass is still typing (and retrying for the lists the portal draws late), the
+  portal's own scripts are still working and the wizard's own passes run right
+  after the page became ready - all in the same second or two the customer
+  starts scrolling the freshly drawn form, which is what kept that scroll
+  stuttering. The dark veil and its spinner stay up instead (`auto-settling` on
+  the shell, `autoSettling` in the injected script): at least `AUTO_SETTLE_MS`
+  (1.8 s) after the page became ready and while the fill pass still has values
+  to type, never longer than `AUTO_SETTLE_MAX_MS` (3.2 s), and it is re-checked
+  every 250 ms so it always comes off. It says the same "Preparing…" words as
+  the loading screen, so the customer sees one continuous loading screen from
+  the portal page to the finished form. A control-less page (the menu after the
+  login) keeps its `auto-waiting` veil as before.
 * **Smooth hand-over from the reading screen to the form**:
   - The portal view is put over the kiosk window only when its first page is
     ready to be drawn (`attachOnReady` in `src/bulins.js`, on `dom-ready`); the
@@ -377,8 +537,19 @@ overlay's shadow root instead of the worker's bars and arrows:
   - A portal page with no controls at all - the menu / redirect hop after the
     automatic login, before the visit opens the border form - keeps the dark veil
     and spinner (`auto-waiting`, `state.noControlsSince`) instead of drawing an
-    empty form; a page that stays control-less for 4 s falls back to the normal
-    empty-page card, so a visit can never hide behind the spinner for ever.
+    empty form; a page that stays control-less for `AUTO_NO_CONTROLS_MS` (4 s)
+    falls back to the normal empty-page card, so a visit can never hide behind
+    the spinner for ever. That window is timed: the portal draws nothing more on
+    such a page and the fill pass has nothing to type there, so the wizard
+    schedules its own re-check when the window ends (`autoWaitTimer` in
+    `autoRefresh`) - nothing else would ever refresh it. Without that timer the
+    veil stayed up for good, and the kiosk's last step never appeared: the
+    portal's own confirm page (`BorderStatusStep.isc`) carries no fields at all,
+    only its "Запиши" submit (a submit is not a field), and that button is what
+    posts the policy to `BorderStatusStep-Save.isc`. The customer sat on
+    "Подготовка…" with no Next step button and could not finish the policy. Now
+    the veil comes off after the 4 s and the page's "Запиши" is offered as the
+    wizard's Next step (as on every other step with a save control).
   - The wizard's header (step name, language switches, Cancel) sits above the
     veil and the spinner (`.auto-top` z-index), so the header stays readable and
     Cancel always works while a page loads; the step buttons stay hidden until
@@ -392,7 +563,21 @@ overlay's shadow root instead of the worker's bars and arrows:
   (`auto-await-paused`, the accent border stays) and leaving it - or closing the
   picker / calendar - resumes the pulse while the value is still missing; a
   value typed in (or filled) stops it. The pulse never runs while the customer
-  is inside the field.
+  is inside the field, and it **pauses while the wizard's page is scrolled**
+  (`.auto-scrolling`, on the shell while the scroll area moves; it comes off a
+  moment after the page is still). The pulse animates the border colour only -
+  the soft ring it used to animate as well (`box-shadow`) had to be
+  re-rasterized on every frame for every waiting card, and with dozens of them
+  right after the form loaded that is what made the scroll stutter. The ring
+  stays on the focused field (`auto-await-paused`), where it is painted once.
+  The preload's first-paint cover is hidden once the wizard's shell is up for
+  the same reason: its spinner was otherwise still animating behind the wizard
+  for the whole visit. The wizard also reads the portal's controls once per
+  refresh (`autoControlsNow`, handed to `autoRenderFields`) and compares the
+  step signature against the same ordered list its cards are drawn from - the
+  scan used to run three times per sync, and a step whose cards merely moved
+  (the start hour beside its date, the period at the bottom) was read as a new
+  step, restarting a fresh fill pass on every sync.
 * **The country list opens at once, with shipped flags**: the ~200 country names
   are looked up through `Intl.DisplayNames` once and cached (both in the wizard
   and on the kiosk landing page) and the flag pictures ship with the app
@@ -427,12 +612,36 @@ flow keeps the overlay exactly as described in `docs/bulins-flow.md`.
   normal recovery flow finishes it.
 * **The auto-save hand-off** is the dashboard's hand-off, done by the kiosk
   page: on `BulinsClosed` with `completed: true` it writes `bulinsPrefill`
-  (fields + portal record, errors, non-Turk, payment type), `pendingScanFile`,
+  (fields + portal record, errors, non-Turk, payment type, and `autonomous: true`
+  which marks the hand-off as the kiosk's), `pendingScanFile`,
   `desktopPdfWatchSinceMs` and `autoSaveInsurance = "1"`, then calls
   `AutonomousOpenAutoSave`. Main loads `renderer/AddInsurance/AddInsurance.html`
   in the app's own window; the form prices the policy from the tariff, saves
   it, returns to the dashboard and the scan file is cleaned up - exactly as for
   a worker's completed walk-in.
+* **The blancs in the kiosk's printer** (`docs/blanc-stack.md`): the admin types
+  the starting and the ending number of the stack loaded in the kiosk's printer
+  in the Settings tab (next to the Autonomous mode card). The kiosk's marked
+  hand-off is the only form that takes the next blanc from that stack into its
+  blanc-number box, and every finished kiosk policy moves the stack one number
+  on - so the auto-save has the blanc it needs without an employee, and the
+  paper the policy is printed on is the number recorded for it.
+* **The thank-you screen waits for the paper** (`RESET_TIMEOUTS.done` = 4 s):
+  when the visit closes with the policy issued, the kiosk's Done screen says the
+  documents are being printed (*Your policy is being printed. Please take your
+  documents.* / `Полицата ви се отпечатва…` / `Poliçeniz yazdırılıyor…`) and the
+  4 s countdown does **not** start yet. Main reports the walk-in's two paper
+  copies as settled from the print queue (`CountWalkInPrint` ->
+  `NotifyAutonomousPrintSettled`, `AutonomousPrintSettled` to the kiosk window;
+  "settled" means printed, skipped by the "Skip printing" switch, cancelled or
+  failed), and the same screen then becomes the **thank-you** one - a log line
+  says so. The two copies are usually out before the visit closes, so the kiosk
+  also asks once when the screen opens (`AutonomousPrintState`); a print that
+  never reports back releases the screen after `PRINT_SETTLE_TIMEOUT_MS` (25 s)
+  instead of pinning the kiosk on it. The thank-you screen then lingers 4 s and
+  the kiosk returns to its landing page (language and country) for the next
+  customer. With **Skip printing** on there is no paper to wait for: the screen
+  says *Your policy is ready.* (`doneHintNoPrint`) and counts down at once.
 * The dashboard ignores the autonomous visit's close
   (`context.autonomous === true` returns early in `setupBulinsHandlers`), so
   only the kiosk hands it off.
@@ -447,11 +656,29 @@ spinner:
   `page-load` - the kiosk shows its "ask an employee" screen and the scan goes
   back to the waiting queue (it retries after a 90 s cooldown, or a worker can
   finish it in the normal flow).
+* **A scan that is waiting out its retry cooldown** (or a document the OCR is
+  still reading) keeps the kiosk on its reading / "Preparing your form…" screen
+  - the scan screen never comes back under the customer's paper. A cooled-down
+  scan used to be dropped back to "place your document on the scanner", and the
+  12 s "no scan waiting" fallback counted a queued scan in its cooldown (and a
+  slow OCR read) as nothing: a document that was just scanned looked like the
+  flow had started over and asked for a scan again. The 4 s poll starts the
+  queued scan the moment the cooldown is over (`scanCooldownActive`,
+  `scanReading` in `renderer/Autonomous/Autonomous.js`), and entering the kiosk
+  login again drops the cooldowns a refused login had set
+  (`clearScanCooldowns`), so a document already scanned continues at once
+  instead of sitting out the 90 s wait. A document **captured again** drops its
+  own scan's cooldown too (`scanCooldowns.delete` in the `ScanCaptured`
+  handler): the customer has put the paper back on the scanner, so the wait a
+  failed visit set for that scan is over.
 * **The login page never moves on**: with no saved kiosk login the visit closes
   with `login-required` and the kiosk's login screen appears; if the automatic
   login was submitted but the portal is still on its login page after 20 s (or
   returns to it), the visit closes with `login-failed` and the login screen
-  appears with "Bulins refused the saved login".
+  appears with "Bulins refused the saved login". Entering the pair on the login
+  screen (or the Settings tab saving it) clears the scan cooldown that refusal
+  set, so the scan already in the queue is taken up again as soon as the
+  landing page's Continue is tapped.
 * **The wizard cannot draw the form** on a page: the failure is drawn in the
   wizard ("please ask an employee" plus the message) and reported to the visit's
   error list - it never dies silently into an empty screen. Every injection
@@ -466,7 +693,13 @@ spinner:
 * **Traceability**: main logs the scan -> kiosk routing, the visit opening and
   closing (with its reason) and the auto-save hand-off to
   `userData/logs/scans.log`; the kiosk page logs its own steps (`autonomous`
-  channel) to `network.log`.
+  channel) to `network.log`. Every portal page also logs its own timings into
+  `network.log` (`logPageTiming` in `src/bulins.js`): `document began` at
+  did-navigate, `page parsed` at dom-ready and `page complete` at
+  did-finish-load, each with the time since the document began and since the
+  previous page was complete. The kiosk's "Preparing…" screen covers exactly
+  that time, so a long wait on one step - the policy page's save, where Bulins
+  issues the policy and draws its two PDFs - can be told from a slow app.
 
 ## Where the code lives
 

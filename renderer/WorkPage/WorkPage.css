@@ -296,6 +296,23 @@ body {
 .settings-autonomous-display .settings-select {
   max-width: 340px;
 }
+/* The blanc stack card: the starting and the ending number of the blancs loaded
+   in the printer, on one row with the Save and Clear buttons, then the "next
+   blanc" line underneath. */
+.settings-blanc-row {
+  margin-top: 2px;
+  gap: 8px 10px;
+}
+.settings-blanc-row .settings-label {
+  font-size: 13px;
+  color: var(--muted);
+}
+.settings-blanc-row .settings-input {
+  width: 120px;
+}
+.settings-blanc-state {
+  margin-top: 10px;
+}
 
 #Content {
   padding: 22px;

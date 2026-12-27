@@ -277,6 +277,16 @@ contextBridge.exposeInMainWorld("bridge", {
   // The customer cancelled the whole process (after confirming): main closes
   // the portal view, dismisses the scan and the kiosk starts over.
   AutonomousCancel: () => ipcRenderer.invoke("AutonomousCancel"),
+  // The kiosk's Done screen: has this visit's paper come out yet, and the
+  // report from main once both copies have settled (printed, skipped or
+  // failed). The kiosk turns the screen into the thank-you one on that report.
+  AutonomousPrintState: (visitId) =>
+    ipcRenderer.invoke("AutonomousPrintState", String(visitId || "")),
+  OnAutonomousPrintSettled: (callback) => {
+    const listener = (event, info) => callback(info);
+    ipcRenderer.on("AutonomousPrintSettled", listener);
+    return () => ipcRenderer.removeListener("AutonomousPrintSettled", listener);
+  },
   OnAutonomousSettings: (callback) => {
     const listener = (event, state) => callback(state);
     ipcRenderer.on("AutonomousSettingsChanged", listener);
@@ -316,6 +326,24 @@ contextBridge.exposeInMainWorld("bridge", {
     const listener = (event, state) => callback(state);
     ipcRenderer.on("AdminSettingsChanged", listener);
     return () => ipcRenderer.removeListener("AdminSettingsChanged", listener);
+  },
+
+  // ---------------------------------------------------------------------------
+  // Blanc stack: the pre-numbered blank policy forms loaded in the kiosk's
+  // printer (Settings tab, admins only; kiosk mode only - docs/blanc-stack.md).
+  // The main process owns the stack (userData/blanc-stack.json) and the
+  // pointer; the dashboard mirrors it to localStorage (common.js: getBlancStack)
+  // and the kiosk's auto-save form fills the next blanc in and moves the stack
+  // on (BlancStackAdvance) once the policy is saved.
+  // ---------------------------------------------------------------------------
+  BlancStackGet: () => ipcRenderer.invoke("BlancStackGet"),
+  BlancStackSet: (start, end) =>
+    ipcRenderer.invoke("BlancStackSet", Number(start) || 0, Number(end) || 0),
+  BlancStackAdvance: () => ipcRenderer.invoke("BlancStackAdvance"),
+  OnBlancStack: (callback) => {
+    const listener = (event, state) => callback(state);
+    ipcRenderer.on("BlancStackChanged", listener);
+    return () => ipcRenderer.removeListener("BlancStackChanged", listener);
   },
 });
 // GetIconPath: (callback) => ipcRenderer.on("GetIconPath", callback),

@@ -511,6 +511,15 @@ the app started is still picked up, older files are not. A failed OCR still open
 a blank walk-in form (the worker types it by hand). The image is deleted **only**
 after the policy it produced was saved.
 
+The OCR read itself is **kept in memory** (`ScanWatcher.reads` in `src/scans.js`):
+the finished read of one file version - the fields, the mapped panel cells, the
+straightened picture - is stored under that version's own signature
+(`scanSignature`: size, mtime, birth, dev, ino) and handed over again as a copy
+whenever the same picture is asked for a second time (a page of the visit
+reopened, the wizard walked back and forth, the visit started again for the same
+paper). The OCR engine is not run over the same photograph twice, so that is
+instant; a newer write of the same name is a new version and is read afresh.
+
 A new scan also opens **in its own window beside the app**, using the same
 zoom/pan page as a broker attachment (PDFs use Chromium's viewer), and stays
 open across page switches until closed or the scan ends. The window opens **when
@@ -521,7 +530,18 @@ image, never the split grayscale OCR panels. The certificate icon reopens it.
 
 **Отказ** abandons an unissued scan after confirmation; the form's Back button
 offers the same choice. The original stays in Scans. A short-lived dismissal
-marker outlasts the startup grace period so it cannot immediately reopen.
+marker outlasts the startup grace period so it cannot immediately reopen - it
+only holds for the app's own **startup pass** (a file that was already in the
+folder when the app started). A picture the scanner puts in Scans while the app
+runs is read even when its identity is a dismissed one: the **same document
+scanned again** is the identical file (same name, size and time), so the marker
+matched it and the scan was dropped in silence - the kiosk showed "Scanning
+now", nothing was read and the invitation to scan came back for ever. The
+marker is dropped and the paper is read again (`ignore` in `SetupScans`,
+`src/main.js`; the watcher marks the startup pass in `options.startup`,
+`ScanWatcher.start` / `scan` in `src/scans.js`). An issued policy's record, or a
+save still being cleaned up, is never read again however it lands: the same
+paper must not be issued twice.
 The cancellation control disappears on reaching the issued page, even at 0/2 PDFs.
 Leaving an issued scan can instead defer the local save. The dashboard offers
 **Довърши издадена полица** for the same worker and branch, never a new issuance.

@@ -155,6 +155,39 @@ setTimeout(() => {
     watcher.stop();
   });
 
+  await check("a file left from startup is told apart from a document scanned now", async () => {
+    const dir = tmpDir();
+    const flags = [];
+    const { watcher, calls } = makeWatcher(dir, {
+      // The grace window leaves a file written just before the app started
+      // unseen: the startup pass takes it in, and the caller is told so.
+      startupGraceMs: 60 * 1000,
+      // Main's rule: a picture it dismissed earlier is not reopened by the
+      // startup pass, while the same picture landing again is a new scan.
+      ignore: (file, signature, options) => {
+        flags.push(options && options.startup === true);
+        return options && options.startup === true;
+      },
+    });
+    const file = path.join(dir, "again.jpg");
+    fs.writeFileSync(file, "same paper");
+    watcher.start();
+    await until(() => flags.length === 1, 4000, "the startup pass");
+    eq(flags[0], true, "the file already in the folder is the startup pass");
+    eq(calls.length, 0, "the startup pass must not read it");
+    // The customer puts the same paper on the scanner again: the file lands
+    // again while the app runs, and that is a new scan of the paper.
+    fs.rmSync(file, { force: true });
+    await sleep(300);
+    fs.writeFileSync(file, "same paper");
+    await until(() => flags.length === 2, 4000, "the new scan");
+    eq(flags[1], false, "a picture landing now is not the startup pass");
+    await until(() => calls.length === 1, 4000, "the read of the new scan");
+    await sleep(300);
+    eq(calls.length, 1, "the re-scanned picture is read once");
+    watcher.stop();
+  });
+
   await check("files that are not scans are ignored", async () => {
     const dir = tmpDir();
     const { watcher, calls } = makeWatcher(dir);

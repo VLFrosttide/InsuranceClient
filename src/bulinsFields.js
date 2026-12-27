@@ -727,10 +727,51 @@ export const OVERLAY_SCRIPT = String.raw`
       })[name] || "";
     };
 
+    // The starting hour and minute controls sit right beside the start date on
+    // the policy page ("Başlangıç Saati" / "Başlangıç Dakikası", or named
+    // contract.ContractBeginHour / ...Minute). They carry the same start words
+    // the StartDate target and the date field are matched by, so they have to
+    // be told apart from the date itself: the date value is never typed into
+    // them and a worker's edit there is not a start date. The kiosk wizard asks
+    // the hour under its own label ("Starting time (hours)") and drops the
+    // minutes altogether (AUTO_SKIP_KEYS).
+    var startTimePart = function (text) {
+      var hay = norm(text)
+        .replace(/\u0307/g, "")
+        .replace(/\u0131/g, "i")
+        .replace(/\u015f/g, "s")
+        .replace(/\u011f/g, "g")
+        .replace(/\u00e7/g, "c");
+      if (!hay) return "";
+      if (!/baslang|start|begin|contract|\u043d\u0430\u0447\u0430\u043b/.test(hay)) return "";
+      // Only the starting date's own pieces are split out here: an end date's
+      // hour is not the starting hour.
+      if (/end|bitis|\u043a\u0440\u0430\u0439\u043d|\u0431\u0438\u0442\u0438\u0441/.test(hay)) return "";
+      if (/dakika|minute|\u043c\u0438\u043d\u0443\u0442/.test(hay)) return "startMinute";
+      if (/saat|hour|\u0447\u0430\u0441/.test(hay)) return "startHour";
+      return "";
+    };
+
+    // The control's own name (property and attribute): the portal names its
+    // inputs (contract.ContractBeginHour) and the name is what tells the start
+    // date's hour / minute apart from the date when the label reads the same.
+    var controlNameOf = function (el) {
+      try {
+        return String(el.name || "") + " " + String(el.getAttribute("name") || "");
+      } catch (e) {
+        return "";
+      }
+    };
+
     var rememberTarget = function (el) {
       var known = namedTarget(el);
       if (known) return known;
       var text = labelOf(el);
+      // The start date's hour / minute are not the start date (see
+      // startTimePart): no target, so a date never lands in them. The control's
+      // own name is read too: the portal names them ...BeginHour / ...BeginMinute
+      // and the printed label is often just the date's.
+      if (startTimePart(text + " " + controlNameOf(el))) return "";
       var bestKey = "";
       var bestLen = 0;
       var matched = {};
@@ -1229,6 +1270,11 @@ export const OVERLAY_SCRIPT = String.raw`
       var items = [];
       var active = -1;
       var close = function () {
+        // The window's scroll / resize listeners call this for every picker on
+        // every event: a menu that is already closed has nothing to hide, and
+        // every style write while the page is being scrolled costs a style
+        // recalculation.
+        if (!menu.__insuranceOpen) return;
         menu.style.display = "none";
         menu.__insuranceOpen = false;
       };
@@ -1615,8 +1661,10 @@ export const OVERLAY_SCRIPT = String.raw`
 
     // The office sells the policy with the ГГО Бонус box ticked. Like the
     // declaration, it is marked once handled, so a worker who unticks it is
-    // never fought on the next sync.
-    var GGO_BONUS_WORDS = ["гго бонус", "гго", "ggo bonus", "ggo"];
+    // never fought on the next sync. The portal names the box
+    // border.IsBorderPromo and captions it "ГГО Бонус": the kiosk does not ask
+    // for it at all (AUTO_SKIP_KEYS), it is simply kept ticked here.
+    var GGO_BONUS_WORDS = ["гго бонус", "гго", "ggo bonus", "ggo", "isborderpromo"];
 
     var applyGgoBonus = function () {
       var nodes = document.querySelectorAll("input");
@@ -2367,7 +2415,11 @@ export const OVERLAY_SCRIPT = String.raw`
             (target === "VehicleKind" && Number(PAYLOAD.fields.Power) > 120))) {
           markSource(el, "check");
         }
-        elements.push({ el: el, text: labelOf(el), named: namedTarget(el), used: false });
+        var labelText = labelOf(el);
+        // The start date's hour / minute selects are not the start date (see
+        // startTimePart): the date value is never typed into them.
+        if (startTimePart(labelText + " " + controlNameOf(el))) continue;
+        elements.push({ el: el, text: labelText, named: namedTarget(el), used: false });
       }
       pairs.forEach(function (pair) {
         var value = PAYLOAD.fields[pair.key];
@@ -3479,6 +3531,11 @@ export const OVERLAY_SCRIPT = String.raw`
     // other flow keeps the worker's overlay unchanged.
     var __autonomousRefresh = null;
     if (PAYLOAD.autonomous === true) {
+      // When this document's form was first handed over as ready (the
+      // did-finish-load pass, or the first complete pass of the same
+      // document): the settle veil below counts from here. The state record is
+      // the shadow host's own, shared by the passes of one document.
+      if (PAYLOAD.ready === true && !state.readyAt) state.readyAt = Date.now();
       var autoHidePageChrome = function () {
         try {
           var pageStyle = document.getElementById("__insurance_auto_page_css__");
@@ -3524,11 +3581,11 @@ export const OVERLAY_SCRIPT = String.raw`
         // postback) and while a freshly loaded page is not ready yet, the shell
         // keeps its dark veil with a spinner over it: the customer never sees
         // the old/empty cards flash between steps.
-        ".auto-shell.auto-nav-busy::after,.auto-shell.auto-waiting::after{content:'';position:fixed;left:0;top:0;right:0;bottom:0;",
+        ".auto-shell.auto-nav-busy::after,.auto-shell.auto-waiting::after,.auto-shell.auto-settling::after{content:'';position:fixed;left:0;top:0;right:0;bottom:0;",
         "background:#1e222a;z-index:2147483630;}",
         ".auto-busy{position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483631;display:none;",
         "flex-direction:column;align-items:center;justify-content:center;gap:16px;pointer-events:none;}",
-        ".auto-shell.auto-nav-busy .auto-busy,.auto-shell.auto-waiting .auto-busy{display:flex;}",
+        ".auto-shell.auto-nav-busy .auto-busy,.auto-shell.auto-waiting .auto-busy,.auto-shell.auto-settling .auto-busy{display:flex;}",
         ".auto-busy-text{font-size:18px;color:#c7cfdb;}",
         // The header stays above the veil and the spinner: its step name, language
         // switches and the cancel button are the wizard's own, never the portal's,
@@ -3559,7 +3616,8 @@ export const OVERLAY_SCRIPT = String.raw`
         // outline on the cards whose required value is still missing.
         ".auto-notice{flex:0 0 auto;padding:12px 22px;background:#3a2020;border-top:1px solid #e5534b;color:#ffb4af;",
         "font-size:17px;font-weight:700;line-height:1.35;}",
-        ".auto-card.auto-missing .auto-input,.auto-card.auto-missing .auto-pick,.auto-card.auto-missing .auto-check{",
+        ".auto-card.auto-missing .auto-input,.auto-card.auto-missing .auto-pick,.auto-card.auto-missing .auto-check,",
+        ".auto-card.auto-missing .auto-option-btn{",
         "border-color:#e5534b;box-shadow:0 0 0 3px rgba(229,83,75,.28);}",
         ".auto-card{display:flex;flex-direction:column;gap:6px;}",
         ".auto-card-label{font-size:15px;font-weight:600;color:#c7cfdb;}",
@@ -3569,13 +3627,27 @@ export const OVERLAY_SCRIPT = String.raw`
         // settled while it still waits. Tapping into the field pauses the pulse
         // (.auto-await-paused, the accent border stays) and leaving it resumes
         // the pulse while the value is still missing.
-        ".auto-card.auto-awaiting .auto-input,.auto-card.auto-awaiting .auto-pick{",
+        ".auto-card.auto-awaiting .auto-input,.auto-card.auto-awaiting .auto-pick,",
+        ".auto-card.auto-awaiting .auto-option-btn{",
         "border-color:#3f5578;animation:auto-await-border 1300ms ease-in-out infinite;}",
         ".auto-card.auto-awaiting.auto-await-paused .auto-input,",
-        ".auto-card.auto-awaiting.auto-await-paused .auto-pick{",
+        ".auto-card.auto-awaiting.auto-await-paused .auto-pick,",
+        ".auto-card.auto-awaiting.auto-await-paused .auto-option-btn{",
         "animation:none;border-color:#4f8cff;box-shadow:0 0 0 3px rgba(79,140,255,.25);}",
-        "@keyframes auto-await-border{0%,100%{border-color:#3f5578;box-shadow:0 0 0 0 rgba(79,140,255,0);}",
-        "50%{border-color:#4f8cff;box-shadow:0 0 0 5px rgba(79,140,255,.22);}}",
+        // The pulse is a border colour only. It used to animate a soft ring
+        // (box-shadow) as well, and that ring had to be re-rasterized on every
+        // frame for every waiting card - dozens of them right after the form
+        // loaded - which made the page stutter while it was scrolled. The ring
+        // stays for the paused (focused) field, where it is painted once.
+        "@keyframes auto-await-border{0%,100%{border-color:#3f5578;}",
+        "50%{border-color:#4f8cff;}}",
+        // A scroll of the wizard's page pauses the pulse altogether (the shell
+        // carries .auto-scrolling while the page moves, see autoBuildShell), so
+        // the scroll never competes with a repaint per waiting card.
+        ".auto-shell.auto-scrolling .auto-card.auto-awaiting .auto-input,",
+        ".auto-shell.auto-scrolling .auto-card.auto-awaiting .auto-pick,",
+        ".auto-shell.auto-scrolling .auto-card.auto-awaiting .auto-option-btn{",
+        "animation-play-state:paused;}",
         ".auto-input-row{display:flex;align-items:stretch;gap:10px;width:100%;}",
         ".auto-clear{flex:0 0 62px;min-height:56px;display:flex;align-items:center;justify-content:center;",
         "border-radius:12px;border:1px solid #3a4250;background:#2a313d;color:#e8ecf3;font-size:32px;",
@@ -3595,6 +3667,15 @@ export const OVERLAY_SCRIPT = String.raw`
         ".auto-pick::after{content:'▾';color:#9aa3b2;font-size:18px;margin-left:10px;}",
         ".auto-pick-value{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
         ".auto-pick.auto-empty .auto-pick-value{color:#6b7688;}",
+        // A short fixed list (the period: 1 month / 3 months / 15 days) is a row
+        // of big touch buttons the customer picks in ONE tap - never a dropdown
+        // that has to be opened first.
+        ".auto-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;width:100%;}",
+        ".auto-option-btn{min-height:60px;display:flex;align-items:center;justify-content:center;",
+        "text-align:center;padding:10px 14px;border-radius:12px;border:1px solid #3a4250;background:#1b2029;",
+        "color:#e8ecf3;font-size:19px;font-weight:600;line-height:1.25;cursor:pointer;touch-action:manipulation;}",
+        ".auto-option-btn:active{background:#2a313d;}",
+        ".auto-option-btn.selected{border-color:#4f8cff;background:rgba(79,140,255,.16);color:#fff;font-weight:700;}",
         ".auto-check{display:flex;align-items:center;gap:14px;min-height:56px;padding:10px 14px;",
         "background:#232a35;border:1px solid #3a4250;border-radius:12px;cursor:pointer;font-size:18px;}",
         ".auto-check input{width:28px;height:28px;accent-color:#4f8cff;margin:0;}",
@@ -3665,9 +3746,11 @@ export const OVERLAY_SCRIPT = String.raw`
         // 70vh panel measured against that document came out below the visible
         // screen with its bottom cut off. Inside the shell the sheet is exactly
         // the screen the customer sees, the panel is at most the box's own
-        // height and it keeps a margin from every edge (bottom included).
+        // height and it keeps a margin from every edge (bottom included). The
+        // panel is centred in the box, so a short list sits in the middle of
+        // the screen instead of hugging the bottom of the page.
         ".auto-pick-box{position:absolute;left:0;top:0;right:0;bottom:0;z-index:2147483647;",
-        "background:rgba(10,13,18,.72);display:flex;align-items:flex-end;justify-content:center;",
+        "background:rgba(10,13,18,.72);display:flex;align-items:center;justify-content:center;",
         "padding:16px;box-sizing:border-box;}",
         ".auto-pick-panel{width:min(760px,100%);max-height:100%;background:#272d38;border:1px solid #3a4250;",
         "border-radius:16px;display:flex;flex-direction:column;overflow:hidden;}",
@@ -3738,6 +3821,36 @@ export const OVERLAY_SCRIPT = String.raw`
       var autoCountrySortLang = "";
       var autoCountryLookup = null;
       var autoCountryDisplay = {};
+      // A finished page is not handed to the customer the instant it loads.
+      // The fill pass is still typing its values (and retrying a few times for
+      // the lists the portal draws late), the portal's own scripts are still
+      // working and the wizard's passes run right after the page became ready -
+      // all of it in the same second or two the customer starts scrolling the
+      // freshly drawn form, which is what made that scroll stutter. The dark
+      // veil (and its spinner, the .auto-settling class) stays up instead until
+      // the page has settled: at least AUTO_SETTLE_MS after it became ready,
+      // and while the fill pass still has values to type - never longer than
+      // AUTO_SETTLE_MAX_MS, so a page that never settles still shows its form.
+      var AUTO_SETTLE_MS = 1800;
+      var AUTO_SETTLE_MAX_MS = 3200;
+      var autoSettleTimer = null;
+      // A ready portal page with no controls at all - the menu / redirect hop
+      // after the automatic login, or the portal's own confirm page that carries
+      // nothing but its "Запиши" save button - keeps the preparing veil for this
+      // long (see autoRefresh). The portal does not change such a page any more
+      // and the fill pass has nothing to type, so nothing else would ever touch
+      // it again: the veil has to come off by itself when the window ends
+      // (autoWaitTimer), or the kiosk sits on "Preparing…" for ever with no Next
+      // step button (the portal's own confirm step was never reached that way).
+      var AUTO_NO_CONTROLS_MS = 4000;
+      var autoWaitTimer = null;
+      var autoSettling = function () {
+        if (!state.readyAt) return false;
+        var held = Date.now() - state.readyAt;
+        if (held >= AUTO_SETTLE_MAX_MS) return false;
+        if (held < AUTO_SETTLE_MS) return true;
+        return state.fillSettled === false;
+      };
 
       // The wizard's own words, in the three languages the customer chooses
       // between at the start. Every label follows the chosen language.
@@ -3754,6 +3867,7 @@ export const OVERLAY_SCRIPT = String.raw`
           nextStep: "Sonraki Adım",
           back: "Geri",
           saving: "Kaydediliyor…",
+          issuing: "Poliçe düzenleniyor…",
           preparing: "Hazırlanıyor…",
           loading: "Yükleniyor…",
           savedTitle: "Poliçe kaydedildi",
@@ -3806,6 +3920,7 @@ export const OVERLAY_SCRIPT = String.raw`
           nextStep: "Next step",
           back: "Back",
           saving: "Saving…",
+          issuing: "Issuing your policy…",
           preparing: "Preparing…",
           loading: "Loading…",
           savedTitle: "Policy saved",
@@ -3859,6 +3974,7 @@ export const OVERLAY_SCRIPT = String.raw`
           nextStep: "Следваща стъпка",
           back: "Назад",
           saving: "Запазване…",
+          issuing: "Издаване на полицата…",
           preparing: "Подготовка…",
           loading: "Зареждане…",
           savedTitle: "Полицата е запазена",
@@ -3912,6 +4028,8 @@ export const OVERLAY_SCRIPT = String.raw`
           blancNumber: "Blanko No",
           blancSeries: "Seri",
           startDate: "Başlangıç Tarihi",
+          startHour: "Başlangıç Saati (saat)",
+          startMinute: "Başlangıç Dakikası",
           endDate: "Bitiş Tarihi",
           duration: "Süre",
           carNumber: "Plaka (DKN)",
@@ -3954,6 +4072,11 @@ export const OVERLAY_SCRIPT = String.raw`
           blancNumber: "Blank number",
           blancSeries: "Series",
           startDate: "Start date",
+          // The policy page puts the starting hour and minute beside the
+          // start date, all three carrying the start words: the hour is asked
+          // as its own field and the minute is never asked (AUTO_SKIP_KEYS).
+          startHour: "Starting time (hours)",
+          startMinute: "Starting time (minutes)",
           endDate: "End date",
           duration: "Duration",
           carNumber: "Plate (DKN)",
@@ -3996,6 +4119,8 @@ export const OVERLAY_SCRIPT = String.raw`
           blancNumber: "Номер на бланка",
           blancSeries: "Серия",
           startDate: "Начална дата",
+          startHour: "Начален час (часове)",
+          startMinute: "Начална минута",
           endDate: "Крайна дата",
           duration: "Период",
           carNumber: "Регистрационен номер (ДКН)",
@@ -4040,6 +4165,24 @@ export const OVERLAY_SCRIPT = String.raw`
         "border.series": "blancSeries",
         "border.validitymonths": "duration",
         "contract.contractbegin": "startDate",
+        // The starting hour and minute controls beside the start date. The
+        // portal names them with the date's own words, so the label matching
+        // alone put all three cards under "Start date". The policy page prints
+        // one label - "Начален час и минути:" - for both of them, so the
+        // control's own name (contract.startHour / contract.StartMinutes) is
+        // what tells the hour from the minutes.
+        "contract.starthour": "startHour",
+        "contract.starthours": "startHour",
+        "contract.contractbeginhour": "startHour",
+        "contract.contractbeginhours": "startHour",
+        "contract.contractstarthour": "startHour",
+        "contract.startminutes": "startMinute",
+        "contract.startminute": "startMinute",
+        "contract.startmin": "startMinute",
+        "contract.contractbeginminute": "startMinute",
+        "contract.contractbeginminutes": "startMinute",
+        "contract.contractbeginmin": "startMinute",
+        "contract.contractstartminute": "startMinute",
         "contract.contractend": "endDate",
         "vehicle.dkn": "carNumber",
         "vehicle.registrationnumber": "registrationNumber",
@@ -4048,11 +4191,21 @@ export const OVERLAY_SCRIPT = String.raw`
         "vehicle.dknvalidityend": "dknValidEnd",
         "vehicle.vehiclehp.id": "vehicleKind",
         "vehicle.type.id": "typeVolume",
-        // The payload ("Товароносимост = F.1 - G (кг)") and the right-hand
-        // drive box: both are shown with the wizard's own words, never the
-        // portal's Bulgarian label or the bare control name.
+        // The payload ("Товароносимост = F.1 - G (кг)", vehicle.vehicleload on
+        // the portal) and the right-hand drive box: both are shown with the
+        // wizard's own words, never the portal's Bulgarian label or the bare
+        // control name. The payload is not asked on the kiosk at all
+        // (AUTO_SKIP_KEYS).
+        "vehicle.vehicleload": "payload",
         "vehicle.payload": "payload",
         "vehicle.isrightwheel": "rightWheel",
+        // The declaration on the vehicle page: its control name says nothing
+        // ("AgreeWithData") and the portal prints its validation message in the
+        // title attribute instead of a label, so the name decides.
+        "vehicle.agreewithdata": "declaration",
+        // The ГГО Бонус box of the policy page: its own name decides when the
+        // caption is not beside it (the box is not asked on the kiosk).
+        "border.isborderpromo": "ggoBonus",
         "vehicle.coupe.id": "coupe",
         "vehicle.seats": "seats"
       };
@@ -4291,6 +4444,9 @@ export const OVERLAY_SCRIPT = String.raw`
         } catch (e) {}
         return false;
       };
+      // The portal's own validation wording, printed in a control's title
+      // attribute: never a field's name (see autoFieldLabel).
+      var AUTO_VALIDATION_TITLE = /задължително|задължителни|попълнете|required|zorunlu|doldurun/i;
       var autoFieldLabel = function (el) {
         var text = "";
         try {
@@ -4308,7 +4464,10 @@ export const OVERLAY_SCRIPT = String.raw`
           for (var a = 0; a < attrs.length && !text; a += 1) {
             try {
               var v = el.getAttribute(attrs[a]);
-              if (v) text = String(v);
+              // The portal prints its validation message in the title attribute
+              // ("Полето е задължително."): that is not the field's name, so the
+              // control's own name is used instead.
+              if (v && !AUTO_VALIDATION_TITLE.test(String(v))) text = String(v);
             } catch (e) {}
           }
         }
@@ -4393,7 +4552,8 @@ export const OVERLAY_SCRIPT = String.raw`
         [["държава", "country", "ulke", "ülke"], "country"]
       ];
       var autoFieldKeyFromText = function (portal, raw) {
-        var hay = autoFold(raw + " " + String((portal && (portal.name || portal.id)) || ""));
+        var name = String((portal && (portal.name || portal.id)) || "");
+        var hay = autoFold(raw + " " + name);
         if (!hay) return "";
         if (
           hay.indexOf("дкн") !== -1 &&
@@ -4404,6 +4564,17 @@ export const OVERLAY_SCRIPT = String.raw`
             hay.indexOf("end") !== -1 || hay.indexOf("son") !== -1
           ) ? "dknValidEnd" : "dknValidStart";
         }
+        // The starting hour and minute controls beside the start date carry the
+        // same start words as the date ("Başlangıç Saati" / "Başlangıç
+        // Dakikası"): without this all three cards were labelled "Start date".
+        // The hour is asked as its own field, the minute is never asked (see
+        // AUTO_SKIP_KEYS). The policy page prints ONE label for both of them
+        // ("Начален час и минути:"): the control's own name (contract.startHour
+        // / contract.StartMinutes) is read FIRST, the printed label only when
+        // the name says nothing - otherwise the hour read as the minutes and
+        // its card was dropped.
+        var timePart = startTimePart(name) || startTimePart(raw + " " + name);
+        if (timePart) return timePart;
         for (var i = 0; i < AUTO_FIELD_LABEL_RULES.length; i += 1) {
           var words = AUTO_FIELD_LABEL_RULES[i][0];
           for (var w = 0; w < words.length; w += 1) {
@@ -4437,6 +4608,30 @@ export const OVERLAY_SCRIPT = String.raw`
         }
         if (autoFold(raw) === autoFold("Поле")) return autoText("field");
         return raw;
+      };
+      // The tick boxes whose caption is a sentence of its own. The portal prints
+      // the declaration in full ("Декларирам, че нося отговорност за верността
+      // на събраните и предоставени данни за субекта и обекта по
+      // застрахователния договор."): the customer reads the whole sentence in
+      // their own language, not a one-word label. The short names in
+      // AUTO_FIELD_TEXT stay for the "… is required" notice.
+      var AUTO_CHECK_TEXT = {
+        declaration: {
+          tr: "Sigorta sözleşmesinin konusu ve ilgili kişiler hakkında toplanan ve sunulan verilerin doğruluğundan sorumlu olduğumu beyan ederim.",
+          en: "I declare that I am responsible for the accuracy of the collected and provided data about the subject and the object of the insurance contract.",
+          bg: "Декларирам, че нося отговорност за верността на събраните и предоставени данни за субекта и обекта по застрахователния договор."
+        }
+      };
+      var autoCheckText = function (portal) {
+        var key = "";
+        try { key = autoFieldKeyFor(portal); } catch (e) { key = ""; }
+        var rows = key ? AUTO_CHECK_TEXT[key] : null;
+        if (rows) {
+          var lang = autoLangKey();
+          var sentence = rows[lang] || rows.en || "";
+          if (sentence) return sentence;
+        }
+        return autoFieldLabelFor(portal);
       };
       // The portal's dropdown options are written in Bulgarian (some pages in
       // Turkish); only the country list is the wizard's own. The customer sees
@@ -4523,6 +4718,17 @@ export const OVERLAY_SCRIPT = String.raw`
         ["тонаж", "", "Tonaj", "Tonnage", "Тонаж"],
         ["обем", "", "Hacim", "Volume", "Обем"],
         ["места", "", "Koltuk", "Seats", "Места"],
+        // The fixed entries of the same list (no volume / tonnage / seats band).
+        ["ремаркета", "", "Römork", "Trailers", "Ремаркета"],
+        [
+          "седлови влекачи без прикачни устройства",
+          "",
+          "Bağlantı tertibatı olmayan çekiciler",
+          "Tractor units without coupling devices",
+          "Седлови влекачи без прикачни устройства"
+        ],
+        ["тролейбуси, трамвай", "", "Troleybüs, tramvay", "Trolleybuses, trams", "Тролейбуси, трамвай"],
+        ["строителна техника", "", "İnşaat ekipmanı", "Construction equipment", "Строителна техника"],
         // The "choose..." placeholder every list opens with ("--- изберете ---").
         ["изберете", "seçiniz", "Seçiniz", "Choose", "Изберете"],
         ["избор", "seçim", "Seçim", "Choose", "Избор"],
@@ -4599,6 +4805,32 @@ export const OVERLAY_SCRIPT = String.raw`
         "мотоциклети": { tr: "motosiklet", en: "motorcycles", bg: "мотоциклети" },
         "мотор": { tr: "motosiklet", en: "motorcycle", bg: "мотор" },
         "мотопед": { tr: "moped", en: "moped", bg: "мотопед" },
+        "мотопеди": { tr: "moped", en: "mopeds", bg: "мотопеди" },
+        // The live pages also print the three-wheelers, the ATVs and the
+        // campers beside them ("Мотоциклети, мотопеди, АТВ, триколки до 350
+        // куб.", "Кемпери").
+        "атв": { tr: "ATV", en: "ATV", bg: "атв" },
+        "atv": { tr: "ATV", en: "ATV", bg: "atv" },
+        "триколка": { tr: "üç tekerli", en: "tricycle", bg: "триколка" },
+        "триколки": { tr: "üç tekerli", en: "tricycles", bg: "триколки" },
+        "кемпер": { tr: "karavan", en: "camper", bg: "кемпер" },
+        "кемпери": { tr: "karavan", en: "campers", bg: "кемпери" },
+        "каравана": { tr: "karavan", en: "caravan", bg: "каравана" },
+        "каравани": { tr: "karavan", en: "caravans", bg: "каравани" },
+        "къмпинг": { tr: "kamp", en: "camping", bg: "къмпинг" },
+        "багажни": { tr: "bagaj", en: "luggage", bg: "багажни" },
+        "багажен": { tr: "bagaj", en: "luggage", bg: "багажен" },
+        "куб": { tr: "cm³", en: "cm³", bg: "куб" },
+        "земеделска": { tr: "tarım", en: "agricultural", bg: "земеделска" },
+        "земеделски": { tr: "tarım", en: "agricultural", bg: "земеделски" },
+        "седлови": { tr: "çekici", en: "tractor unit", bg: "седлови" },
+        "влекач": { tr: "çekici", en: "tractor", bg: "влекач" },
+        "влекачи": { tr: "çekici", en: "tractors", bg: "влекачи" },
+        "прикачни": { tr: "bağlantı", en: "coupling", bg: "прикачни" },
+        "прикач": { tr: "bağlantı", en: "coupling", bg: "прикач" },
+        "устройства": { tr: "tertibat", en: "devices", bg: "устройства" },
+        "устройство": { tr: "tertibat", en: "device", bg: "устройство" },
+        "лт": { tr: "hafif ticari", en: "light commercial", bg: "лт" },
         "трактор": { tr: "traktör", en: "tractor", bg: "трактор" },
         "ремарке": { tr: "römork", en: "trailer", bg: "ремарке" },
         "ремаркета": { tr: "römork", en: "trailers", bg: "ремаркета" },
@@ -4626,6 +4858,13 @@ export const OVERLAY_SCRIPT = String.raw`
         "таксиметрови": { tr: "taksi", en: "taxi", bg: "таксиметрови" },
         "услуги": { tr: "hizmet", en: "services", bg: "услуги" },
         "селскостопански": { tr: "tarımsal", en: "agricultural", bg: "селскостопански" },
+        // The fixed entries of the volume / tonnage / seats list.
+        "товароносимост": { tr: "taşıma kapasitesi", en: "payload", bg: "товароносимост" },
+        "строителна": { tr: "inşaat", en: "construction", bg: "строителна" },
+        "техника": { tr: "ekipman", en: "equipment", bg: "техника" },
+        "тролейбуси": { tr: "troleybüs", en: "trolleybuses", bg: "тролейбуси" },
+        "тролейбус": { tr: "troleybüs", en: "trolleybus", bg: "тролейбус" },
+        "трамвай": { tr: "tramvay", en: "tram", bg: "трамвай" },
         // Body types and fuels the portal also prints.
         "лифтбек": { tr: "liftback", en: "liftback", bg: "лифтбек" },
         "кабриолет": { tr: "kabriolet", en: "convertible", bg: "кабриолет" },
@@ -4639,11 +4878,339 @@ export const OVERLAY_SCRIPT = String.raw`
         "хибрид": { tr: "hibrit", en: "hybrid", bg: "хибрид" },
         "метан": { tr: "doğal gaz", en: "natural gas", bg: "метан" }
       };
+
+      // The portal's own option lists, translated entry by entry, exactly as
+      // the Bulins pages print them: the whole colour list (211 names), the
+      // purpose, fuel, body type, vehicle kind and period lists. An exact row
+      // here wins over the word table below; an option these rows do not name
+      // is still built word by word or band by band, and the make and model
+      // lists keep their own (Latin) names.
+      var AUTO_OPTION_EXACT = {
+        "БАНАНОВ": ["Muz Sarısı", "Banana Yellow"],
+        "БАНАНОВ МЕТАЛИК": ["Muz Sarısı Metalik", "Banana Yellow Metallic"],
+        "БЕЖОВ": ["Bej", "Beige"],
+        "БЕЖОВ - БЯЛ": ["Bej - Beyaz", "Beige - White"],
+        "БЕЖОВ - СВ. СИВ": ["Bej - Açık Gri", "Beige - Light Grey"],
+        "БЕЖОВ, ДОП. ЧЕР": ["Bej, Ek Siyah", "Beige, Secondary Black"],
+        "БЕЖОВ И КАФЯВ": ["Bej ve Kahverengi", "Beige and Brown"],
+        "БЕЖОВ МАЙФЕЪР МЕТАЛИК": ["Bej Mayfair Metalik", "Beige Mayfair Metallic"],
+        "БЕЖОВ МЕТАЛИК": ["Bej Metalik", "Beige Metallic"],
+        "БЕЖОВ С ЧЕРВЕНА ЛЕНТА": ["Kırmızı Şeritli Bej", "Beige with Red Stripe"],
+        "БЕЖОВ-ТЪМНО ЗЕЛЕН": ["Bej - Koyu Yeşil", "Beige - Dark Green"],
+        "БЛЕДО ЖЪЛТ": ["Soluk Sarı", "Pale Yellow"],
+        "БЛЕДО ЖЪЛТ МЕТАЛИК": ["Soluk Sarı Metalik", "Pale Yellow Metallic"],
+        "БОРДО": ["Bordo", "Burgundy"],
+        "БОРДО МЕТАЛИК": ["Bordo Metalik", "Burgundy Metallic"],
+        "БЯЛ": ["Beyaz", "White"],
+        "БЯЛ - ЗЕЛЕН": ["Beyaz - Yeşil", "White - Green"],
+        "БЯЛ И ЖЪЛТ": ["Beyaz ve Sarı", "White and Yellow"],
+        "БЯЛ И КАФЯВ": ["Beyaz ve Kahverengi", "White and Brown"],
+        "БЯЛ И СИН": ["Beyaz ve Mavi", "White and Blue"],
+        "БЯЛ И ТЪМНО СИН": ["Beyaz ve Koyu Mavi", "White and Dark Blue"],
+        "БЯЛ И ЧЕРВЕН": ["Beyaz ve Kırmızı", "White and Red"],
+        "БЯЛ, ЛИЛАВ": ["Beyaz, Lila", "White, Lilac"],
+        "БЯЛ МЕТАЛИК": ["Beyaz Metalik", "White Metallic"],
+        "БЯЛ С РЕКЛ. НАДПИСИ": ["Reklam Yazılı Beyaz", "White with Advertising Lettering"],
+        "БЯЛ С ЦВЕТНИ ЛЕНТИ": ["Renkli Şeritli Beyaz", "White with Coloured Stripes"],
+        "БЯЛ С ЧЕРВЕНИ ЛЕНТИ": ["Kırmızı Şeritli Beyaz", "White with Red Stripes"],
+        "БЯЛ С ЧЕРВЕНИ НАДПИСИ DHL": ["Kırmızı DHL Yazılı Beyaz", "White with Red DHL Lettering"],
+        "БЯЛ, СИВ": ["Beyaz, Gri", "White, Grey"],
+        "БЯЛ-СВЕТЛО ЗЕЛЕН": ["Beyaz - Açık Yeşil", "White - Light Green"],
+        "БЯЛ-СВЕТЛО КАФЯВ": ["Beyaz - Açık Kahverengi", "White - Light Brown"],
+        "БЯЛ-СВЕТЛО ЛИЛАВ": ["Beyaz - Açık Lila", "White - Light Lilac"],
+        "БЯЛ-СВЕТЛО СИН": ["Beyaz - Açık Mavi", "White - Light Blue"],
+        "БЯЛ-СИН-ЧЕР": ["Beyaz - Mavi - Siyah", "White - Blue - Black"],
+        "БЯЛ-ТЪМНО ЗЕЛЕН": ["Beyaz - Koyu Yeşil", "White - Dark Green"],
+        "БЯЛ-ЧЕР": ["Beyaz - Siyah", "White - Black"],
+        "ВИНЕНО ЧЕРВЕН": ["Şarap Kırmızısı", "Wine Red"],
+        "ВИНЕНО ЧЕРВЕН МЕТАЛИК": ["Şarap Kırmızısı Metalik", "Wine Red Metallic"],
+        "ВИОЛЕТОВ": ["Viyole", "Violet"],
+        "ВИОЛЕТОВ МЕТАЛИК": ["Viyole Metalik", "Violet Metallic"],
+        "ВИШНЕВО ЧЕРВЕН": ["Vişne Çürüğü", "Cherry Red"],
+        "ВИШНЕВО ЧЕРВЕН МЕТАЛИК": ["Vişne Çürüğü Metalik", "Cherry Red Metallic"],
+        "ГРАФИТ - МЕТАЛИК": ["Grafit Metalik", "Graphite Metallic"],
+        "ГЪЛЪБОВО СИВ": ["Güvercin Grisi", "Dove Grey"],
+        "ГЪЛЪБОВО СИН": ["Güvercin Mavisi", "Dove Blue"],
+        "ЕЛЕКТРИКОВО СИН": ["Elektrik Mavisi", "Electric Blue"],
+        "ЖЪЛТ": ["Sarı", "Yellow"],
+        "ЖЪЛТ МЕТАЛИК": ["Sarı Metalik", "Yellow Metallic"],
+        "ЖЪЛТ С ЧЕРВЕНИ ЛЕНТИ": ["Kırmızı Şeritli Sarı", "Yellow with Red Stripes"],
+        "ЖЪЛТО - СИН": ["Sarı - Mavi", "Yellow - Blue"],
+        "ЗЕЛЕН": ["Yeşil", "Green"],
+        "ЗЕЛЕН БАНАН": ["Muz Yeşili", "Banana Green"],
+        "ЗЕЛЕН ЕЛЕКТРИК": ["Elektrik Yeşili", "Electric Green"],
+        "ЗЕЛЕН МЕТАЛИК": ["Yeşil Metalik", "Green Metallic"],
+        "ЗЕЛЕН С ЧЕРВЕНА ЛЕНТА": ["Kırmızı Şeritli Yeşil", "Green with Red Stripe"],
+        "ЗЕЛЕН, СИВ": ["Yeşil, Gri", "Green, Grey"],
+        "ЗЛАТЕН МЕТАЛИК": ["Altın Metalik", "Gold Metallic"],
+        "ЗЛАТИСТ": ["Altın Sarısı", "Golden"],
+        "КАРАМЕЛ": ["Karamel", "Caramel"],
+        "КАФЯВ": ["Kahverengi", "Brown"],
+        "КАФЯВ МЕТАЛИК": ["Kahverengi Metalik", "Brown Metallic"],
+        "КАФЯВА-БЕЖОВ": ["Kahverengi - Bej", "Brown - Beige"],
+        "КВАРЦОВ МЕТАЛИК": ["Kuvars Metalik", "Quartz Metallic"],
+        "КРЕМАВ": ["Krem", "Cream"],
+        "КРЕМАВ МЕТАЛИК": ["Krem Metalik", "Cream Metallic"],
+        "ЛИЛАВ": ["Lila", "Lilac"],
+        "ЛИЛАВО МЕТАЛИК": ["Lila Metalik", "Lilac Metallic"],
+        "ЛИМОН ЖЪЛТ И ОРАНЖ": ["Limon Sarısı ve Turuncu", "Lemon Yellow and Orange"],
+        "ЛИМОНЕНО ЖЪЛТ": ["Limon Sarı", "Lemon Yellow"],
+        "ЛИМОНЕНО ЖЪЛТ МЕТАЛИК": ["Limon Sarı Metalik", "Lemon Yellow Metallic"],
+        "МАСЛЕНО ЗЕЛЕН": ["Zeytin Yeşil", "Olive Green"],
+        "МАСЛЕНО ЗЕЛЕН МЕТАЛИК": ["Zeytin Yeşil Metalik", "Olive Green Metallic"],
+        "МАШИННО СИВ": ["Makine Grisi", "Machine Grey"],
+        "МЕТАЛНО СИВ": ["Metal Gri", "Metal Grey"],
+        "МЕТАЛНО СИВ МЕТАЛИК": ["Metal Gri Metalik", "Metal Grey Metallic"],
+        "МЕТАЛНО СИН": ["Metal Mavi", "Metal Blue"],
+        "МЛЕЧНО ЗЕЛЕН": ["Süt Yeşil", "Milky Green"],
+        "МЛЕЧНО ЗЕЛЕН МЕТАЛИК": ["Süt Yeşil Metalik", "Milky Green Metallic"],
+        "МЛЕЧНО ЗЕЛЕН/СИВ": ["Süt Yeşil / Gri", "Milky Green / Grey"],
+        "МРЪСНО БЯЛ": ["Kirli Beyaz", "Dirty White"],
+        "НЕБЕСНО СИН": ["Gök Mavisi", "Sky Blue"],
+        "НЕБЕСНО СИН МЕТАЛИК": ["Gök Mavisi Metalik", "Sky Blue Metallic"],
+        "НЕБЕСНО СИН/СИВ": ["Gök Mavisi / Gri", "Sky Blue / Grey"],
+        "НЕРАЗПОЗНАТ": ["Tanımsız", "Unidentified"],
+        "ОКСИД": ["Oksit", "Oxide"],
+        "ОКСИДНО ЖЪЛТ": ["Oksit Sarı", "Oxide Yellow"],
+        "ОКСИДНО ЖЪЛТ МЕТАЛИК": ["Oksit Sarı Metalik", "Oxide Yellow Metallic"],
+        "ОКСИДНО ЧЕРВЕН": ["Oksit Kırmızı", "Oxide Red"],
+        "ОКСИДНО ЧЕРВЕН МЕТАЛИК": ["Oksit Kırmızı Metalik", "Oxide Red Metallic"],
+        "ОКСИДНО ЧЕРВЕНО": ["Oksit Kırmızı", "Oxide Red"],
+        "ОЛОВЕН МЕТАЛИК": ["Kurşun Metalik", "Lead Metallic"],
+        "ОРАНЖ": ["Turuncu", "Orange"],
+        "ОРАНЖ - ЧЕРВЕН": ["Turuncu - Kırmızı", "Orange - Red"],
+        "ОРАНЖ МЕТАЛИК": ["Turuncu Metalik", "Orange Metallic"],
+        "ОРАНЖ, СИВ": ["Turuncu, Gri", "Orange, Grey"],
+        "ОРАНЖ-БЯЛ": ["Turuncu - Beyaz", "Orange - White"],
+        "ОРАНЖЕВ": ["Turuncu", "Orange"],
+        "ОРАНЖЕВ МЕТАЛИК": ["Turuncu Metalik", "Orange Metallic"],
+        "ОСН. БЕЖОВ, ДОП. СИН": ["Ana Bej, Ek Mavi", "Main Beige, Secondary Blue"],
+        "ОСН. ЧЕРВЕН, ДОП. ЧЕР": ["Ana Kırmızı, Ek Siyah", "Main Red, Secondary Black"],
+        "ОСН.СИН,ДОП.ЗЕЛЕН": ["Ana Mavi, Ek Yeşil", "Main Blue, Secondary Green"],
+        "ОХРА": ["Oker", "Ochre"],
+        "ПЕРЛЕН СИН": ["İnci Mavi", "Pearl Blue"],
+        "ПЕТРОЛЕНО ЗЕЛЕН": ["Petrol Yeşil", "Petrol Green"],
+        "ПЛАТИНА МЕТАЛИК": ["Platin Metalik", "Platinum Metallic"],
+        "ПУРПУР": ["Mor", "Purple"],
+        "ПЯСЪЧНО БЕЖОВ": ["Kum Beji", "Sand Beige"],
+        "ПЯСЪЧНО БЕЖОВ МЕТАЛИК": ["Kum Beji Metalik", "Sand Beige Metallic"],
+        "РЕЗЕДА": ["Reseda", "Reseda"],
+        "РЕЗЕДА МЕТАЛИК": ["Reseda Metalik", "Reseda Metallic"],
+        "РЕЗЕДА-ЖЪЛТО": ["Reseda - Sarı", "Reseda - Yellow"],
+        "РОЗОВ": ["Pembe", "Pink"],
+        "РОЗОВ И БЯЛ": ["Pembe ve Beyaz", "Pink and White"],
+        "РОЗОВ МЕТАЛИК": ["Pembe Metalik", "Pink Metallic"],
+        "СВЕТЛО БЕЖОВ": ["Açık Bej", "Light Beige"],
+        "СВЕТЛО ВИОЛЕТОВ": ["Açık Viyole", "Light Violet"],
+        "СВЕТЛО ЖЪЛТ": ["Açık Sarı", "Light Yellow"],
+        "СВЕТЛО ЗЕЛЕН": ["Açık Yeşil", "Light Green"],
+        "СВЕТЛО ЗЕЛЕН МЕТАЛИК": ["Açık Yeşil Metalik", "Light Green Metallic"],
+        "СВЕТЛО ЗЕЛЕН С ЧЕРВ.ЛЕНТИ": ["Kırmızı Şeritli Açık Yeşil", "Light Green with Red Stripes"],
+        "СВЕТЛО ЗЕЛЕН/СИВ": ["Açık Yeşil / Gri", "Light Green / Grey"],
+        "СВЕТЛО КАФЯВ": ["Açık Kahverengi", "Light Brown"],
+        "СВЕТЛО КАФЯВ МЕТАЛИК": ["Açık Kahverengi Metalik", "Light Brown Metallic"],
+        "СВЕТЛО СИВ": ["Açık Gri", "Light Grey"],
+        "СВЕТЛО СИВ - РОЗОВ": ["Açık Gri - Pembe", "Light Grey - Pink"],
+        "СВЕТЛО СИВ МЕТАЛИК": ["Açık Gri Metalik", "Light Grey Metallic"],
+        "СВЕТЛО СИВ-ЧЕР": ["Açık Gri - Siyah", "Light Grey - Black"],
+        "СВЕТЛО СИН": ["Açık Mavi", "Light Blue"],
+        "СВЕТЛО СИН / ВИОЛЕТОВ": ["Açık Mavi / Viyole", "Light Blue / Violet"],
+        "СВЕТЛО СИН - СИВ": ["Açık Mavi - Gri", "Light Blue - Grey"],
+        "СВЕТЛО СИН - ТЪМНО СИН": ["Açık Mavi - Koyu Mavi", "Light Blue - Dark Blue"],
+        "СВЕТЛО СИН, ДОП. БЯЛ": ["Açık Mavi, Ek Beyaz", "Light Blue, Secondary White"],
+        "СВЕТЛО СИН МЕТАЛИК": ["Açık Mavi Metalik", "Light Blue Metallic"],
+        "СВЕТЛО СИН/БЯЛ": ["Açık Mavi / Beyaz", "Light Blue / White"],
+        "СВЕТЛО СИН,ТЪМНО СИН": ["Açık Mavi, Koyu Mavi", "Light Blue, Dark Blue"],
+        "СВЕТЛО СРЕБРИСТ МЕТАЛИК": ["Açık Gümüş Metalik", "Light Silver Metallic"],
+        "СВЕТЛО ЧЕРВЕН": ["Açık Kırmızı", "Light Red"],
+        "СВЕТЛО ЧЕРВЕН МЕТАЛИК": ["Açık Kırmızı Metalik", "Light Red Metallic"],
+        "СИВ": ["Gri", "Grey"],
+        "СИВ И БЯЛ": ["Gri ve Beyaz", "Grey and White"],
+        "СИВ И ЧЕР": ["Gri ve Siyah", "Grey and Black"],
+        "СИВ МЕТАЛИК": ["Gri Metalik", "Grey Metallic"],
+        "СИВОЗЕЛЕН": ["Gri Yeşil", "Grey Green"],
+        "СИВОЗЕЛЕН МЕТАЛИК": ["Gri Yeşil Metalik", "Grey Green Metallic"],
+        "СИВО-СИН": ["Gri Mavi", "Grey Blue"],
+        "СИГНАЛНО ЧЕРВЕН": ["Sinyal Kırmızı", "Signal Red"],
+        "СИГНАЛНО ЧЕРВЕН МЕТАЛИК": ["Sinyal Kırmızı Metalik", "Signal Red Metallic"],
+        "СИН": ["Mavi", "Blue"],
+        "СИН, ДОП. МАСЛ. ЗЕЛЕН": ["Mavi, Ek Zeytin Yeşili", "Blue, Secondary Olive Green"],
+        "СИН И БЯЛ": ["Mavi ve Beyaz", "Blue and White"],
+        "СИН И ЖЪЛТ": ["Mavi ve Sarı", "Blue and Yellow"],
+        "СИН И ЗЕЛЕН": ["Mavi ve Yeşil", "Blue and Green"],
+        "СИН И СИВ": ["Mavi ve Gri", "Blue and Grey"],
+        "СИН И ЧЕРВЕН": ["Mavi ve Kırmızı", "Blue and Red"],
+        "СИН МЕТАЛИК": ["Mavi Metalik", "Blue Metallic"],
+        "СИН С ЖЪЛТА ЛЕНТА": ["Sarı Şeritli Mavi", "Blue with Yellow Stripe"],
+        "СИН-ЗЕЛЕН": ["Mavi - Yeşil", "Blue - Green"],
+        "СИНЬОЗЕЛЕН МЕТАЛИК": ["Mavi Yeşil Metalik", "Blue Green Metallic"],
+        "СЛ КОСТ/Т.КАФЯВ": ["Fildişi / Koyu Kahverengi", "Ivory / Dark Brown"],
+        "СЛОНОВА КОСТ": ["Fildişi", "Ivory"],
+        "СЛОНОВА КОСТ МЕТАЛИК": ["Fildişi Metalik", "Ivory Metallic"],
+        "СРЕБРИСТ": ["Gümüş", "Silver"],
+        "СРЕБРИСТ МЕТАЛИК": ["Gümüş Metalik", "Silver Metallic"],
+        "СТАРО ЗЛАТО": ["Eski Altın", "Antique Gold"],
+        "ТУРСКО СИН": ["Turkuaz", "Turquoise"],
+        "ТЪМНО БЕЖОВ": ["Koyu Bej", "Dark Beige"],
+        "ТЪМНО БЕЖОВ МЕТАЛИК": ["Koyu Bej Metalik", "Dark Beige Metallic"],
+        "ТЪМНО ВИОЛЕТОВ": ["Koyu Viyole", "Dark Violet"],
+        "ТЪМНО ЖЪЛТ": ["Koyu Sarı", "Dark Yellow"],
+        "ТЪМНО ЖЪЛТ И БЯЛ": ["Koyu Sarı ve Beyaz", "Dark Yellow and White"],
+        "ТЪМНО ЖЪЛТ МЕТАЛИК": ["Koyu Sarı Metalik", "Dark Yellow Metallic"],
+        "ТЪМНО ЗЕЛЕН": ["Koyu Yeşil", "Dark Green"],
+        "ТЪМНО ЗЕЛЕН И СВЕТЛО СИВ": ["Koyu Yeşil ve Açık Gri", "Dark Green and Light Grey"],
+        "ТЪМНО ЗЕЛЕН МЕТАЛИК": ["Koyu Yeşil Metalik", "Dark Green Metallic"],
+        "ТЪМНО КАФЯВ": ["Koyu Kahverengi", "Dark Brown"],
+        "ТЪМНО КАФЯВ МЕТАЛИК": ["Koyu Kahverengi Metalik", "Dark Brown Metallic"],
+        "ТЪМНО ЛИЛАВ": ["Koyu Lila", "Dark Lilac"],
+        "ТЪМНО РЕЗЕДА": ["Koyu Reseda", "Dark Reseda"],
+        "ТЪМНО РЕЗЕДА МЕТАЛИК": ["Koyu Reseda Metalik", "Dark Reseda Metallic"],
+        "ТЪМНО СИВ": ["Koyu Gri", "Dark Grey"],
+        "ТЪМНО СИВ МЕТАЛИК": ["Koyu Gri Metalik", "Dark Grey Metallic"],
+        "ТЪМНО СИН": ["Koyu Mavi", "Dark Blue"],
+        "ТЪМНО СИН МЕТАЛИК": ["Koyu Mavi Metalik", "Dark Blue Metallic"],
+        "ТЪМНО ЧЕРВЕН": ["Koyu Kırmızı", "Dark Red"],
+        "ТЪМНО ЧЕРВЕН МЕТАЛИК": ["Koyu Kırmızı Metalik", "Dark Red Metallic"],
+        "ТЮТЮНЕВ": ["Tütün", "Tobacco"],
+        "ХРОМОВО ЗЕЛЕН": ["Krom Yeşili", "Chrome Green"],
+        "ХРОМОВО ЗЕЛЕН МЕТАЛИК": ["Krom Yeşili Metalik", "Chrome Green Metallic"],
+        "ЧЕР И БЯЛ": ["Siyah ve Beyaz", "Black and White"],
+        "ЧЕРВЕН": ["Kırmızı", "Red"],
+        "ЧЕРВЕН - МАРОН МЕТАЛИК": ["Kırmızı - Maron Metalik", "Red - Maroon Metallic"],
+        "ЧЕРВЕН И БЯЛ": ["Kırmızı ve Beyaz", "Red and White"],
+        "ЧЕРВЕН И СИН": ["Kırmızı ve Mavi", "Red and Blue"],
+        "ЧЕРВЕН МЕТАЛИК": ["Kırmızı Metalik", "Red Metallic"],
+        "ЧЕРВЕН-ЖЪЛТ": ["Kırmızı - Sarı", "Red - Yellow"],
+        "ЧЕРВЕН,СИВ": ["Kırmızı, Gri", "Red, Grey"],
+        "ЧЕРЕН": ["Siyah", "Black"],
+        "ЧЕРЕН - ПЕРЛА": ["Siyah İnci", "Black Pearl"],
+        "ЧЕРЕН - ЧЕРВЕН": ["Siyah - Kırmızı", "Black - Red"],
+        "ЧЕРЕН МЕТАЛИК": ["Siyah Metalik", "Black Metallic"],
+        "ЧЕРЕН, СИВ": ["Siyah, Gri", "Black, Grey"],
+        "ЧЕРНО - БОРДО": ["Siyah - Bordo", "Black - Burgundy"],
+        "ШАМПАНСКО": ["Şampanya", "Champagne"],
+        "Лични нужди": ["Hususi (kişisel kullanım)", "Personal use"],
+        "Служебни нужди": ["Resmî kullanım", "Official use"],
+        "Таксиметрови услуги": ["Taksi hizmeti", "Taxi service"],
+        "Военен": ["Askeri", "Military"],
+        "Отдаване под наем": ["Kiralama", "Rental"],
+        "Учебни цели": ["Eğitim amaçlı", "Educational use"],
+        "Производствена дейност": ["Üretim faaliyeti", "Production activity"],
+        "Отдаване на лизинг": ["Leasing", "Leasing"],
+        "Превоз на опасни товари": ["Tehlikeli madde taşımacılığı", "Carriage of dangerous goods"],
+        "Специален режим на движение": ["Özel hareket rejimi", "Special traffic regime"],
+        "Участия в състезания": ["Yarışmalara katılım", "Racing events"],
+        "Куриерска дейност": ["Kurye faaliyeti", "Courier activity"],
+        "Бензин": ["Benzin", "Petrol"],
+        "Дизел": ["Dizel", "Diesel"],
+        "БЕНЗИН/ВТЕЧНЕН НЕФТЕН ГАЗ": ["Benzin/LPG", "Petrol/LPG"],
+        "БЕНЗИН/Е85": ["Benzin/E85", "Petrol/E85"],
+        "Електродвигател": ["Elektrik motoru", "Electric motor"],
+        "БИОГОРИВО": ["Biyoyakıt", "Biofuel"],
+        "ВОДОРОДНО ГОРИВО": ["Hidrojen yakıtı", "Hydrogen fuel"],
+        "ВТЕЧНЕН НЕФТЕН ГАЗ": ["LPG", "LPG"],
+        "ГАЗ": ["Gaz", "Gas"],
+        "ДИЗЕЛ/ЕЛЕКТРИЧЕСТВО": ["Dizel/Elektrik", "Diesel/Electric"],
+        "ДИЗЕЛ/ПРИРОДЕН ГАЗ": ["Dizel/Doğal gaz", "Diesel/Natural gas"],
+        "ПРИРОДЕН ГАЗ": ["Doğal gaz", "Natural gas"],
+        "БЕНЗИН/ГАЗ": ["Benzin/Gaz", "Petrol/Gas"],
+        "БЕНЗИН/ЕЛЕКТРИЧЕСТВО": ["Benzin/Elektrik", "Petrol/Electric"],
+        "Ван": ["Van", "Van"],
+        "Кабрио": ["Cabrio", "Convertible"],
+        "Катафалка": ["Cenaze aracı", "Hearse"],
+        "Комби": ["Station wagon", "Station wagon"],
+        "Купе": ["Coupé", "Coupé"],
+        "Лимузина": ["Limuzin", "Limousine"],
+        "Линейка": ["Ambulans", "Ambulance"],
+        "Миниван": ["Minivan", "Minivan"],
+        "Пикап": ["Pickup", "Pickup"],
+        "Седан": ["Sedan", "Sedan"],
+        "Хечбек": ["Hatchback", "Hatchback"],
+        "Лек автомобил до 120 Kw": ["120 kW'a kadar otomobil", "Car up to 120 kW"],
+        "Лек автомобил над 120 Kw": ["120 kW üzeri otomobil", "Car over 120 kW"],
+        "Микробуси и ЛТ автомобили до 3.5 тона": ["3.5 tona kadar minibüs ve hafif ticari araç", "Minibuses and light commercial vehicles up to 3.5 t"],
+        "Мотопеди, мотоциклети, АТВ": ["Moped, motosiklet, ATV", "Mopeds, motorcycles, ATVs"],
+        "Багажни и къмпинг ремаркета": ["Bagaj ve kamp römorkları", "Luggage and camping trailers"],
+        "Товарни автомобили до 3.5 - 20 тона": ["3.5 - 20 ton arası kamyon", "Trucks from 3.5 to 20 t"],
+        "Товарни автомобили над 20 тона": ["20 ton üzeri kamyon", "Trucks over 20 t"],
+        "Седлови влекач без прикач. у-ства": ["Bağlantı tertibatı olmayan çekici", "Tractor unit without coupling device"],
+        "Товарни ремаркета до 10 тона": ["10 tona kadar yük römorku", "Truck trailers up to 10 t"],
+        "Товарни ремаркета над 10 тона": ["10 ton üzeri yük römorku", "Truck trailers over 10 t"],
+        "Автобуси до 10 - 20 места": ["10 - 20 koltuklu otobüs", "Buses with 10 - 20 seats"],
+        "Автобуси над 20 - 40 места": ["20 - 40 koltuklu otobüs", "Buses with 20 - 40 seats"],
+        "Автобуси над 40 места": ["40 koltuk üzeri otobüs", "Buses over 40 seats"],
+        "Тролейбуси": ["Troleybüs", "Trolleybuses"],
+        "Вътрешно заводски транспорт": ["Fabrika içi taşıma", "In-plant transport"],
+        "Строителна и земеделска техн.": ["İnşaat ve tarım ekipmanı", "Construction and agricultural equipment"],
+        "ДА": ["Evet", "Yes"],
+        "НЕ": ["Hayır", "No"],
+        "1 месеца": ["1 Ay", "1 month"],
+        "2 месеца": ["2 Ay", "2 months"],
+        "3 месеца": ["3 Ay", "3 months"],
+        "15 дни": ["15 Gün", "15 days"],
+        // The wordings the live pages print that the 17.11.2026 capture did not
+        // have (reported from the kiosk): the vehicle lists were reworded, the
+        // campers and the three-wheelers joined them and "техн." is spelled
+        // out. The band rules and the word table cover a new combination of
+        // these words as well.
+        "Кемпери": ["Karavanlar", "Campers"],
+        "Кемпер": ["Karavan", "Camper"],
+        "Каравани": ["Karavanlar", "Caravans"],
+        "Къмпинг и багажни ремаркета": ["Kamp ve bagaj römorkları", "Camping and luggage trailers"],
+        "Къмпинг ремаркета": ["Kamp römorkları", "Camping trailers"],
+        "Багажни ремаркета": ["Bagaj römorkları", "Luggage trailers"],
+        "Багажни и къмпинг ремаркета": ["Bagaj ve kamp römorkları", "Luggage and camping trailers"],
+        "Строителна и земеделска техника": [
+          "İnşaat ve tarım ekipmanı",
+          "Construction and agricultural equipment"
+        ],
+        "Строителна и земеделска техн.": [
+          "İnşaat ve tarım ekipmanı",
+          "Construction and agricultural equipment"
+        ],
+        "Мотоциклети, мотопеди, АТВ, триколки до 350 куб.": [
+          "350 cm³'e kadar motosiklet, moped, ATV, üç tekerli",
+          "Motorcycles, mopeds, ATVs, tricycles up to 350 cm³"
+        ],
+        "Мотопеди, мотоциклети, АТВ, триколки до 350 куб.": [
+          "350 cm³'e kadar motosiklet, moped, ATV, üç tekerli",
+          "Motorcycles, mopeds, ATVs, tricycles up to 350 cm³"
+        ],
+        "Мотоциклети, мотопеди, АТВ, триколки над 350 куб.": [
+          "350 cm³ üzeri motosiklet, moped, ATV, üç tekerli",
+          "Motorcycles, mopeds, ATVs, tricycles over 350 cm³"
+        ],
+        "Мотоциклети, мотопеди, АТВ до 350 куб.": [
+          "350 cm³'e kadar motosiklet, moped, ATV",
+          "Motorcycles, mopeds, ATVs up to 350 cm³"
+        ],
+        "Мотопеди, мотоциклети, АТВ до 350 куб.": [
+          "350 cm³'e kadar motosiklet, moped, ATV",
+          "Motorcycles, mopeds, ATVs up to 350 cm³"
+        ],
+        // The vehicle kinds reworded: "техн." spelled out and the campers /
+        // three-wheelers added (see above).
+        "Микробуси и леки товарни автомобили до 3.5 тона": [
+          "3.5 tona kadar minibüs ve hafif ticari araç",
+          "Minibuses and light commercial vehicles up to 3.5 t"
+        ]
+      };
+
       // Built once: the folded portal word -> { tr, en, bg }.
       var autoOptionMap = null;
       var autoOptionLookup = function () {
         if (autoOptionMap) return autoOptionMap;
         autoOptionMap = {};
+        // The portal's own lists first: an exact entry always wins over the
+        // general word table.
+        Object.keys(AUTO_OPTION_EXACT).forEach(function (text) {
+          var key = autoFold(text);
+          if (!key) return;
+          var row = AUTO_OPTION_EXACT[text];
+          // Bulgarian is the portal's own language: an empty bg lets the
+          // caller keep the portal's own text (its casing included).
+          autoOptionMap[key] = { tr: row[0], en: row[1], bg: "" };
+        });
         AUTO_OPTION_ROWS.forEach(function (row) {
           var entry = { tr: row[2], en: row[3], bg: row[4] };
           for (var i = 0; i < 2; i += 1) {
@@ -4726,29 +5293,57 @@ export const OVERLAY_SCRIPT = String.raw`
         return joined && joined !== raw ? joined : "";
       };
       // The volume / tonnage / seats bands: "Леки автомобили до 1200 см3",
-      // "Леки автомобили от 1201 см3 до 1500 см3", "Товарни автомобили до 3.5 т",
-      // "Автобуси до 22 места". Turkish puts the number first ("1200 cm³'e kadar
-      // otomobil"), so these are built from the class, the numbers and the
-      // unit instead of translated word by word.
+      // "Леки автомобили от 1201 см3 до 1300 см3", "Товарни автомобили с
+      // товароносимост от 3.5 т. до 5 т.", "Мотоциклети, мотопеди до 350
+      // куб.см", "Автобуси над 20 места до 40 места" and "Леки автомобили над
+      // 7 места и автобуси до 20 места". Turkish puts the number first ("1200
+      // cm³'e kadar otomobil"), so these are built from the class, the numbers
+      // and the unit instead of translated word by word.
       var AUTO_BAND_CLASSES = [
         [/^(леки автомобили|леки автомобил|лек автомобил|леки автомобила|автомобили|автомобил|леки|лек)$/, { tr: "otomobil", en: "Passenger cars" }],
-        [/^(товарни автомобили|товарни автомобил|товарен автомобил|товарни|товарен|камиони|камион)$/, { tr: "kamyonet", en: "Trucks" }],
+        [
+          /^(товарни автомобили|товарни автомобил|товарен автомобил|товарни|товарен|камиони|камион)$/,
+          {
+            tr: "kamyonet",
+            en: "Trucks",
+            trPayload: "taşıma kapasiteli kamyonet",
+            enPayload: "Trucks with payload"
+          }
+        ],
         [/^(автобуси|автобус)$/, { tr: "otobüs", en: "Buses" }],
         [/^(микробуси|микробус)$/, { tr: "minibüs", en: "Minibuses" }],
         [/^(мотоциклети|мотоциклет)$/, { tr: "motosiklet", en: "Motorcycles" }],
         [/^(мотопеди|мотопед)$/, { tr: "moped", en: "Mopeds" }],
+        /* The live pages list the three-wheelers, the ATVs and the campers
+           beside the motorcycles: "Мотоциклети, мотопеди, АТВ, триколки до 350
+           куб." (the compound class is split at the commas and every part is
+           named here). */
+        [/^(атв|atv)$/, { tr: "ATV", en: "ATV" }],
+        [/^(триколки|триколка)$/, { tr: "üç tekerli", en: "Tricycles" }],
+        [/^(кемпери|кемпер|каравани|каравана)$/, { tr: "karavan", en: "Campers" }],
         [/^(ремаркета|ремарке)$/, { tr: "römork", en: "Trailers" }],
+        [/^(багажни ремаркета|багажно ремарке)$/, { tr: "bagaj römorku", en: "Luggage trailers" }],
+        [/^(къмпинг ремаркета|къмпинг ремарке)$/, { tr: "kamp römorku", en: "Camping trailers" }],
+        [/^(строителна и земеделска техника|строителна и земеделска техн|строителна техника)$/, { tr: "inşaat ve tarım ekipmanı", en: "Construction and agricultural equipment" }],
         [/^(трактори|трактор)$/, { tr: "traktör", en: "Tractors" }]
       ];
       var AUTO_BAND_UNITS = [
-        [/^(см3|cm3|куб ?см)$/, { tr: "cm³", en: "cm³", trUp: "cm³'e" }],
+        [/^(см3|cm3|куб ?см|куб)$/, { tr: "cm³", en: "cm³", trUp: "cm³'e" }],
         [/^(kw|кв)$/, { tr: "kW", en: "kW", trUp: "kW'a" }],
         [/^(т|тона)$/, { tr: "ton", en: "t", trUp: "tona" }],
         [/^(кг|kg)$/, { tr: "kg", en: "kg", trUp: "kg'a" }],
         [/^(места|място|пътници)$/, { tr: "koltuk", en: "seats", trUp: "koltuğa" }]
       ];
+      var autoLowerFirst = function (text) {
+        var value = String(text || "");
+        if (!value) return value;
+        var first = value.charAt(0);
+        return first === first.toLowerCase() ? value : first.toLowerCase() + value.slice(1);
+      };
       // Folded the band's own way: numbers keep their decimal point ("3.5 т")
-      // and a "³" becomes "3", which autoFold would both break apart.
+      // and a "³" becomes "3", which autoFold would both break apart. Every
+      // spelling of "куб.см" ("куб. см.", "куб см", "куб.см3") folds onto the
+      // one unit token "см3".
       var autoBandFold = function (raw) {
         var text = String(raw == null ? "" : raw).toLowerCase();
         try {
@@ -4758,6 +5353,7 @@ export const OVERLAY_SCRIPT = String.raw`
           .replace(/\u0307/g, "")
           .replace(/\u0131/g, "i")
           .replace(/\u00b3/g, "3")
+          .replace(/куб\.?\s*см\.?(?:3)?/g, "см3")
           .replace(/\s+/g, " ")
           .trim();
       };
@@ -4767,6 +5363,45 @@ export const OVERLAY_SCRIPT = String.raw`
           if (AUTO_BAND_CLASSES[i][0].test(folded)) return AUTO_BAND_CLASSES[i][1];
         }
         return null;
+      };
+      // A class printed with a qualifier ("Товарни автомобили с товароносимост
+      // до 1.5 т.") still names the class at its start: the longest matching
+      // leading run of words is the class.
+      var autoBandClassPart = function (text) {
+        var folded = autoFold(text);
+        if (!folded) return null;
+        var direct = autoBandClass(folded);
+        if (direct) return direct;
+        var words = folded.split(" ");
+        for (var n = words.length - 1; n >= 1; n -= 1) {
+          var hit = autoBandClass(words.slice(0, n).join(" "));
+          if (hit) return hit;
+        }
+        return null;
+      };
+      // The class words of one band, in the wizard's language: a compound
+      // class ("Мотоциклети, мотопеди") reads every comma-separated part, and
+      // "с товароносимост" turns the class into the payload wording ("Trucks
+      // with payload" / "taşıma kapasiteli kamyonet").
+      var autoBandNames = function (classText, lang, payload) {
+        if (!classText) return "";
+        var parts = String(classText).split(",");
+        var names = [];
+        for (var i = 0; i < parts.length; i += 1) {
+          var part = parts[i].trim();
+          if (!part) continue;
+          var cls = autoBandClassPart(part);
+          if (!cls) return "";
+          var name = lang === "tr" ? cls.tr : cls.en;
+          if (payload && lang === "tr" && cls.trPayload) name = cls.trPayload;
+          if (payload && lang !== "tr" && cls.enPayload) name = cls.enPayload;
+          if (!name) return "";
+          // "ATV" stays "ATV": only a name that is not all caps is lowered to
+          // read inside the list ("Motorcycles, mopeds, ATV").
+          if (names.length && lang !== "tr" && name !== name.toUpperCase()) name = autoLowerFirst(name);
+          names.push(name);
+        }
+        return names.join(", ");
       };
       var autoBandUnit = function (text) {
         var folded = autoFold(text);
@@ -4779,16 +5414,37 @@ export const OVERLAY_SCRIPT = String.raw`
       var autoBandText = function (raw, lang) {
         if (lang === "bg") return "";
         var text = autoBandFold(raw);
+        // Two bands in one option ("Леки автомобили над 7 места и автобуси до
+        // 20 места"): each half is translated on its own and joined again.
+        var andParts = text.split(/\s+и\s+/);
+        if (andParts.length > 1) {
+          var joinedParts = [];
+          var allBands = true;
+          for (var a = 0; a < andParts.length; a += 1) {
+            var one = autoBandText(andParts[a], lang);
+            if (!one) {
+              allBands = false;
+              break;
+            }
+            if (a > 0 && lang !== "tr") one = autoLowerFirst(one);
+            joinedParts.push(one);
+          }
+          if (allBands && joinedParts.length) {
+            return joinedParts.join(lang === "tr" ? " ve " : " and ");
+          }
+        }
         var m = /^(.*?)\s*(от|до|над|под)\s+([0-9]+(?:[.,][0-9]+)?)\s*([^\s]+)?(?:\s+(?:до|и)\s+([0-9]+(?:[.,][0-9]+)?)\s*([^\s]+)?)?$/.exec(text);
         if (!m) return "";
-        var cls = m[1] ? autoBandClass(m[1]) : { tr: "", en: "" };
-        if (!cls) return "";
+        var classText = m[1] || "";
+        var name = classText
+          ? autoBandNames(classText, lang, /товароносимост/.test(autoBandFold(classText)))
+          : "";
+        if (classText && !name) return "";
         var num1 = m[3];
         var unit1 = autoBandUnit(m[4]) || autoBandUnit(m[6]);
         var num2 = m[5] || "";
         var unit2 = autoBandUnit(m[6]) || unit1;
         if (!unit1) return "";
-        var name = (lang === "tr" ? cls.tr : cls.en) || "";
         var out = "";
         if (m[2] === "от") {
           if (num2) {
@@ -4801,7 +5457,15 @@ export const OVERLAY_SCRIPT = String.raw`
               : "from " + num1 + " " + unit1.en;
           }
         } else if (m[2] === "над") {
-          out = lang === "tr" ? num1 + " " + unit1.tr + " üzeri" : "over " + num1 + " " + unit1.en;
+          if (num2) {
+            // "Автобуси над 20 места до 40 места": a lower and an upper bound
+            // in one option - neither may be dropped.
+            out = lang === "tr"
+              ? num1 + " " + unit1.tr + " üzeri " + num2 + " " + (unit2.trUp || unit2.tr) + " kadar"
+              : "over " + num1 + " " + unit1.en + " up to " + num2 + " " + unit2.en;
+          } else {
+            out = lang === "tr" ? num1 + " " + unit1.tr + " üzeri" : "over " + num1 + " " + unit1.en;
+          }
         } else if (m[2] === "под") {
           out = lang === "tr" ? num1 + " " + unit1.tr + " altı" : "under " + num1 + " " + unit1.en;
         } else {
@@ -5062,8 +5726,17 @@ export const OVERLAY_SCRIPT = String.raw`
       // remote controls is left exactly as the portal shows it, and the key
       // counts ("Бр. оригинални ключове", "Бр. ключове дубликати") are office
       // answers set by autoForceKeys. The worker's own overlay (and the fill
-      // pass) still handles them.
-      var AUTO_SKIP_KEYS = { alarm: 1, immobilizer: 1 };
+      // pass) still handles them. The starting minute beside the start date is
+      // dropped too: the portal already holds a minute (02/00) and the kiosk
+      // neither asks nor needs it - the starting hour is its own card
+      // (startHour, "Starting time (hours)").
+      //
+      // The payload ("Товароносимост = F.1 - G (кг)", vehicle.payload) is an
+      // office figure the customer never reads off the windscreen: the card is
+      // not drawn and the portal's field is left as it is. The ГГО Бонус box
+      // (border.IsBorderPromo) is sold with every policy: it is not asked
+      // either, and applyGgoBonus keeps it ticked.
+      var AUTO_SKIP_KEYS = { alarm: 1, immobilizer: 1, startMinute: 1, payload: 1, ggoBonus: 1 };
       var AUTO_SKIP_WORDS = /дистанционни|дистанционно|remote|kumanda/;
       var AUTO_KEYS_WORDS = /оригиналн[\u0400-\u04ffa-z]*\s*ключ|original\s*keys?|orijinal\s*anahtar|дубликат|duplicate\s*keys?|kopya\s*anahtar|yedek\s*anahtar|originalkeys?|duplicatekeys?|keycount|keynumber|keyqty|\bkeys?\b/;
       var autoSkipControl = function (el) {
@@ -5295,6 +5968,9 @@ export const OVERLAY_SCRIPT = String.raw`
         var key = "";
         try { key = autoFieldKeyFor(el); } catch (e) {}
         if (AUTO_DATE_KEYS[key]) return true;
+        // The starting hour (and minute) are never a date, even when the
+        // portal prints the start date's words beside them.
+        if (key === "startHour" || key === "startMinute") return false;
         var name = "";
         try { name = String(el.name || el.id || el.getAttribute("name") || "").toLowerCase(); } catch (e) {}
         if (/contract\.?(begin|end)|contractbegin|contractend|startdate|enddate|registrationdate|dknvalidity/.test(name)) {
@@ -5609,6 +6285,183 @@ export const OVERLAY_SCRIPT = String.raw`
         }
       };
 
+      // --- The moment the policy starts -----------------------------------
+      // The policy page asks for the start date, its hour and its minute. The
+      // portal opens on its own moment (today, 00:xx); the customer standing at
+      // the kiosk needs the cover to start an hour from now: the NEXT WHOLE
+      // HOUR (now + 1 h). When that hour is on the next day (an insurance made
+      // at 23:45 starts at 00 tomorrow) the date rolls over with it, so the
+      // start is never in the past. The customer's own pick is never undone; a
+      // date or hour they pick that would start in the past is moved to that
+      // next whole hour instead, and the date with it when the hour alone
+      // cannot save it.
+      var autoPad2Number = function (value) {
+        var n = Math.floor(Number(value));
+        if (!isFinite(n) || n < 0) n = 0;
+        return (n < 10 ? "0" : "") + n;
+      };
+      var autoStartControls = function () {
+        var out = { date: null, hour: null, minute: null };
+        var controls = autoControls();
+        for (var i = 0; i < controls.length; i += 1) {
+          var key = "";
+          try { key = autoFieldKeyFor(controls[i]); } catch (e) { key = ""; }
+          if (key === "startDate" && !out.date) out.date = controls[i];
+          if (key === "startHour" && !out.hour) out.hour = controls[i];
+          if (key === "startMinute" && !out.minute) out.minute = controls[i];
+        }
+        return out;
+      };
+      // The hour / minute a select shows, as a number (-1 when nothing is
+      // chosen): the portal prints them as "00".."23" and "00".."59".
+      var autoSelectNumber = function (el) {
+        if (!el || !el.options) return -1;
+        var opt = el.options[Number(el.selectedIndex)];
+        if (!opt) return -1;
+        var text = String((opt && (opt.text || opt.value)) || "").trim();
+        var value = String(opt && opt.value != null ? opt.value : "").trim();
+        var hit = /^(\d{1,2})/.exec(text) || /^(\d{1,2})/.exec(value);
+        return hit ? Number(hit[1]) : -1;
+      };
+      // Picks the option a number stands for ("00".."23"). A pick the wizard
+      // made on its own (markEdited) is the customer's answer from then on: the
+      // default pass never touches it again.
+      var autoPickNumberOption = function (el, number, markEdited) {
+        if (!el || !el.options) return false;
+        var wanted = autoPad2Number(number);
+        var bare = String(Number(wanted));
+        var list = el.options;
+        for (var i = 0; i < list.length; i += 1) {
+          var opt = list[i];
+          var text = String((opt && (opt.text || opt.value)) || "").replace(/\s+/g, " ").trim();
+          var value = String(opt && opt.value != null ? opt.value : "").trim();
+          if (text !== wanted && value !== wanted && text !== bare && value !== bare) continue;
+          if (Number(el.selectedIndex) === i) return true;
+          try { el.selectedIndex = i; } catch (e) { return false; }
+          notify(el);
+          if (markEdited) {
+            try { el.setAttribute("data-insurance-worker-edited", "1"); } catch (e) {}
+          }
+          return true;
+        }
+        return false;
+      };
+      // Now, and the next whole hour it starts from.
+      var autoNextHour = function () {
+        var now = new Date();
+        var next = new Date(now.getTime() + 60 * 60 * 1000);
+        return {
+          now: now,
+          hour: next.getHours(),
+          dateIso: dateIsoFromDate(next),
+          todayIso: dateIsoFromDate(now)
+        };
+      };
+      // The default: the next whole hour, and the date rolled over when that
+      // hour is on the next day. Only the portal's own values are replaced.
+      var autoApplyStartMoment = function () {
+        var ctl = autoStartControls();
+        if (!ctl.hour && !ctl.date) return;
+        var at = autoNextHour();
+        if (ctl.hour && !workerOwns(ctl.hour)) autoPickNumberOption(ctl.hour, at.hour, false);
+        if (ctl.date && at.dateIso !== at.todayIso && !workerOwns(ctl.date)) {
+          var current = dateIsoFromValue(ctl.date.value);
+          // Once per page: a portal that redraws its own day back must not be
+          // fought in a loop.
+          if ((!current || current === at.todayIso) && state.startRolledIso !== at.dateIso) {
+            state.startRolledIso = at.dateIso;
+            autoPushValue(ctl.date, formatPortalDate(ctl.date, at.dateIso), true);
+            try { ctl.date.setAttribute("data-insurance-worker-edited", "1"); } catch (e) {}
+          }
+        }
+      };
+      // The customer just picked the date or the hour: a start in the past is
+      // moved to the next whole hour (and the date with it when that hour is on
+      // the next day) - the portal would refuse it otherwise.
+      var autoNudgeStartMoment = function (source) {
+        var key = "";
+        try { key = autoFieldKeyFor(source); } catch (e) { key = ""; }
+        if (key !== "startDate" && key !== "startHour") return;
+        var ctl = autoStartControls();
+        var at = autoNextHour();
+        var iso = dateIsoFromValue(ctl.date ? ctl.date.value : "") || at.todayIso;
+        var hour = autoSelectNumber(ctl.hour);
+        if (hour < 0) hour = at.hour;
+        var minute = autoSelectNumber(ctl.minute);
+        if (minute < 0) minute = 0;
+        var year = Number(iso.slice(0, 4));
+        var month = Number(iso.slice(5, 7)) - 1;
+        var day = Number(iso.slice(8, 10));
+        var chosen = new Date(year, month, day, hour, minute, 0, 0);
+        if (isNaN(chosen.getTime()) || chosen.getTime() >= at.now.getTime()) return;
+        if (ctl.hour) autoPickNumberOption(ctl.hour, at.hour, true);
+        var after = autoSelectNumber(ctl.minute);
+        if (after < 0) after = 0;
+        var sameDay = new Date(year, month, day, at.hour, after, 0, 0);
+        if (sameDay.getTime() >= at.now.getTime()) return;
+        if (ctl.date) {
+          autoPushValue(ctl.date, formatPortalDate(ctl.date, at.dateIso), true);
+          try { ctl.date.setAttribute("data-insurance-worker-edited", "1"); } catch (e) {}
+        }
+      };
+
+      // The period (border.ValidityMonths) is a short fixed list - 1 month,
+      // 3 months, 15 days - that the customer picks in ONE tap: a row of big
+      // buttons under the card's label instead of a dropdown to open first
+      // (autoBuildCard draws the row, autoSyncCard keeps it in step with the
+      // portal's select). The 2-month cover stays dropped (autoSelectOptions).
+      var autoChoiceButtons = function (card) {
+        if (!card || !card.choiceBox) return;
+        var portal = card.el;
+        var options = autoSelectOptions(portal);
+        var sig = options
+          .map(function (entry) { return entry.index + ":" + entry.text; })
+          .join("|");
+        if (sig !== card.choicesSig) {
+          card.choicesSig = sig;
+          card.choiceBox.textContent = "";
+          card.choices = [];
+          options.forEach(function (entry) {
+            var label = autoOptionTextFor(portal, entry.text) || entry.text;
+            var btn = autoEl("button", "auto-option-btn", label);
+            btn.type = "button";
+            btn.addEventListener("click", function () {
+              var before = Number(portal.selectedIndex);
+              try { portal.selectedIndex = entry.index; } catch (e) {}
+              if (Number(portal.selectedIndex) !== before) {
+                // The portal's own validation and postbacks run on the change,
+                // exactly as for a pick made in the portal page itself.
+                notify(portal);
+                try { portal.setAttribute("data-insurance-worker-edited", "1"); } catch (e) {}
+                queueRemember(portal, true);
+                flushRemembered();
+              }
+              autoSyncCard(card);
+              if (__autonomousRefresh) __autonomousRefresh();
+              setTimeout(function () {
+                if (__autonomousRefresh) __autonomousRefresh();
+              }, 400);
+              setTimeout(function () {
+                if (__autonomousRefresh) __autonomousRefresh();
+              }, 1200);
+            });
+            card.choiceBox.appendChild(btn);
+            card.choices.push({ index: entry.index, node: btn });
+          });
+          if (!options.length) {
+            card.choiceBox.appendChild(autoEl("div", "auto-hint", autoText("noOptions")));
+          }
+        }
+        var current = Number(portal.selectedIndex);
+        for (var i = 0; i < card.choices.length; i += 1) {
+          var on = card.choices[i].index === current;
+          if (card.choices[i].node.classList) {
+            card.choices[i].node.classList.toggle("selected", on);
+          }
+          card.choices[i].node.setAttribute("aria-pressed", on ? "true" : "false");
+        }
+      };
+
       var autoBuildCard = function (portal) {
         var tag = String(portal.tagName || "").toUpperCase();
         var type = String(portal.type || "text").toLowerCase();
@@ -5624,7 +6477,7 @@ export const OVERLAY_SCRIPT = String.raw`
           var text =
             portal.id === "__insurance_nonturk__"
               ? autoText("nonTurk")
-              : autoFieldLabelFor(portal);
+              : autoCheckText(portal);
           row.appendChild(box);
           row.appendChild(autoEl("span", "auto-check-text", text));
           box.addEventListener("change", function () {
@@ -5655,6 +6508,17 @@ export const OVERLAY_SCRIPT = String.raw`
         wrap.appendChild(autoEl("div", "auto-card-label", autoFieldLabelFor(portal)));
 
         if (tag === "SELECT") {
+          var selectKey = "";
+          try { selectKey = autoFieldKeyFor(portal); } catch (e) { selectKey = ""; }
+          if (selectKey === "duration") {
+            // The period is a row of buttons (autoChoiceButtons), not a picker.
+            card.kind = "choices";
+            card.choicesSig = null;
+            card.choices = [];
+            card.choiceBox = autoEl("div", "auto-options");
+            wrap.appendChild(card.choiceBox);
+            return card;
+          }
           card.kind = "select";
           var pick = autoEl("button", "auto-pick");
           pick.type = "button";
@@ -5688,6 +6552,9 @@ export const OVERLAY_SCRIPT = String.raw`
         input.addEventListener("blur", function () {
           autoPushValue(portal, input.value, true);
           autoSetCardPaused(card, false);
+          // A start date the customer typed that would put the policy in the
+          // past is moved to the next whole hour (see autoNudgeStartMoment).
+          autoNudgeStartMoment(portal);
           // Still empty after leaving it: the pulse comes back; a value typed
           // in stops it.
           autoSyncCard(card);
@@ -5731,6 +6598,72 @@ export const OVERLAY_SCRIPT = String.raw`
           return "";
         }
       };
+      // The period list (border.ValidityMonths). The office does not sell a
+      // 2-month border policy: that option is never offered on the kiosk, so it
+      // is left out of the picker - and a portal select that opens on it is
+      // moved to the first period the kiosk does offer, in the kiosk's own order
+      // (15 days, see autoAvoidDroppedPeriod).
+      var AUTO_DROPPED_PERIOD = /^2\s*(месец|месеца|месеци|ay|ayi|aylik|month|months)(?![\u0400-\u04ffa-z0-9])/;
+      var autoDroppedOption = function (portal, text) {
+        var key = "";
+        try { key = autoFieldKeyFor(portal); } catch (e) { key = ""; }
+        if (key !== "duration") return false;
+        return AUTO_DROPPED_PERIOD.test(autoFold(text));
+      };
+      // The order the kiosk offers the periods in, whatever order the portal
+      // prints them in ("1 месеца | 2 месеца | 3 месеца | 15 дни"): 15 days
+      // first, then 1 month, then 3 months. A wording the table does not name
+      // keeps the portal's own order, after those three. The rank is only used
+      // for the period list - every other select keeps the portal's order.
+      var AUTO_PERIOD_ORDER = [
+        /^15\s*(?:дни|дена|ден|gun|gün|day|days)(?![\u0400-\u04ffa-z0-9])/,
+        /^1\s*(?:месец|месеца|месеци|ay|ayi|aylik|month|months)(?![\u0400-\u04ffa-z0-9])/,
+        /^3\s*(?:месец|месеца|месеци|ay|ayi|aylik|month|months)(?![\u0400-\u04ffa-z0-9])/,
+      ];
+      var autoPeriodRank = function (portal, text) {
+        var folded = autoFold(text);
+        for (var i = 0; i < AUTO_PERIOD_ORDER.length; i += 1) {
+          if (AUTO_PERIOD_ORDER[i].test(folded)) return i + 1;
+        }
+        return AUTO_PERIOD_ORDER.length + 1;
+      };
+      var autoIsPeriodList = function (portal) {
+        var key = "";
+        try { key = autoFieldKeyFor(portal); } catch (e) { key = ""; }
+        return key === "duration";
+      };
+      var autoAvoidDroppedPeriod = function () {
+        var nodes = document.querySelectorAll ? document.querySelectorAll("select") : [];
+        for (var i = 0; i < nodes.length; i += 1) {
+          var el = nodes[i];
+          if (!el || el.disabled || !visible(el)) continue;
+          var key = "";
+          try { key = autoFieldKeyFor(el); } catch (e) { key = ""; }
+          if (key !== "duration") continue;
+          var list = el.options || [];
+          var opt = list[Number(el.selectedIndex)];
+          var text = String((opt && (opt.text || opt.value)) || "").replace(/\s+/g, " ").trim();
+          if (!autoDroppedOption(el, text)) continue;
+          // The first period the kiosk DOES offer, in the kiosk's own order
+          // (15 days first) - not the portal's first one.
+          var best = -1;
+          var bestRank = 0;
+          for (var o = 0; o < list.length; o += 1) {
+            var other = list[o];
+            var otherText = String((other && (other.text || other.value)) || "").replace(/\s+/g, " ").trim();
+            if (!otherText || autoDroppedOption(el, otherText)) continue;
+            if (EMPTY_VALUES.indexOf(norm(other.value)) !== -1 && bareChoiceText(otherText) === "") continue;
+            var rank = autoPeriodRank(el, otherText);
+            if (best < 0 || rank < bestRank) {
+              best = o;
+              bestRank = rank;
+            }
+          }
+          if (best < 0) continue;
+          try { el.selectedIndex = best; } catch (e2) { continue; }
+          notify(el);
+        }
+      };
       var autoSelectOptions = function (portal) {
         var out = [];
         var list = portal && portal.options ? portal.options : [];
@@ -5739,9 +6672,24 @@ export const OVERLAY_SCRIPT = String.raw`
           var text = String((opt && (opt.text || opt.value)) || "").replace(/\s+/g, " ").trim();
           var value = String(opt && opt.value != null ? opt.value : "");
           if (!text) continue;
+          if (autoDroppedOption(portal, text)) continue;
           if (EMPTY_VALUES.indexOf(norm(value)) !== -1 && bareChoiceText(text) === "") continue;
           if (EMPTY_VALUES.indexOf(norm(text)) !== -1 && bareChoiceText(text) === "") continue;
           out.push({ index: i, text: text });
+        }
+        // The period buttons read 15 days, 1 month, 3 months - the kiosk's own
+        // order, never the portal's ("1 месеца | 3 месеца | 15 дни"). The
+        // portal's own option index stays with each entry, so a pick still
+        // selects the right option of the real select.
+        if (out.length > 1 && autoIsPeriodList(portal)) {
+          var ranked = out.map(function (entry, at) {
+            return { entry: entry, at: at, rank: autoPeriodRank(portal, entry.text) };
+          });
+          ranked.sort(function (a, b) {
+            if (a.rank !== b.rank) return a.rank - b.rank;
+            return a.at - b.at;
+          });
+          out = ranked.map(function (item) { return item.entry; });
         }
         return out;
       };
@@ -5751,6 +6699,25 @@ export const OVERLAY_SCRIPT = String.raw`
           if (card.ourInput) card.ourInput.checked = portal.checked === true;
           if (card.node && card.node.classList && portal.checked === true) {
             card.node.classList.remove("auto-missing");
+          }
+          return;
+        }
+        if (card.kind === "choices") {
+          autoChoiceButtons(card);
+          var choice = selectedOption(portal);
+          var choiceEmpty = !choice || fieldIsEmpty(portal);
+          var hasChoiceOptions = autoSelectOptions(portal).length > 0;
+          // A list that has not been filled in (or an empty required one)
+          // pulses its buttons, exactly like an empty picker does.
+          var choiceAwaiting = autoAwaitingCard(portal, choiceEmpty || !hasChoiceOptions);
+          if (card.node && card.node.classList) {
+            card.node.classList.toggle("auto-awaiting", Boolean(choiceAwaiting));
+            if (card.node.classList.contains("auto-missing") && !autoControlEmpty(portal)) {
+              card.node.classList.remove("auto-missing");
+            }
+          }
+          if (card.node && typeof card.node.setAttribute === "function") {
+            card.node.setAttribute("aria-busy", choiceAwaiting ? "true" : "false");
           }
           return;
         }
@@ -5953,6 +6920,9 @@ export const OVERLAY_SCRIPT = String.raw`
           try { portal.setAttribute("data-insurance-worker-edited", "1"); } catch (e) {}
           queueRemember(portal, true);
           flushRemembered();
+          // A start hour the customer picked that would put the policy in the
+          // past is moved to the next whole hour (see autoNudgeStartMoment).
+          autoNudgeStartMoment(portal);
         };
         var renderList = function () {
           listBox.textContent = "";
@@ -6098,6 +7068,9 @@ export const OVERLAY_SCRIPT = String.raw`
           var text = clear ? "" : formatPortalDate(portal, iso);
           autoPushValue(portal, text, true);
           if (input) input.value = text;
+          // A day picked in the calendar that would start the policy in the
+          // past is moved to the next whole hour (see autoNudgeStartMoment).
+          autoNudgeStartMoment(portal);
           autoClosePicker();
           if (__autonomousRefresh) __autonomousRefresh();
           setTimeout(function () {
@@ -6237,9 +7210,42 @@ export const OVERLAY_SCRIPT = String.raw`
           })
           .join("~");
       };
-      var autoRenderFields = function () {
+      // The order of the cards. The policy page prints its start date, the
+      // period and the starting hour one after another, so the date and its
+      // hour used to be separated by the Duration picker. The hour is drawn
+      // right beside its date, and the period goes last - the bottom of the
+      // page, as a row of buttons (autoChoiceButtons).
+      var autoOrderControls = function (controls) {
+        var list = controls.slice();
+        var keyOf = function (el) {
+          try { return autoFieldKeyFor(el); } catch (e) { return ""; }
+        };
+        var dateAt = -1;
+        var hourAt = -1;
+        for (var i = 0; i < list.length; i += 1) {
+          var k = keyOf(list[i]);
+          if (k === "startDate" && dateAt < 0) dateAt = i;
+          if (k === "startHour" && hourAt < 0) hourAt = i;
+        }
+        if (dateAt >= 0 && hourAt >= 0 && hourAt !== dateAt + 1) {
+          var hour = list.splice(hourAt, 1)[0];
+          if (hourAt < dateAt) dateAt -= 1;
+          list.splice(dateAt + 1, 0, hour);
+        }
+        var out = [];
+        var tail = [];
+        for (var j = 0; j < list.length; j += 1) {
+          if (keyOf(list[j]) === "duration") tail.push(list[j]);
+          else out.push(list[j]);
+        }
+        return out.concat(tail);
+      };
+      var autoRenderFields = function (controls) {
         if (!autoFieldsBox) return false;
-        var controls = autoControls();
+        // The refresh hands over the controls it already read (see autoRefresh):
+        // scanning the whole portal page again for the same list was wasted
+        // work on every sync.
+        if (!controls) controls = autoOrderControls(autoControls());
         var sig = autoFieldSignature(controls);
         if (sig === autoSignature) {
           for (var i = 0; i < autoCards.length; i += 1) autoSyncCard(autoCards[i]);
@@ -6452,14 +7458,27 @@ export const OVERLAY_SCRIPT = String.raw`
       // While the portal's own postback/navigation runs, the old page is about
       // to be replaced: a dark veil on our shell (plus the dark view background
       // and the preload cover on the new page) keeps the real page from ever
-      // showing between two steps.
-      var autoShowNavVeil = function () {
+      // showing between two steps. The veil normally comes off after a few
+      // seconds (a click that did nothing must not leave it up for ever); a
+      // save that is really issuing keeps it up far longer (see the Next step
+      // button - the portal takes its time to issue the policy and draw the
+      // two PDFs).
+      var AUTO_NAV_VEIL_MS = 3000;
+      var AUTO_ISSUE_VEIL_MS = 20000;
+      var autoNavVeilTimer = null;
+      var autoShowNavVeil = function (holdMs) {
         if (autoShell) autoShell.classList.add("auto-nav-busy");
-        setTimeout(function () {
-          if (autoShell) autoShell.classList.remove("auto-nav-busy");
-        }, 3000);
+        if (autoNavVeilTimer) clearTimeout(autoNavVeilTimer);
+        autoNavVeilTimer = setTimeout(function () {
+          autoNavVeilTimer = null;
+          autoHideNavVeil();
+        }, Number(holdMs) > 0 ? Number(holdMs) : AUTO_NAV_VEIL_MS);
       };
       var autoHideNavVeil = function () {
+        if (autoNavVeilTimer) {
+          clearTimeout(autoNavVeilTimer);
+          autoNavVeilTimer = null;
+        }
         if (autoShell && autoShell.classList) autoShell.classList.remove("auto-nav-busy");
       };
       // The wizard's page scrolls as a whole (see .auto-scroll): a new screen
@@ -6497,6 +7516,32 @@ export const OVERLAY_SCRIPT = String.raw`
         autoScroll.id = "autoScroll";
         autoPage = autoScroll;
         autoShell.appendChild(autoScroll);
+        // The border pulses of the cards still waiting for a value pause while
+        // the customer scrolls the page (see .auto-scrolling in AUTO_CSS): the
+        // scroll is the first thing a customer does on a freshly drawn form, and
+        // a repaint per waiting card on every frame is what made it stutter. The
+        // class comes off a moment after the scrolling stops, so the pulse is
+        // back as soon as the page is still.
+        var autoScrollIdle = null;
+        if (autoScroll.addEventListener) {
+          autoScroll.addEventListener(
+            "scroll",
+            function () {
+              if (!autoShell || !autoShell.classList) return;
+              if (!autoShell.classList.contains("auto-scrolling")) {
+                autoShell.classList.add("auto-scrolling");
+              }
+              if (autoScrollIdle) clearTimeout(autoScrollIdle);
+              autoScrollIdle = setTimeout(function () {
+                autoScrollIdle = null;
+                if (autoShell && autoShell.classList) {
+                  autoShell.classList.remove("auto-scrolling");
+                }
+              }, 200);
+            },
+            { passive: true }
+          );
+        }
 
         var top = autoEl("div", "auto-top");
         autoTopStep = autoEl("div", "auto-step", "");
@@ -6723,20 +7768,46 @@ export const OVERLAY_SCRIPT = String.raw`
           if (autoIssueBtn.textSpan) {
             autoIssueBtn.textSpan.textContent = autoText("saving");
           }
-          autoShowNavVeil();
+          // The portal is issuing the policy: its answer IS the saved page, so
+          // the veil and the disabled button stay up until that page arrives (a
+          // new document runs this script afresh, so this timer never fires for
+          // a save that worked). It used to come off after a couple of seconds
+          // and show the old form again with the button live - the customer,
+          // seeing the same step back, tapped save once more and the portal had
+          // to start the whole issuance again, which is what made the wait
+          // after the last step feel endless. A save the portal ignored is
+          // released after AUTO_ISSUE_VEIL_MS so the customer can try again.
+          autoShowNavVeil(AUTO_ISSUE_VEIL_MS);
+          // The veil says what the wait is: the portal is issuing the policy.
+          if (autoBusyText) autoBusyText.textContent = autoText("issuing");
           clickEl(target);
           setTimeout(function () {
+            // Released (or the page never moved): the customer may try again.
+            if (!autoBusy) return;
             autoBusy = false;
             state.navBusy = false;
             autoIssueBtn.disabled = false;
             if (autoIssueBtn.textSpan) {
               autoIssueBtn.textSpan.textContent = autoText("nextStep");
             }
+            autoHideNavVeil();
             if (__autonomousRefresh) __autonomousRefresh();
-          }, 2500);
+          }, AUTO_ISSUE_VEIL_MS);
         });
 
         shadow.appendChild(autoShell);
+        // The preload's first-paint cover (renderer/bulinsViewPreload.js) has
+        // done its job now that the opaque shell is up. Left in the page its
+        // spinner kept animating behind the wizard for the rest of the visit -
+        // a repaint of the page on every frame, which also showed up as a
+        // stuttering scroll on the form. The next portal page gets its own
+        // fresh cover from the preload.
+        try {
+          var autoCover = document.getElementById
+            ? document.getElementById("__insurance_auto_cover__")
+            : null;
+          if (autoCover && autoCover.style) autoCover.style.display = "none";
+        } catch (e) {}
       };
       // The wizard must never die silently and leave an empty screen behind: a
       // failure is drawn (and reported to the app's error list) instead.
@@ -6763,7 +7834,7 @@ export const OVERLAY_SCRIPT = String.raw`
       var autoSyncLabels = function () {
         if (autoBrandNode) autoBrandNode.textContent = autoText("brand");
         if (autoPrepText) autoPrepText.textContent = autoText("preparing");
-        if (autoBusyText) autoBusyText.textContent = autoText("loading");
+        if (autoBusyText) autoBusyText.textContent = autoText(autoBusy ? "issuing" : "loading");
         if (autoCancelText) autoCancelText.textContent = autoText("cancel");
         if (autoConfirmTitle) autoConfirmTitle.textContent = autoText("cancelTitle");
         if (autoConfirmHint) autoConfirmHint.textContent = autoText("cancelHint");
@@ -6788,10 +7859,18 @@ export const OVERLAY_SCRIPT = String.raw`
       var autoRefreshing = false;
       var autoRefresh = function () {
         if (!autoShell || autoRefreshing) return;
+        // A later injection (dom-ready, did-finish-load, a side pass) replaced
+        // the shell this run drew - its leftover timers (syncAll at 500 / 1500
+        // ms, the fill retries, the settle veil) must not keep working on a
+        // shell that is no longer on the page: reading every control and
+        // rebuilding the cards for a removed shell was wasted work at the very
+        // moment the customer is on the new one.
+        if (autoShell.parentNode == null) return;
         var issued = PAYLOAD.issued === true;
         var login = false;
         var langStage = false;
         var countryStage = false;
+        var waiting = false;
         try {
           ["back", "bar", "cancelScan", "nav", "completeBanner"].forEach(function (id) {
             var node = shadow.getElementById ? shadow.getElementById(id) : null;
@@ -6814,25 +7893,75 @@ export const OVERLAY_SCRIPT = String.raw`
           // screens between the reading screen and the form. A page that stays
           // control-less for a few seconds shows its cards (the empty hint)
           // instead, so a visit can never hide behind the spinner for ever.
-          var waiting = PAYLOAD.ready !== true && !issued && !login;
+          waiting = PAYLOAD.ready !== true && !issued && !login;
+          var settling = false;
           if (!waiting && !issued && !login && !langStage && !countryStage) {
             var hasControls = false;
             try { hasControls = autoControls().length > 0; } catch (e) { hasControls = true; }
             if (!hasControls) {
               if (!state.noControlsSince) state.noControlsSince = Date.now();
-              waiting = Date.now() - state.noControlsSince < 4000;
+              waiting = Date.now() - state.noControlsSince < AUTO_NO_CONTROLS_MS;
             } else {
               state.noControlsSince = 0;
+              // The page is ready, but the wizard is still dressing it (the fill
+              // pass, its retries, the passes right after the load). The veil
+              // stays a moment longer, so the customer is handed a form that is
+              // already still instead of one still being worked on (see
+              // autoSettling).
+              settling = autoSettling();
             }
           } else if (issued || login || langStage || countryStage) {
             state.noControlsSince = 0;
           }
           if (autoShell && autoShell.classList) {
             autoShell.classList.toggle("auto-waiting", waiting);
+            autoShell.classList.toggle("auto-settling", settling);
           }
           // The same words as the preload's first-paint cover while a page is
-          // preparing; "Loading…" while a step's postback runs.
-          if (autoBusyText) autoBusyText.textContent = autoText(waiting ? "preparing" : "loading");
+          // preparing; "Loading…" while a step's postback runs and "Issuing…"
+          // while the portal is saving the policy.
+          if (autoBusyText) {
+            autoBusyText.textContent = autoText(
+              waiting || settling ? "preparing" : autoBusy ? "issuing" : "loading"
+            );
+          }
+          // The settle veil comes off by itself when its window ends (a fill
+          // that finishes refreshes anyway - see runFill).
+          if (settling) {
+            if (!autoSettleTimer) {
+              autoSettleTimer = setTimeout(function () {
+                autoSettleTimer = null;
+                if (autoRefresh) autoRefresh();
+              }, 250);
+            }
+          } else if (autoSettleTimer) {
+            clearTimeout(autoSettleTimer);
+            autoSettleTimer = null;
+          }
+          // The control-less page's veil is a grace window, not a wait for
+          // something else to happen: the portal draws no new nodes on such a
+          // page and the fill pass has nothing to type there, so a re-check has
+          // to be scheduled for the moment the window ends (see
+          // AUTO_NO_CONTROLS_MS). Without it the veil stayed up for ever and the
+          // kiosk never showed that page's own save step (its "Запиши" button is
+          // a submit control, so it is not a field and the page counts as
+          // control-less). A page that is not ready yet needs no timer: its
+          // did-finish-load pass injects the script again.
+          var waitLeft = 0;
+          if (waiting && PAYLOAD.ready === true && state.noControlsSince) {
+            waitLeft = Math.max(0, AUTO_NO_CONTROLS_MS - (Date.now() - state.noControlsSince));
+          }
+          if (waitLeft > 0) {
+            if (!autoWaitTimer) {
+              autoWaitTimer = setTimeout(function () {
+                autoWaitTimer = null;
+                if (autoRefresh) autoRefresh();
+              }, waitLeft + 50);
+            }
+          } else if (autoWaitTimer) {
+            clearTimeout(autoWaitTimer);
+            autoWaitTimer = null;
+          }
           if (autoTopStep) {
             autoTopStep.textContent = issued
               ? autoText("savedTitle")
@@ -6909,6 +8038,30 @@ export const OVERLAY_SCRIPT = String.raw`
           autoUpdateNav();
           return;
         }
+        // The portal answered the save with an error of its own instead of the
+        // saved page: the veil is released at once, so the customer sees the
+        // error and can correct the step (see the Next step button).
+        if (autoBusy && portalHasError()) {
+          autoBusy = false;
+          state.navBusy = false;
+          if (autoIssueBtn) {
+            autoIssueBtn.disabled = false;
+            if (autoIssueBtn.textSpan) {
+              autoIssueBtn.textSpan.textContent = autoText("nextStep");
+            }
+          }
+          autoHideNavVeil();
+        }
+        // A document that has not finished loading is drawing nothing yet: the
+        // finished page injects this script again (did-finish-load) and rebuilds
+        // the shell, so every card built here would be thrown away a moment
+        // later. Building them was a good share of the work that ran while the
+        // page was still loading (and it slowed the page down further). The
+        // veil is already up; the ready pass draws the form.
+        if (waiting && PAYLOAD.ready !== true) {
+          autoUpdateNav();
+          return;
+        }
         try {
           if (PAYLOAD.ready === true) autoApplyCountry();
           // The alarm and the immobilizer are always "Да" on the kiosk; the
@@ -6917,13 +8070,31 @@ export const OVERLAY_SCRIPT = String.raw`
           // The key counts: 2 original keys, duplicates left empty (0 when the
           // portal requires them). Hidden cards too - see autoForceKeys.
           if (PAYLOAD.ready === true) autoForceKeys();
+          // The period list never offers the 2-month cover, and the policy
+          // starts at the next whole hour (the date rolling over with it when
+          // that hour is on the next day) - see autoApplyStartMoment.
+          if (PAYLOAD.ready === true) autoAvoidDroppedPeriod();
+          if (PAYLOAD.ready === true) autoApplyStartMoment();
           // The visit's values are typed into the portal BEFORE the cards are
           // drawn: the first paint of a step already holds them, and a
           // same-document step swap (a changed control signature) is filled the
           // same way - no empty -> value flash. A fill that is already on its
           // retry cycle (state.fillTimer) is left to its retries, so a value
           // that can never be typed cannot start a fresh pass on every sync.
-          var stepChanged = Boolean(autoFieldsBox) && autoFieldSignature() !== autoSignature;
+          // The page's controls are read once per refresh. The same scan used to
+          // run three times over the portal page (the step signature, the card
+          // order, the signature again), and every control it visits is asked
+          // for its box and its label - a lot of layout work at the very moment
+          // the form is filling and being scrolled. The signature is taken from
+          // the same (ordered) list the cards are drawn from, so a step whose
+          // cards merely moved (the start hour beside its date, the period at
+          // the bottom) is no longer mistaken for a new step, which restarted a
+          // fresh fill pass on every sync.
+          var autoControlsNow = autoFieldsBox
+            ? autoOrderControls(autoControls())
+            : null;
+          var stepChanged =
+            Boolean(autoControlsNow) && autoFieldSignature(autoControlsNow) !== autoSignature;
           if (
             PAYLOAD.ready === true &&
             (PAYLOAD.fill || PAYLOAD.scan) &&
@@ -6940,7 +8111,7 @@ export const OVERLAY_SCRIPT = String.raw`
               autoRefreshing = false;
             }
           }
-          var rebuilt = autoRenderFields();
+          var rebuilt = autoRenderFields(autoControlsNow);
           if (rebuilt) {
             // A new step (or a redrawn one): the old required message belongs
             // to the old cards, and the page starts at its top again (the
@@ -6962,7 +8133,9 @@ export const OVERLAY_SCRIPT = String.raw`
           }
           // A same-document postback (an UpdatePanel step) swaps the fields in
           // place: the veil comes off once the new cards carry their values.
-          if ((rebuilt || !state.navBusy) && !autoAnythingAwaiting()) autoHideNavVeil();
+          // A save that is on its way keeps its veil up until the portal's page
+          // arrives (see the Next step button).
+          if (!autoBusy && (rebuilt || !state.navBusy) && !autoAnythingAwaiting()) autoHideNavVeil();
         } catch (err) {
           autoShowError(err);
         }

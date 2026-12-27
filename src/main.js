@@ -84,6 +84,13 @@ import {
   saveAdminSettings,
 } from "./adminSettings.js";
 import {
+  blancStackPath,
+  loadBlancStack,
+  saveBlancStack,
+  setBlancStackRange,
+  advanceBlancStack,
+} from "./blancStack.js";
+import {
   AutonomousCredentialStore,
   AUTONOMOUS_CREDENTIALS_FILE,
 } from "./autonomousCredentials.js";
@@ -2172,6 +2179,10 @@ function EnqueueWalkInPrints(jobs, watch) {
 function CountWalkInPrint(watch) {
   if (watch !== DesktopPdfWatch || watch.mode !== "walkin") return;
   watch.printedCount += 1;
+  // Both copies have settled (printed, skipped or failed): the kiosk's Done
+  // screen turns from "being printed" into the thank-you screen (see
+  // NotifyAutonomousPrintSettled).
+  if (watch.printedCount >= 2) NotifyAutonomousPrintSettled(watch.visitId || "");
   // A flow watch is kept until the form takes it over: it still holds the
   // values read out of the PDFs, which the form needs when it loads. The same
   // goes for a form's own watch lent to a visit ("Bulins →").
@@ -2181,6 +2192,29 @@ function CountWalkInPrint(watch) {
     watch.flow !== true
   ) {
     StopDesktopPdfWatch();
+  }
+}
+
+// The kiosk's Done screen waits for the visit's two paper copies before it shows
+// the "insurance issued, thank you" screen: the last copy to settle is reported
+// to the kiosk window and remembered here, so a screen that opens after the
+// paper was already printed is not left waiting for a message that has come and
+// gone (the kiosk asks for it once - AutonomousPrintState).
+let autonomousPrintSettled = { visitId: "", at: 0 };
+
+function NotifyAutonomousPrintSettled(visitId) {
+  const id = String(visitId || "");
+  if (!id) return;
+  autonomousPrintSettled = { visitId: id, at: Date.now() };
+  const kiosk = ActiveAutonomousWindow();
+  if (!kiosk) return;
+  try {
+    kiosk.webContents.send("AutonomousPrintSettled", {
+      visitId: id,
+      at: autonomousPrintSettled.at,
+    });
+  } catch (err) {
+    console.error("[Autonomous] Could not report the finished prints:", err);
   }
 }
 
@@ -3308,6 +3342,27 @@ const SetupAutonomous = () => {
     if (!fromKiosk && !fromView) return { ok: false };
     return CancelAutonomousFlow();
   });
+  // Has this kiosk visit's paper come out yet? The kiosk's Done screen is the
+  // thank-you one only once both copies have settled: it asks once when the
+  // screen opens (the printing usually finishes before the visit closes, and
+  // the message has already been sent then) and listens for
+  // AutonomousPrintSettled for the rest.
+  ipcMain.handle("AutonomousPrintState", (event, visitId) => {
+    const kiosk = ActiveAutonomousWindow();
+    if (!kiosk || event.sender !== kiosk.webContents) return { settled: false };
+    const id = String(visitId || "");
+    if (!id) return { settled: false };
+    const watch = DesktopPdfWatch;
+    if (
+      watch &&
+      watch.mode === "walkin" &&
+      watch.visitId === id &&
+      watch.printedCount >= 2
+    ) {
+      return { settled: true };
+    }
+    return { settled: autonomousPrintSettled.visitId === id };
+  });
 
   try {
     screen.on("display-added", () => {
@@ -3377,6 +3432,115 @@ const SetupAdminSettings = () => {
       `[AdminSettings] skip printing: ${adminSettings.skipPrinting ? "on" : "off"}.`
     );
     return { ok: true, ...state };
+  });
+};
+
+// ---------------------------------------------------------------------------
+// The blancs loaded in the kiosk's printer (Settings tab, admins only)
+// ---------------------------------------------------------------------------
+// The kiosk's printer is loaded with pre-numbered blank policy forms (blancs).
+// The admin types the starting and the ending number of that stack in the
+// Settings tab; the stack lives in userData/blanc-stack.json (see
+// ./blancStack.js). The pointer starts at the lowest number (the top sheet) and
+// moves one number forward for every kiosk policy that is saved
+// (BlancStackAdvance, called by renderer/AddInsurance for the kiosk's own
+// hand-off only), so the kiosk's form always offers the sheet that is on top.
+// The renderer mirrors the answer in localStorage (renderer/common.js,
+// getBlancStack) because the form page reads the next blanc synchronously when
+// it loads - before anything could be awaited.
+let blancStack = { start: 0, end: 0, next: 0 };
+
+const BlancStackFile = () => blancStackPath(app.getPath("userData"));
+
+const BlancStackSnapshot = () => ({
+  start: blancStack.start || 0,
+  end: blancStack.end || 0,
+  next: blancStack.next || 0,
+});
+
+// The next number the stack hands out: 0 when nothing is loaded or the stack is
+// used up (the pointer then sits past the last number).
+const BlancStackNext = () =>
+  blancStack.start &&
+  blancStack.end &&
+  blancStack.next >= blancStack.start &&
+  blancStack.next <= blancStack.end
+    ? blancStack.next
+    : 0;
+
+const PersistBlancStack = () => {
+  blancStack = saveBlancStack(BlancStackFile(), blancStack);
+};
+
+// A small, bounded log of what the stack handed out: the one question a "the
+// form showed the wrong blanc" report asks (see docs/blanc-stack.md). Same file
+// layout as the scan log.
+const BLANC_LOG_MAX_BYTES = 256 * 1024;
+function LogBlanc(message) {
+  console.log(`[BlancStack] ${message}`);
+  try {
+    const dir = path.join(app.getPath("userData"), "logs");
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, "blanc-stack.log");
+    try {
+      if (fs.statSync(file).size > BLANC_LOG_MAX_BYTES) fs.writeFileSync(file, "");
+    } catch {
+      // First write, or a file another process removed.
+    }
+    fs.appendFileSync(file, `${new Date().toISOString()} ${message}\n`, "utf8");
+  } catch (err) {
+    // Logging must never break the stack.
+  }
+}
+
+const SetupBlancStack = () => {
+  blancStack = loadBlancStack(BlancStackFile());
+
+  ipcMain.handle("BlancStackGet", () => BlancStackSnapshot());
+  // The Settings tab's two numbers: the range of the blancs loaded in the
+  // printer. (0, 0) clears the stack. A range that does not make sense is
+  // refused and the old stack stays; loading the same range again keeps the
+  // pointer where it is, so re-saving the card never hands out a blanc twice.
+  ipcMain.handle("BlancStackSet", (event, start, end) => {
+    if (!win || win.isDestroyed() || event.sender !== win.webContents) {
+      return { ok: false, error: "Unauthorized.", ...BlancStackSnapshot() };
+    }
+    const next = setBlancStackRange(blancStack, start, end);
+    if (!next) {
+      return {
+        ok: false,
+        error: "Enter the starting and the ending number of the blancs.",
+        ...BlancStackSnapshot(),
+      };
+    }
+    blancStack = next;
+    PersistBlancStack();
+    const state = BlancStackSnapshot();
+    BroadcastToWindows("BlancStackChanged", state);
+    LogBlanc(
+      blancStack.start
+        ? `loaded ${blancStack.start}-${blancStack.end}, ` +
+            `next ${BlancStackNext() || "none"}.`
+        : "cleared."
+    );
+    return { ok: true, ...state };
+  });
+  // One blanc is used up: the kiosk's policy it was issued on is finished, so
+  // the stack moves one number forward (the next sheet in the printer). Called
+  // by renderer/AddInsurance for the kiosk's own hand-off only, right after the
+  // policy was saved.
+  ipcMain.handle("BlancStackAdvance", (event) => {
+    if (!win || win.isDestroyed() || event.sender !== win.webContents) {
+      return { ok: false, error: "Unauthorized.", ...BlancStackSnapshot() };
+    }
+    const used = BlancStackNext();
+    blancStack = advanceBlancStack(blancStack);
+    if (used) {
+      PersistBlancStack();
+      BroadcastToWindows("BlancStackChanged", BlancStackSnapshot());
+      LogBlanc(`blanc ${used} used; next ${BlancStackNext() || "none"}.`);
+    }
+    return { ok: true, ...BlancStackSnapshot() };
   });
 };
 
@@ -4113,7 +4277,43 @@ const SetupScans = () => {
     scanWatcher = new ScanWatcher({
       dir: path.join(desktop, "Scans"),
       outFile: null,
-      ignore: (file, signature) => scanLifecycle.items.has(scanIdentity(file, signature)),
+      // A scan already handled is never read again - but a picture somebody
+      // discarded may be scanned again.
+      //
+      // An issued policy's record (and a save still being cleaned up) blocks
+      // the read outright: the same paper must never be issued twice.
+      //
+      // A dismissed picture - a worker threw the scan away, or the kiosk
+      // customer cancelled - stays in Scans, and its marker keeps the app's own
+      // STARTUP pass from opening that old file again. A picture the scanner
+      // puts in the folder now is a new scan, even when it is the very same
+      // document scanned again: the identical file has the identical identity
+      // (name, size, time), so the old marker matched it and the scan was
+      // dropped in silence - the kiosk showed "Scanning now", nothing was read
+      // and the invitation came back for ever (scans.log: "scanning started"
+      // with no "read started" after a cancel). So the marker is dropped and
+      // the paper is read.
+      ignore: (file, signature, options = {}) => {
+        const id = scanIdentity(file, signature);
+        const row = scanLifecycle.items.get(id);
+        if (!row) return false;
+        const name = path.basename(file);
+        if (row.state !== "dismissed") {
+          LogScan(`"${name}" was already handled (${row.state}); not read again.`);
+          return true;
+        }
+        if (options.startup === true) {
+          LogScan(`"${name}" was dismissed; not opened again by the startup pass.`);
+          return true;
+        }
+        try {
+          scanLifecycle.forget(id);
+        } catch (err) {
+          LogScan(`could not clear the dismissal of "${name}": ${String((err && err.message) || err)}`);
+        }
+        LogScan(`"${name}" was dismissed earlier; scanned again, so it is read.`);
+        return false;
+      },
       // A scan made moments before the app finished starting is still opened;
       // anything older is treated as an old file.
       startupGraceMs: 2 * 60 * 1000,
@@ -4368,6 +4568,7 @@ app.whenReady().then(() => {
   SetupBulins();
   SetupScans();
   SetupAdminSettings();
+  SetupBlancStack();
   SetupAutonomous();
   Menu.setApplicationMenu(null);
   SetupAutoUpdater();

@@ -346,9 +346,35 @@ export class BulinsController {
     // preparing screen flickered a few times while a slow page loaded (see
     // overlayRefreshAllowed).
     this.pageLoaded = false;
+    // When the page that is loading now was asked for: the navigation's own
+    // start (a link/postback in the portal, or open()) and the last page start
+    // that was logged. Every portal page logs how long the portal took to
+    // answer (dom-ready, did-finish-load) into network.log, so a slow step -
+    // the policy page's save, which issues the policy and its two PDFs on
+    // Bulins' server - can be told from a slow app (see logPageTiming).
+    this.pageAskAt = 0;
+    this.pageNavAt = 0;
+    this.pagePrevDoneAt = 0;
     // How many times this visit opened the border form after an automatic
     // login (see openAutonomousForm): a bounded count, never a redirect loop.
     this.autonomousFormNav = 0;
+  }
+
+  // One line in the app's network log for a portal page's own timings: when the
+  // document began (did-navigate), when it was parsed (dom-ready) and when it
+  // was complete (did-finish-load), plus the time since the previous page was
+  // complete. The kiosk's "Preparing…" screen stays up for exactly that time,
+  // so a long wait can be pinned on the portal's own answer (its step being
+  // saved, the policy and its two PDFs being drawn) instead of the app.
+  logPageTiming(stage, detail) {
+    const now = Date.now();
+    const since = (at) => (at ? ` +${now - at} ms` : " +? ms");
+    const base = this.pagePrevDoneAt || this.pageAskAt;
+    this.log(
+      "[Bulins]",
+      `${stage}${detail ? ` (${detail})` : ""}:${since(this.pageNavAt)} after the document began,` +
+        `${since(base)} after the previous page was complete.`
+    );
   }
 
   getState() {
@@ -1357,6 +1383,7 @@ export class BulinsController {
       "[Bulins]",
       `autonomous visit: opening the border form from ${current || "the portal menu"}.`
     );
+    this.pageAskAt = Date.now();
     wc.loadURL(BULINS_START_URL).catch((err) => {
       console.error("[Bulins] failed to open the portal form:", err);
       this.noteError(
@@ -1774,6 +1801,11 @@ export class BulinsController {
       // The document is complete: the side overlay passes (a price, the error
       // list, the saved page) may touch it again (see overlayRefreshAllowed).
       this.pageLoaded = true;
+      // How long the portal took to deliver the page: its own answer time is
+      // what the kiosk's "Preparing…" screen covers, so a slow step can be
+      // told from a slow app (see logPageTiming).
+      this.logPageTiming("page complete", wc.getURL());
+      this.pagePrevDoneAt = Date.now();
       // A page finished: the load watchdog of an autonomous visit is done.
       if (this.loadWatch) {
         clearTimeout(this.loadWatch);
@@ -1797,6 +1829,7 @@ export class BulinsController {
       // did-finish-load instead of rebuilding the wizard mid-load (see
       // overlayRefreshAllowed).
       this.pageLoaded = false;
+      this.logPageTiming("page parsed", wc.getURL());
       // Belt-and-braces: make sure the bar exists even on pages that never
       // report did-finish-load with a usable document. The values are typed
       // only once the document is complete (see did-finish-load), and so are
@@ -1806,6 +1839,7 @@ export class BulinsController {
     wc.on("did-navigate", (_event, url) => {
       // A navigation committed: its document is loading until did-finish-load.
       this.pageLoaded = false;
+      this.pageNavAt = Date.now();
       if (isBulinsPageUrl(url)) this.lastPageUrl = url;
       // The save confirmation is a navigation of its own: detect it before the
       // page finishes loading, so the Desktop watch starts before the two
@@ -1814,6 +1848,7 @@ export class BulinsController {
       this.handleLoginState(url);
       void this.keepLoginCookies();
       this.log("[Bulins]", `navigated to ${url}`);
+      this.logPageTiming("document began", url);
     });
     wc.on("console-message", (_event, level, message, line, sourceId) => {
       // Only the portal's own error text is interesting; the full console is
@@ -2074,6 +2109,7 @@ export class BulinsController {
         BULINS_FORM_URL_PATTERN.test(this.lastPageUrl))
         ? this.lastPageUrl
         : BULINS_START_URL;
+    this.pageAskAt = Date.now();
     view.webContents.loadURL(targetUrl).catch((err) => {
       console.error("[Bulins] failed to open the portal page:", err);
       this.noteError(

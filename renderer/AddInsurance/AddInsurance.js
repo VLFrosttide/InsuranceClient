@@ -504,6 +504,13 @@ let pdfWatchReady = false;
 let pdfConflict = false;
 let confirmedPlate = Boolean(BulinsPrefill?.portalRecord?.CarNumber);
 
+// The hand-off the autonomous kiosk writes (renderer/Autonomous/Autonomous.js
+// marks it `autonomous: true`): this page is saving the policy the kiosk just
+// issued. Only that policy uses the blancs loaded in the printer's stack (see
+// docs/blanc-stack.md) - a worker's own walk-in, a dashboard-completed walk-in,
+// an email policy and a broker request never touch the stack.
+const KioskVisit = Boolean(BulinsPrefill && BulinsPrefill.autonomous === true);
+
 // Today's date as YYYY-MM-DD in local time — the value format expected by
 // <input type="date">. Built from local components (not toISOString) so the
 // day never shifts around midnight.
@@ -1610,6 +1617,57 @@ function autoFillNumberIfFits(id, value) {
     return false;
   }
   return autoFillNumber(id, value);
+}
+
+// ---------------------------------------------------------------------------
+// The blancs loaded in the kiosk's printer (Settings tab)
+// ---------------------------------------------------------------------------
+// The kiosk's printer is loaded with pre-numbered blank policy forms (blancs),
+// lowest number on top. The admin types the starting and the ending number in
+// the Settings tab; common.js mirrors the stack (and the next number to use) in
+// localStorage, so the next blanc goes into the blanc-number box the moment this
+// form loads - the kiosk's policy is saved without a worker to type it. Only the
+// kiosk's own visit takes it (`KioskVisit`): a worker's walk-in, an email policy
+// and a broker request carry their own blanc and never touch the stack. Only an
+// empty box is filled (the portal's or a PDF's number always stays), and the
+// value counts as the form's own so a number the portal or a PDF brings later
+// still replaces it (autoFillNumber).
+function prefillBlancFromStack() {
+  if (!KioskVisit) return false;
+  const input = document.getElementById("BlancNumberInput");
+  if (!input) return false;
+  if (String(input.value || "").trim()) return false;
+  if (typeof nextBlancNumber !== "function") return false;
+  const next = nextBlancNumber();
+  if (!next) return false;
+  if (!autoFillNumber("BlancNumberInput", String(next))) return false;
+  logNumbers(`the blanc number ${next} came from the printer's stack`);
+  if (!blankNumberLooksRight(String(next))) {
+    // The stack is typed in the Settings tab as plain numbers; a number that is
+    // not a six-digit blanc will be refused on save, so it is written down.
+    logNumbers(`the printer's blanc ${next} does not look like a blanc number`);
+  }
+  scheduleDraftSave();
+  return true;
+}
+
+// One blanc is used up: the kiosk's policy is finished (the save reached the
+// server, or the outbox holds it and will deliver it), so the printer's stack
+// moves one number forward - the next sheet on top. A rejected save never gets
+// here, so a policy that was not saved keeps its blanc. The main process owns
+// the stack and the mirror the next form reads; a failure is logged and never
+// stops the save.
+async function markPrinterBlancUsed() {
+  if (!KioskVisit) return;
+  if (!window.bridge || typeof window.bridge.BlancStackAdvance !== "function") {
+    return;
+  }
+  try {
+    const state = await window.bridge.BlancStackAdvance();
+    if (state && typeof state === "object") setBlancStack(state);
+  } catch (err) {
+    console.warn("[BlancStack] Could not move the blanc stack on:", err);
+  }
 }
 
 // Trim all whitespace the moment a value is pasted into the car / policy /
@@ -5223,6 +5281,9 @@ function clearForm() {
   // The email (if any) may have just been completed; reload the matching
   // pricing and recalculate the default price.
   loadPolicyPricing();
+  // A cleared kiosk form starts with the next blanc from the printer's stack
+  // again (the stack only moves when a policy is really saved).
+  prefillBlancFromStack();
 }
 
 async function goBack() {
@@ -5622,6 +5683,13 @@ InsuranceForm.addEventListener("submit", async function (e) {
       // Only a policy the server has acknowledged may be announced as saved.
       const savedNow = !queued;
       const result = outcome.result || {};
+
+      // The policy is finished - saved, or queued in the outbox and delivered
+      // later. The kiosk's policy was printed on one blanc of the stack, so the
+      // stack moves one number forward for the next customer; a save that was
+      // rejected threw above and never gets here, so its blanc stays next. A
+      // worker's own policy carries its own blanc and leaves the stack alone.
+      await markPrinterBlancUsed();
 
       // The insurance is saved even when the return email fails (the server
       // sends it after committing), so report that failure separately.
@@ -6382,6 +6450,11 @@ if (ScanId) {
 // to the portal again instead of being taken for the form's starting value.
 restoreFormDraft();
 pruneFormDrafts();
+// The blancs loaded in the kiosk's printer (Settings tab): the next one goes
+// into the still-empty blanc-number box of the kiosk's own visit, so its
+// auto-save has the blanc without a worker to type it. A portal or PDF number
+// that is already there stays, and a worker's policy never takes one.
+prefillBlancFromStack();
 if (FormDraftKey) {
   InsuranceForm.addEventListener("input", scheduleDraftSave);
   InsuranceForm.addEventListener("change", scheduleDraftSave);

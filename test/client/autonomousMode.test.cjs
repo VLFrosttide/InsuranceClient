@@ -850,6 +850,86 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     ok(KIOSK_JS.includes("handleBulinsClosed("), "the portal's close is handled");
   });
 
+  await check("the kiosk thanks the customer once the policy is printed, then shows the landing page", () => {
+    // The Done screen no longer says "being printed" and disappears: it waits
+    // for the policy's two paper copies (main reports them), turns into the
+    // "insurance issued, thank you" screen and lingers 4 s before the landing
+    // page - where the next customer picks a language and a country.
+    ok(
+      KIOSK_JS.includes('doneTitle: "Insurance issued"') &&
+        KIOSK_JS.includes('doneTitle: "Poliçeniz düzenlendi"') &&
+        KIOSK_JS.includes('doneTitle: "Полицата е издадена"'),
+      "the issued title is in all three languages"
+    );
+    ok(
+      KIOSK_JS.includes('doneHint: "Thank you! Your policy has been printed. Please take your documents."') &&
+        KIOSK_JS.includes('doneHint: "Teşekkür ederiz! Poliçeniz yazdırıldı. Lütfen belgelerinizi alın."') &&
+        KIOSK_JS.includes('doneHint: "Благодарим ви! Полицата ви е отпечатана. Моля, вземете документите си."'),
+      "the thank-you words are in all three languages"
+    );
+    ok(
+      KIOSK_JS.includes('donePrintingHint: "Your policy is being printed. Please take your documents."') &&
+        KIOSK_JS.includes('donePrintingHint: "Poliçeniz yazdırılıyor. Lütfen belgelerinizi alın."') &&
+        KIOSK_JS.includes('donePrintingHint: "Полицата ви се отпечатва. Моля, вземете документите си."'),
+      "the screen says the documents are being printed until they are out"
+    );
+    ok(
+      KIOSK_JS.includes("const RESET_TIMEOUTS = { done: 4000, error: 14000 }"),
+      "the thank-you screen lingers 4 seconds"
+    );
+    ok(
+      KIOSK_JS.includes("const PRINT_SETTLE_TIMEOUT_MS = 25000") &&
+        KIOSK_JS.includes("printWaitTimer = setTimeout(() => {") &&
+        KIOSK_JS.includes("finishDoneScreen();"),
+      "a print that never reports back releases the screen instead of pinning the kiosk"
+    );
+    const setState = KIOSK_JS.slice(
+      KIOSK_JS.indexOf("function setState(state, title, hint)"),
+      KIOSK_JS.indexOf("function armPrintWait()")
+    );
+    ok(
+      setState.includes('kioskText("donePrintingHint")') &&
+        setState.includes('kioskText(skipPrint ? "doneHintNoPrint" : "doneHint")'),
+      "the screen speaks the printing words first, the thank-you ones once printed"
+    );
+    ok(
+      /target === "done"\s*\?\s*\(donePrinted \? RESET_TIMEOUTS\.done : 0\)/.test(setState) &&
+        setState.includes("RESET_TIMEOUTS[target]"),
+      "the 4 s countdown starts with the thank-you screen, not with the printing one"
+    );
+    const print = KIOSK_JS.slice(
+      KIOSK_JS.indexOf("function armPrintWait()"),
+      KIOSK_JS.indexOf("function newVisitId()")
+    );
+    ok(
+      print.includes("bridge.AutonomousPrintState(doneVisitId)") &&
+        print.includes("if (doneVisitId && id && id !== doneVisitId) return;"),
+      "main is asked whether the paper is out, and a report for another visit is ignored"
+    );
+    ok(
+      KIOSK_JS.includes('bridge.OnAutonomousPrintSettled((info) => handlePrintSettled(info))'),
+      "the print report from main is listened for"
+    );
+    ok(
+      KIOSK_JS.includes('doneVisitId = String(context.visitId || "");') &&
+        KIOSK_JS.includes("setState(\"start\");"),
+      "the screen remembers the visit it waits for and the landing page comes after it"
+    );
+    ok(
+      MAIN.includes('if (watch.printedCount >= 2) NotifyAutonomousPrintSettled(watch.visitId || "")') &&
+        MAIN.includes("function NotifyAutonomousPrintSettled(visitId)") &&
+        MAIN.includes('kiosk.webContents.send("AutonomousPrintSettled"') &&
+        MAIN.includes('ipcMain.handle("AutonomousPrintState"'),
+      "main reports the visit's two paper copies settled and answers the kiosk's question"
+    );
+    ok(
+      PRELOAD.includes('ipcRenderer.on("AutonomousPrintSettled", listener)') &&
+        PRELOAD.includes("AutonomousPrintState: (visitId) =>") &&
+        PRELOAD.includes("OnAutonomousPrintSettled: (callback) =>"),
+      "the bridge carries the report and the question"
+    );
+  });
+
   await check("the reading screen shows the document being read, not a bare spinner", () => {
     const section = KIOSK_HTML.slice(
       KIOSK_HTML.indexOf('id="ProcessingScreen"'),
@@ -1136,6 +1216,55 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
       "a new step starts at the top of the page"
     );
   });
+  await check("scrolling the freshly loaded form does not fight the pulses or the page cover", async () => {
+    // Right after the kiosk form loads, dozens of cards can still be waiting for
+    // a value and pulse their border. Animating a soft ring (box-shadow) for
+    // each of them had to be re-rasterized on every frame, and the preload's
+    // preparing cover (with its own spinner) stayed in the page behind the
+    // shell - so the scroll stuttered. The pulse is a border colour only, it
+    // pauses while the page is being scrolled, and the cover is hidden.
+    ok(
+      FIELDS.includes('"@keyframes auto-await-border{0%,100%{border-color:#3f5578;}"') &&
+        FIELDS.includes('"50%{border-color:#4f8cff;}}"') &&
+        !/@keyframes auto-await-border\{[^"]*box-shadow/.test(FIELDS),
+      "the awaiting pulse animates a border colour only, never a shadow ring"
+    );
+    ok(
+      FIELDS.includes(".auto-shell.auto-scrolling .auto-card.auto-awaiting .auto-input,") &&
+        FIELDS.includes("animation-play-state:paused;}"),
+      "the pulses pause while the page scrolls"
+    );
+
+    const page = fakePage();
+    page.makeInput({ name: "vehicle.dkn", placeholder: "Регистрационен номер (ДКН):" });
+    const cover = page.document.createElement("div");
+    cover.id = "__insurance_auto_cover__";
+    cover.style.display = "flex";
+    page.document.body.appendChild(cover);
+    const context = {
+      mode: "walkin",
+      source: "scan",
+      scanFile: "f.jpg",
+      autonomous: true,
+      visitId: "vScroll",
+      autoLang: "en",
+      autoCountry: "TR",
+      fields: {},
+      suspicious: [],
+      translations: {},
+      conflicts: {},
+    };
+    runOverlay(page, overlayPayload(context, { ready: true, fill: false, issued: false }));
+    const shadow = page.overlayShadow();
+    const shell = shadow.getElementById("autoShell");
+    eq(cover.style.display, "none", "the preload's spinning cover is hidden once the wizard is up");
+    const scroller = shadow.getElementById("autoScroll");
+    ok(scroller, "the wizard's page is the scroll area");
+    scroller.dispatchEvent({ type: "scroll", target: scroller });
+    ok(shell.classList.contains("auto-scrolling"), "a scroll of the page pauses the pulses");
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    ok(!shell.classList.contains("auto-scrolling"), "the pulses resume once the page is still");
+  });
   await check("the real portal never flashes between the wizard's pages", () => {
     const VIEW_PRELOAD = read("renderer/bulinsViewPreload.js");
     ok(VIEW_PRELOAD.includes("BulinsViewAutonomous"), "the view preload asks whether the visit is the kiosk's");
@@ -1379,6 +1508,105 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     ok(KIOSK_JS.includes("function klog("), "the kiosk logs its steps");
   });
 
+  await check("a scanned document never drops back to the scan screen (cooldown or slow read)", () => {
+    const cooldown = KIOSK_JS.slice(
+      KIOSK_JS.indexOf("if (scanCooldownActive(scan.id)) {"),
+      KIOSK_JS.indexOf("const choice = startChoice;")
+    );
+    ok(cooldown.includes('setState("processing"'), "a cooled-down scan keeps the waiting screen");
+    ok(!cooldown.includes('setState("idle")'), "it never falls back to asking for a scan");
+    ok(cooldown.includes("waiting out its retry cooldown"), "and says so in the log");
+    const pending = KIOSK_JS.slice(
+      KIOSK_JS.indexOf("async function checkPendingScans()"),
+      KIOSK_JS.indexOf("async function reconcileVisit()")
+    );
+    ok(
+      pending.includes("const waiting = queued.length > 0 || scanReading();"),
+      "a queued or reading scan counts as a scan in hand"
+    );
+    ok(
+      pending.indexOf("!waiting &&") < pending.indexOf('setState("idle")'),
+      "the spinner only falls back to idle when nothing is waiting"
+    );
+    ok(
+      pending.includes('Kiosk.dataset.state === "idle"') &&
+        pending.includes('setState("processing", kioskText("portalTitle"), kioskText("portalHint"))'),
+      "a queued scan waiting out its cooldown waits on the reading screen, not the scan screen"
+    );
+    ok(KIOSK_JS.includes("function scanReading()"), "a slow OCR read is tracked");
+    const processing = KIOSK_JS.slice(
+      KIOSK_JS.indexOf('if (typeof bridge.OnScanProcessing === "function")'),
+      KIOSK_JS.indexOf('if (typeof bridge.OnScanActivity === "function")')
+    );
+    ok(processing.includes("scanReadingAt = Date.now();"), "from ScanProcessing");
+    const captured = KIOSK_JS.slice(
+      KIOSK_JS.indexOf('if (typeof bridge.OnScanCaptured === "function")'),
+      KIOSK_JS.indexOf('if (typeof bridge.OnBulinsClosed === "function")')
+    );
+    ok(
+      captured.indexOf("scanReadingAt = 0;") >= 0 &&
+        captured.indexOf("scanReadingAt = 0;") < captured.indexOf("void handleScan(scan);"),
+      "cleared by its ScanCaptured answer"
+    );
+    ok(
+      captured.includes("scanCooldowns.delete(String(scan.id))") &&
+        captured.indexOf("scanCooldowns.delete(String(scan.id))") <
+          captured.indexOf("void handleScan(scan);"),
+      "a paper scanned again is taken up at once, not after a failed visit's wait"
+    );
+    ok(KIOSK_JS.includes("function clearScanCooldowns()"), "the cooldown can be dropped");
+    const credentials = KIOSK_JS.slice(
+      KIOSK_JS.indexOf("function applyCredentialsState(status)"),
+      KIOSK_JS.indexOf("function loginKbEdit(")
+    );
+    ok(
+      credentials.indexOf("clearScanCooldowns();") > credentials.indexOf("if (!credentialsReady()) {"),
+      "a usable kiosk login drops the cooldown a refused login set"
+    );
+    const submit = KIOSK_JS.slice(
+      KIOSK_JS.indexOf("async function submitLogin()"),
+      KIOSK_JS.indexOf("function clearWalkInHandoff()")
+    );
+    ok(submit.includes("clearScanCooldowns();"), "saving the kiosk login drops it too");
+  });
+
+  await check("a cancelled scan is read again when the same document is scanned again", () => {
+    // The dismissal marker keeps the app's own startup pass off the old file,
+    // but it must never swallow a picture the scanner has just put in Scans:
+    // the same document scanned again is the identical file (same name, size
+    // and time), so the marker matched it and the kiosk stayed on its scan
+    // screen for ever ("scanning started" with no read in scans.log).
+    const ignore = MAIN.slice(
+      MAIN.indexOf("ignore: (file, signature, options = {}) => {"),
+      MAIN.indexOf("startupGraceMs: 2 * 60 * 1000")
+    );
+    ok(ignore.length > 0, "main's ignore callback is the one that checks the marker");
+    ok(ignore.includes('const row = scanLifecycle.items.get(id);'), "the dismissed/issued state is read");
+    ok(
+      ignore.indexOf('if (row.state !== "dismissed")') < ignore.indexOf("scanLifecycle.forget(id)"),
+      "issued work and pending cleanup are refused before anything is cleared"
+    );
+    ok(
+      ignore.includes('if (options.startup === true)') &&
+        ignore.indexOf('if (options.startup === true)') < ignore.indexOf("scanLifecycle.forget(id)"),
+      "the startup pass still keeps a dismissed file closed"
+    );
+    ok(ignore.includes("scanLifecycle.forget(id);"), "a picture landing now drops the marker");
+    ok(
+      ignore.lastIndexOf("return false;") > ignore.indexOf("scanLifecycle.forget(id)"),
+      "and is read"
+    );
+    ok(ignore.includes("scanned again, so it is read"), "the drop is logged in scans.log");
+    // The watcher tells the two passes apart.
+    ok(SCANS.includes("scan(startup = false) {"), "the startup pass is marked in the watcher");
+    ok(SCANS.includes("if (startup) this.startupNames.add(name);"), "a file from the grace window keeps the mark");
+    ok(SCANS.includes("const startup = this.startupNames.delete(name);"), "the mark travels with the settle wait");
+    ok(SCANS.includes("this.process(name, sig, startup)"), "and reaches the read");
+    ok(SCANS.includes("this.ignore(file, signature, { startup: startup === true })"), "the caller is told which pass it is");
+    ok(SCANS.includes("if (this.startupGraceMs > 0) this.scan(true);"), "start() runs the marked pass");
+    ok(!/if \(this\.startupGraceMs > 0\) this\.scan\(\);/.test(SCANS), "the plain pass is not marked");
+  });
+
   await check("a cancelled visit never turns into the error screen (the reconciler's stale answer is dropped)", () => {
     const reconcile = KIOSK_JS.slice(
       KIOSK_JS.indexOf("async function reconcileVisit()"),
@@ -1437,6 +1665,24 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     const next = shadow.getElementById("autoNext");
     ok(next, "the country screen has a Next button");
     next.click();
+  }
+
+  // A clock the injected script sees: the starting hour and its date rollover
+  // depend on the time of day (an insurance made at 23:45 starts at 00 the next
+  // day), so the test has to be able to stand at a given minute.
+  function fakeClock(page, year, month, day, hour, minute) {
+    const RealDate = Date;
+    const stamp = new RealDate(year, month - 1, day, hour, minute, 0, 0).getTime();
+    class FakeDate extends RealDate {
+      constructor(...args) {
+        if (args.length === 0) super(stamp);
+        else super(...args);
+      }
+      static now() {
+        return stamp;
+      }
+    }
+    page.sandbox.Date = FakeDate;
   }
 
   await check("the wizard starts with language and country, then draws the touch form", () => {
@@ -1592,10 +1838,19 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
   });
   await check("a date card in the wizard gets a calendar that writes the portal's date", () => {
     const page = fakePage();
+    // A day of the next month: the portal's own date, and a day the calendar can
+    // pick that is not in the past (a start in the past is moved, see the
+    // starting-moment test below).
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    const fmt = (d) => pad(d.getDate()) + "." + pad(d.getMonth() + 1) + "." + d.getFullYear();
+    const iso = (d) => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+    const opened = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+    const picked = new Date(now.getFullYear(), now.getMonth() + 1, 2);
     const start = page.makeInput({
       name: "contract.ContractBegin",
       placeholder: "Начална дата",
-      value: "19.11.2026",
+      value: fmt(opened),
     });
     const payload = overlayPayload(
       {
@@ -1621,11 +1876,11 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     ok(box, "the calendar opens");
     const day = page.findAll(
       box,
-      (node) => node.getAttribute && node.getAttribute("data-iso") === "2026-11-20"
+      (node) => node.getAttribute && node.getAttribute("data-iso") === iso(picked)
     )[0];
     ok(day, "the day cell is drawn");
     day.click();
-    eq(start.value, "20.11.2026", "the portal input got the picked day in its own format");
+    eq(start.value, fmt(picked), "the portal input got the picked day in its own format");
     ok(!findClass(shell, "auto-date-box").length, "the calendar closes after the pick");
   });
   await check("the bottom save button says Next step and clicks the portal's own save control", () => {
@@ -1662,6 +1917,69 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
       shadow.getElementById("autoShell").classList.contains("auto-nav-busy"),
       "the dark veil stays up while the portal saves and navigates"
     );
+    eq(
+      findClass(shadow.getElementById("autoBusy"), "auto-busy-text")[0].textContent,
+      "Issuing your policy…",
+      "the veil says the policy is being issued"
+    );
+    ok(shadow.getElementById("autoIssue").disabled === true, "the save button stays disabled");
+  });
+
+  await check("a save keeps its veil up for the whole issuance, not for three seconds", async () => {
+    // The portal answers a save with the saved page, and issuing a policy and
+    // drawing its two PDFs takes the portal a while. The veil used to come off
+    // after three seconds: the customer saw the policy step again with the save
+    // button live, tapped it once more and the portal restarted the issuance -
+    // which is what made the wait after the last step feel endless.
+    ok(
+      FIELDS.includes("var AUTO_ISSUE_VEIL_MS = 20000") &&
+        FIELDS.includes("autoShowNavVeil(AUTO_ISSUE_VEIL_MS)"),
+      "the save's veil is held for the whole issuance (20 s, then released so it can be retried)"
+    );
+    const page = fakePage();
+    page.makeInput({
+      tag: "select",
+      name: "border.ValidityMonths",
+      placeholder: "Период",
+      options: [{ text: "15 дни", value: "4" }],
+      selectedIndex: 0,
+    });
+    const save = page.makeButton("Запиши");
+    runOverlay(
+      page,
+      overlayPayload(
+        {
+          mode: "walkin",
+          source: "scan",
+          scanFile: "f.jpg",
+          autonomous: true,
+          visitId: "vIssueHold",
+          autoLang: "en",
+          autoCountry: "TR",
+          fields: {},
+        },
+        { ready: true, fill: false, issued: false }
+      )
+    );
+    const shadow = page.overlayShadow();
+    const shell = shadow.getElementById("autoShell");
+    const saveBtn = shadow.getElementById("autoIssue");
+    let saveClicks = 0;
+    const portalClick = save.click;
+    save.click = () => {
+      saveClicks += 1;
+      portalClick();
+    };
+    saveBtn.click();
+    eq(saveClicks, 1, "the portal's save control was clicked once");
+    const busyText = findClass(shadow.getElementById("autoBusy"), "auto-busy-text")[0];
+    eq(busyText.textContent, "Issuing your policy…", "the wait is named");
+    await new Promise((resolve) => setTimeout(resolve, 3300));
+    ok(shell.classList.contains("auto-nav-busy"), "the veil is still up after the old 3 s window");
+    ok(saveBtn.disabled === true, "the save button is still disabled - no second issuance");
+    eq(busyText.textContent, "Issuing your policy…", "the wait is still named");
+    saveBtn.click();
+    eq(saveClicks, 1, "a second tap while it is issuing does nothing");
   });
 
   await check("the country list has every country flagged, Turkey first, and filters by name", () => {
@@ -1857,7 +2175,10 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
       ok(labelsTr.includes(wanted), `Turkish label ${wanted} (got ${JSON.stringify(labelsTr)})`);
     }
     const checksTr = findClass(shadow.getElementById("autoFields"), "auto-check-text").map((n) => n.textContent);
-    ok(checksTr.includes("Beyan"), "the declaration checkbox is translated to Turkish");
+    ok(
+      checksTr.some((text) => /beyan ederim/i.test(text) && /sigorta sözleşmesi/i.test(text)),
+      `the declaration checkbox is translated to Turkish in full (got ${JSON.stringify(checksTr)})`
+    );
     ok(!labelsTr.some((text) => /[\u0400-\u04FF]/.test(text)), "no Bulgarian field label is left in Turkish mode");
     shadow.getElementById("autoLangSwitchEn").click();
     const labelsEn = findClass(shadow.getElementById("autoFields"), "auto-card-label").map((n) => n.textContent);
@@ -1865,8 +2186,12 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
       ok(labelsEn.includes(wanted), `English label ${wanted} (got ${JSON.stringify(labelsEn)})`);
     }
     ok(
-      findClass(shadow.getElementById("autoFields"), "auto-check-text").some((n) => n.textContent === "Declaration"),
-      "the declaration checkbox is translated to English"
+      findClass(shadow.getElementById("autoFields"), "auto-check-text").some(
+        (n) =>
+          n.textContent ===
+          "I declare that I am responsible for the accuracy of the collected and provided data about the subject and the object of the insurance contract."
+      ),
+      "the declaration checkbox is translated to English in full"
     );
     shadow.getElementById("autoLangSwitchBg").click();
     const labelsBg = findClass(shadow.getElementById("autoFields"), "auto-card-label").map((n) => n.textContent);
@@ -1874,9 +2199,657 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
       ok(labelsBg.includes(wanted), `Bulgarian label ${wanted} (got ${JSON.stringify(labelsBg)})`);
     }
     ok(
-      findClass(shadow.getElementById("autoFields"), "auto-check-text").some((n) => n.textContent === "Декларирам"),
-      "the declaration checkbox is translated to Bulgarian"
+      findClass(shadow.getElementById("autoFields"), "auto-check-text").some(
+        (n) =>
+          n.textContent ===
+          "Декларирам, че нося отговорност за верността на събраните и предоставени данни за субекта и обекта по застрахователния договор."
+      ),
+      "the declaration checkbox is shown in full in Bulgarian"
     );
+  });
+
+  await check("the starting hour is its own card and the starting minutes are dropped", () => {
+    // The policy page carries three controls at its start with the same words:
+    // the starting date, the starting hour and the starting minute - all three
+    // used to show up as "Start date". The date stays the date, the hour is
+    // "Starting time (hours)" and the minute is not asked at all.
+    const page = fakePage();
+    const start = page.makeInput({
+      name: "contract.ContractBegin",
+      placeholder: "Başlangıç Tarihi",
+      value: "19.11.2026",
+    });
+    const hour = page.makeInput({
+      tag: "select",
+      name: "contract.ContractBeginHour",
+      placeholder: "Başlangıç Saati",
+      options: [
+        { text: "00", value: "0" },
+        { text: "13", value: "13" },
+      ],
+      selectedIndex: 1,
+    });
+    page.makeInput({
+      tag: "select",
+      name: "contract.ContractBeginMinute",
+      placeholder: "Başlangıç Dakikası",
+      options: [
+        { text: "00", value: "0" },
+        { text: "30", value: "30" },
+      ],
+      selectedIndex: 0,
+    });
+    page.makeInput({
+      tag: "select",
+      name: "border.ValidityMonths",
+      placeholder: "Süre",
+      options: [{ text: "1 AY", value: "1" }],
+      selectedIndex: 0,
+    });
+    const context = {
+      mode: "walkin",
+      source: "scan",
+      scanFile: "f.jpg",
+      autonomous: true,
+      visitId: "vStartHour",
+      autoLang: "en",
+      autoCountry: "TR",
+      fields: { StartDate: "19.11.2026", Duration: "1 месец" },
+      suspicious: [],
+      translations: {},
+      conflicts: {},
+    };
+    runOverlay(page, overlayPayload(context, { ready: true, fill: false, issued: false }));
+    const shadow = page.overlayShadow();
+    const fields = shadow.getElementById("autoFields");
+    eq(
+      findClass(fields, "auto-card-label").map((n) => n.textContent),
+      ["Start date", "Starting time (hours)", "Duration"],
+      "the three start-date cards became date, hour and duration (the minutes dropped)"
+    );
+    eq(findClass(fields, "auto-card").length, 3, "no fourth card for the minutes");
+    eq(findClass(fields, "auto-date-btn").length, 1, "only the date gets a calendar button");
+    eq(findClass(fields, "auto-pick").length, 1, "only the hour is a dropdown picker");
+    eq(
+      findClass(fields, "auto-option-btn").map((n) => n.textContent),
+      ["1 month"],
+      "the period (duration) is a row of buttons"
+    );
+    eq(start.value, "19.11.2026", "the portal's date is left alone");
+    eq(hour.selectedIndex, 1, "the portal's chosen hour is left alone");
+    // The hour's own list is the portal's hours, kept as the portal prints them.
+    findClass(fields, "auto-pick")[0].click();
+    const hourBox = findClass(shadow.getElementById("autoShell"), "auto-pick-box")[0];
+    ok(hourBox, "the hour picker opens");
+    eq(
+      findClass(hourBox, "auto-pick-item").map((n) => n.textContent),
+      ["00", "13"],
+      "the portal's hours are offered as they are"
+    );
+    findClass(hourBox, "auto-pick-close")[0].click();
+
+    // The same labels in the other languages (the landing page's choice).
+    shadow.getElementById("autoLangSwitchTr").click();
+    eq(
+      findClass(fields, "auto-card-label").map((n) => n.textContent),
+      ["Başlangıç Tarihi", "Başlangıç Saati (saat)", "Süre"],
+      "Turkish labels"
+    );
+    shadow.getElementById("autoLangSwitchBg").click();
+    eq(
+      findClass(fields, "auto-card-label").map((n) => n.textContent),
+      ["Начална дата", "Начален час (часове)", "Период"],
+      "Bulgarian labels"
+    );
+  });
+
+  await check("the starting hour and minute are told apart by their control names too", () => {
+    // The portal may print the very same words ("Начална дата") beside all
+    // three controls: the control's own name still tells the hour from the
+    // date and the minute from both. A page that labels them in Bulgarian
+    // ("Начален час" / "Начална минута") is read the same way, name or no name.
+    const page = fakePage();
+    page.makeInput({ name: "contract.ContractBegin", placeholder: "Начална дата" });
+    page.makeInput({
+      tag: "select",
+      name: "contract.ContractBeginHour",
+      placeholder: "Начална дата",
+      options: [{ text: "00", value: "0" }],
+      selectedIndex: 0,
+    });
+    page.makeInput({
+      tag: "select",
+      name: "contract.ContractBeginMinute",
+      placeholder: "Начална дата",
+      options: [{ text: "00", value: "0" }],
+      selectedIndex: 0,
+    });
+    page.makeInput({
+      tag: "select",
+      placeholder: "Начален час",
+      options: [{ text: "00", value: "0" }],
+      selectedIndex: 0,
+    });
+    page.makeInput({
+      tag: "select",
+      placeholder: "Начална минута",
+      options: [{ text: "00", value: "0" }],
+      selectedIndex: 0,
+    });
+    runOverlay(
+      page,
+      overlayPayload(
+        {
+          mode: "walkin",
+          source: "scan",
+          scanFile: "f.jpg",
+          autonomous: true,
+          visitId: "vStartNames",
+          autoLang: "en",
+          autoCountry: "TR",
+          fields: {},
+          suspicious: [],
+          translations: {},
+          conflicts: {},
+        },
+        { ready: true, fill: false, issued: false }
+      )
+    );
+    const shadow = page.overlayShadow();
+    eq(
+      findClass(shadow.getElementById("autoFields"), "auto-card-label").map((n) => n.textContent),
+      ["Start date", "Starting time (hours)", "Starting time (hours)"],
+      "the hours are named and both minutes are never asked"
+    );
+  });
+
+  // The policy page of the real portal, as captured on 17.11.2026: ONE label -
+  // "Начален час и минути:" - is printed beside the hour (contract.startHour)
+  // and the minute (contract.StartMinutes). The control's own name is what
+  // tells them apart: the hour is asked and starts at the next whole hour, the
+  // minute is dropped and left exactly as the portal has it.
+  const policyHours = () => {
+    const hours = [];
+    for (let h = 0; h < 24; h += 1) hours.push({ text: (h < 10 ? "0" : "") + h, value: String(h) });
+    return hours;
+  };
+
+  await check("the starting hour sits beside the start date and the period is the bottom row of buttons", () => {
+    // The policy page prints its starting date, the period and the starting
+    // hour one after another: the wizard draws the hour right next to its
+    // date and keeps the period at the bottom, as a row of buttons.
+    const page = fakePage();
+    page.makeInput({
+      name: "contract.ContractBegin",
+      placeholder: "Начална дата на валидност:",
+      value: "20.11.2026",
+    });
+    const duration = page.makeInput({
+      tag: "select",
+      name: "border.ValidityMonths",
+      placeholder: "Период:",
+      options: [
+        { text: "1 месеца", value: "1" },
+        { text: "2 месеца", value: "2" },
+        { text: "3 месеца", value: "3" },
+        { text: "15 дни", value: "4" },
+      ],
+      selectedIndex: 0,
+    });
+    page.makeInput({
+      tag: "select",
+      name: "contract.startHour",
+      placeholder: "Начален час и минути:",
+      options: policyHours(),
+      selectedIndex: 0,
+    });
+    fakeClock(page, 2026, 11, 20, 10, 20);
+    runOverlay(
+      page,
+      overlayPayload(
+        {
+          mode: "walkin",
+          source: "scan",
+          scanFile: "f.jpg",
+          autonomous: true,
+          visitId: "vStartBeside",
+          autoLang: "en",
+          autoCountry: "TR",
+          fields: {},
+        },
+        { ready: true, fill: false, issued: false }
+      )
+    );
+    const shadow = page.overlayShadow();
+    const fields = shadow.getElementById("autoFields");
+    eq(
+      findClass(fields, "auto-card-label").map((n) => n.textContent),
+      ["Start date", "Starting time (hours)", "Duration"],
+      "the hour follows its date and the period is the last card"
+    );
+    const cards = findClass(fields, "auto-card");
+    ok(findClass(cards[0], "auto-date-btn").length === 1, "the first card is the date");
+    ok(findClass(cards[1], "auto-pick").length === 1, "the hour sits right beside the date");
+    const buttons = findClass(cards[2], "auto-option-btn");
+    eq(
+      buttons.map((n) => n.textContent),
+      ["15 days", "1 month", "3 months"],
+      "the period is the last card, as a row of buttons, 15 days first"
+    );
+    eq(findClass(fields, "auto-pick").length, 1, "only the hour is a dropdown picker");
+    buttons[0].click();
+    eq(duration.selectedIndex, 3, "the tapped period is written into the portal select");
+    ok(buttons[0].classList.contains("selected"), "the tapped button is marked");
+    shadow.getElementById("autoLangSwitchTr").click();
+    eq(
+      findClass(fields, "auto-option-btn").map((n) => n.textContent),
+      ["15 Gün", "1 Ay", "3 Ay"],
+      "the period buttons follow the chosen language"
+    );
+  });
+
+  await check("the real policy page's starting hour is asked and starts at the next whole hour", () => {
+    const page = fakePage();
+    const date = page.makeInput({
+      name: "contract.ContractBegin",
+      placeholder: "Начална дата на валидност:",
+      value: "20.11.2026",
+    });
+    const hour = page.makeInput({
+      tag: "select",
+      name: "contract.startHour",
+      placeholder: "Начален час и минути:",
+      options: policyHours(),
+      selectedIndex: 0,
+    });
+    const minute = page.makeInput({
+      tag: "select",
+      name: "contract.StartMinutes",
+      placeholder: "Начален час и минути:",
+      options: [
+        { text: "00", value: "0" },
+        { text: "02", value: "2" },
+      ],
+      selectedIndex: 1,
+    });
+    fakeClock(page, 2026, 11, 20, 10, 20);
+    runOverlay(
+      page,
+      overlayPayload(
+        {
+          mode: "walkin",
+          source: "scan",
+          scanFile: "f.jpg",
+          autonomous: true,
+          visitId: "vStartMoment",
+          autoLang: "en",
+          autoCountry: "TR",
+          fields: {},
+        },
+        { ready: true, fill: false, issued: false }
+      )
+    );
+    const shadow = page.overlayShadow();
+    const fields = shadow.getElementById("autoFields");
+    eq(
+      findClass(fields, "auto-card-label").map((n) => n.textContent),
+      ["Start date", "Starting time (hours)"],
+      "the hour is its own card and the minute is not asked"
+    );
+    eq(hour.selectedIndex, 11, "the start hour is the next whole hour (10:20 -> 11)");
+    eq(minute.selectedIndex, 1, "the portal's own minute is left alone");
+    eq(date.value, "20.11.2026", "a start later today keeps the portal's own day");
+    ok(hour._dispatched.includes("change"), "the portal sees the hour's change");
+  });
+
+  await check("an insurance made at 23:45 starts at 00 the next day, and re-picking today is moved there", () => {
+    const page = fakePage();
+    const date = page.makeInput({
+      name: "contract.ContractBegin",
+      placeholder: "Начална дата на валидност:",
+      value: "20.11.2026",
+    });
+    const hour = page.makeInput({
+      tag: "select",
+      name: "contract.startHour",
+      placeholder: "Начален час и минути:",
+      options: policyHours(),
+      selectedIndex: 0,
+    });
+    page.makeInput({
+      tag: "select",
+      name: "contract.StartMinutes",
+      placeholder: "Начален час и минути:",
+      options: [{ text: "00", value: "0" }],
+      selectedIndex: 0,
+    });
+    fakeClock(page, 2026, 11, 20, 23, 45);
+    runOverlay(
+      page,
+      overlayPayload(
+        {
+          mode: "walkin",
+          source: "scan",
+          scanFile: "f.jpg",
+          autonomous: true,
+          visitId: "vLateStart",
+          autoLang: "en",
+          autoCountry: "TR",
+          fields: {},
+        },
+        { ready: true, fill: false, issued: false }
+      )
+    );
+    eq(hour.selectedIndex, 0, "the next whole hour is 00");
+    eq(date.value, "21.11.2026", "the start date rolled over to the next day");
+    // The customer opens the calendar and taps today: 00 today is already in
+    // the past, so the start is moved back to tomorrow 00 - the earliest moment
+    // the cover can start.
+    const shadow = page.overlayShadow();
+    findClass(shadow.getElementById("autoFields"), "auto-date-btn")[0].click();
+    const box = findClass(shadow.getElementById("autoShell"), "auto-date-box")[0];
+    const today = page.findAll(
+      box,
+      (node) => node.getAttribute && node.getAttribute("data-iso") === "2026-11-20"
+    )[0];
+    ok(today, "the calendar offers today");
+    today.click();
+    eq(date.value, "21.11.2026", "a day that would start in the past is moved to the next day");
+    eq(hour.selectedIndex, 0, "the hour stays at 00");
+  });
+
+  await check("the period list never offers the 2-month cover", () => {
+    const page = fakePage();
+    const fixture = JSON.parse(read("test/client/bulinsPortalOptions.json"));
+    const duration = page.makeInput({
+      tag: "select",
+      name: "border.ValidityMonths",
+      placeholder: "Период:",
+      options: fixture.lists["border.ValidityMonths"].map((text, i) => ({ text, value: String(i + 1) })),
+      selectedIndex: 0,
+    });
+    runOverlay(
+      page,
+      overlayPayload(
+        {
+          mode: "walkin",
+          source: "scan",
+          scanFile: "f.jpg",
+          autonomous: true,
+          visitId: "vPeriod",
+          autoLang: "en",
+          autoCountry: "TR",
+          fields: {},
+        },
+        { ready: true, fill: false, issued: false }
+      )
+    );
+    const shadow = page.overlayShadow();
+    const fields = shadow.getElementById("autoFields");
+    const buttons = findClass(fields, "auto-option-btn");
+    eq(
+      buttons.map((n) => n.textContent),
+      ["15 days", "1 month", "3 months"],
+      "the 2-month cover is not offered, and the periods are in the kiosk's own order"
+    );
+    eq(findClass(fields, "auto-pick").length, 0, "the period is not a dropdown picker");
+    ok(buttons[1].classList.contains("selected"), "the portal's own choice is marked");
+    eq(duration.selectedIndex, 0, "the portal keeps the period it opened on");
+    buttons[2].click();
+    eq(duration.selectedIndex, 2, "the tapped period is written into the portal select");
+    ok(duration._dispatched.includes("change"), "the portal sees the period's change");
+    ok(buttons[2].classList.contains("selected"), "the tapped button is marked");
+    ok(!buttons[1].classList.contains("selected"), "the earlier choice is cleared");
+  });
+
+  await check("a portal period select that opens on 2 months is moved to the first period offered", () => {
+    const page = fakePage();
+    const fixture = JSON.parse(read("test/client/bulinsPortalOptions.json"));
+    const duration = page.makeInput({
+      tag: "select",
+      name: "border.ValidityMonths",
+      placeholder: "Период:",
+      options: fixture.lists["border.ValidityMonths"].map((text, i) => ({ text, value: String(i + 1) })),
+      selectedIndex: 1,
+    });
+    runOverlay(
+      page,
+      overlayPayload(
+        {
+          mode: "walkin",
+          source: "scan",
+          scanFile: "f.jpg",
+          autonomous: true,
+          visitId: "vPeriod2",
+          autoLang: "en",
+          autoCountry: "TR",
+          fields: {},
+        },
+        { ready: true, fill: false, issued: false }
+      )
+    );
+    eq(
+      duration.selectedIndex,
+      3,
+      "the 2-month cover the portal opened on is replaced by 15 days - the first period the kiosk offers"
+    );
+  });
+
+  await check("the ГГО Бонус box is not asked but stays ticked, and the declaration is shown in full", () => {
+    const page = fakePage();
+    const ggo = page.makeInput({
+      id: "border_IsBorderPromo",
+      name: "border.IsBorderPromo",
+      type: "checkbox",
+      placeholder: "ГГО Бонус",
+    });
+    const declaration = page.makeInput({
+      name: "vehicle.AgreeWithData",
+      type: "checkbox",
+      placeholder:
+        "Декларирам, че нося отговорност за верността на събраните и предоставени данни за субекта и обекта по застрахователния договор.",
+    });
+    // The portal prints the caption beside the box (the same table cell on the
+    // real page) and its validation message in the title attribute - that is
+    // not the box's caption.
+    declaration.setAttribute(
+      "aria-label",
+      "Декларирам, че нося отговорност за верността на събраните и предоставени данни за субекта и обекта по застрахователния договор."
+    );
+    declaration.setAttribute("title", "Полето е задължително.");
+    ggo.setAttribute("name", "border.IsBorderPromo");
+    declaration.setAttribute("name", "vehicle.AgreeWithData");
+    runOverlay(
+      page,
+      overlayPayload(
+        {
+          mode: "walkin",
+          source: "scan",
+          scanFile: "f.jpg",
+          autonomous: true,
+          visitId: "vGgo",
+          autoLang: "en",
+          autoCountry: "TR",
+          fields: {},
+        },
+        { ready: true, fill: false, issued: false }
+      )
+    );
+    const shadow = page.overlayShadow();
+    const fields = shadow.getElementById("autoFields");
+    const checks = findClass(fields, "auto-check-text").map((n) => n.textContent);
+    ok(
+      !checks.some((text) => /гго|ggo/i.test(text)),
+      `the ГГО Бонус box is not asked (got ${JSON.stringify(checks)})`
+    );
+    ok(
+      !checks.some((text) => /задължително|required/i.test(text)),
+      `the portal's validation message is not used as a caption (got ${JSON.stringify(checks)})`
+    );
+    ok(
+      checks.includes(
+        "I declare that I am responsible for the accuracy of the collected and provided data about the subject and the object of the insurance contract."
+      ),
+      `the declaration is shown in full (got ${JSON.stringify(checks)})`
+    );
+    eq(ggo.checked, true, "the ГГО Бонус box is ticked");
+    eq(declaration.checked, true, "the declaration is ticked");
+  });
+
+  await check("the live vehicle wordings reported from the kiosk are translated", () => {
+    // The live lists print wordings the 17.11.2026 capture did not have: the
+    // campers, the three-wheelers, the spelled-out "техника" and the reworded
+    // trailers. Every one of them must come out in the wizard's language - and
+    // so must a combination the exact table does not name (the band and word
+    // rules).
+    const reported = [
+      "Кемпери",
+      "Къмпинг и багажни ремаркета",
+      "Строителна и земеделска техника",
+      "Мотоциклети, мотопеди, АТВ, триколки до 350 куб.",
+      // The same kinds of option with another wording or another bound: the
+      // band rules and the word table build these.
+      "Мотоциклети, мотопеди, АТВ, триколки до 350 куб.см",
+      "Кемпери и къмпинг ремаркета",
+      "Строителна и земеделска техн.",
+      "Мотопеди, мотоциклети, АТВ",
+      "Багажни и къмпинг ремаркета"
+    ];
+    for (const lang of ["en", "tr"]) {
+      const page = fakePage();
+      page.makeInput({
+        tag: "select",
+        name: "vehicle.type.id",
+        placeholder: "Вид МПС по обем/тонаж/места:",
+        options: reported.map((text, i) => ({ text, value: String(i + 1) })),
+        selectedIndex: 1,
+      });
+      runOverlay(
+        page,
+        overlayPayload(
+          {
+            mode: "walkin",
+            source: "scan",
+            scanFile: "f.jpg",
+            autonomous: true,
+            visitId: "vLiveLists" + lang,
+            autoLang: lang,
+            autoCountry: "TR",
+            fields: {},
+          },
+          { ready: true, fill: false, issued: false }
+        )
+      );
+      const shadow = page.overlayShadow();
+      const fields = shadow.getElementById("autoFields");
+      findClass(fields, "auto-pick")[0].click();
+      const box = findClass(shadow.getElementById("autoShell"), "auto-pick-box")[0];
+      const items = findClass(box, "auto-pick-item").map((n) => n.textContent);
+      const left = items.filter((text) => /[\u0400-\u04FF]/.test(text));
+      ok(
+        !left.length,
+        `no Bulgarian wording is left (${lang}): ${JSON.stringify(left)}`
+      );
+      ok(items.includes(lang === "en" ? "Campers" : "Karavanlar"), `campers (${lang})`);
+      ok(
+        items.includes(
+          lang === "en"
+            ? "Camping and luggage trailers"
+            : "Kamp ve bagaj römorkları"
+        ),
+        `the camping trailers (${lang})`
+      );
+      ok(
+        items.includes(
+          lang === "en"
+            ? "Construction and agricultural equipment"
+            : "İnşaat ve tarım ekipmanı"
+        ),
+        `the construction equipment (${lang})`
+      );
+      findClass(box, "auto-pick-close")[0].click();
+    }
+  });
+
+  await check("every option of the real colour, purpose, fuel, body and vehicle-kind lists is translated", () => {
+    const fixture = JSON.parse(read("test/client/bulinsPortalOptions.json"));
+    const order = [
+      "vehicle.colour.id",
+      "vehicle.purpose.id",
+      "vehicle.fuel.id",
+      "vehicle.coupe.id",
+      "vehicle.vehiclehp.id",
+      "border.ValidityMonths"
+    ];
+    for (const lang of ["en", "tr"]) {
+      const page = fakePage();
+      for (const name of order) {
+        page.makeInput({
+          tag: "select",
+          name,
+          placeholder: name,
+          options: fixture.lists[name].map((text, i) => ({ text, value: String(i) })),
+          selectedIndex: 0,
+        });
+      }
+      runOverlay(
+        page,
+        overlayPayload(
+          {
+            mode: "walkin",
+            source: "scan",
+            scanFile: "f.jpg",
+            autonomous: true,
+            visitId: "vRealLists" + lang,
+            autoLang: lang,
+            autoCountry: "TR",
+            fields: {},
+          },
+          { ready: true, fill: false, issued: false }
+        )
+      );
+      const shadow = page.overlayShadow();
+      const fields = shadow.getElementById("autoFields");
+      const picks = findClass(fields, "auto-pick");
+      const pickNames = order.filter((name) => name !== "border.ValidityMonths");
+      eq(picks.length, pickNames.length, `one picker per dropdown list (${lang})`);
+      for (let i = 0; i < pickNames.length; i += 1) {
+        const name = pickNames[i];
+        picks[i].click();
+        const box = findClass(shadow.getElementById("autoShell"), "auto-pick-box")[0];
+        const items = findClass(box, "auto-pick-item").map((n) => n.textContent);
+        const left = items.filter((text) => /[\u0400-\u04FF]/.test(text));
+        ok(
+          !left.length,
+          `no Bulgarian option is left in ${name} (${lang}): ${JSON.stringify(left.slice(0, 8))}`
+        );
+        eq(items.length, fixture.lists[name].length, `every option of ${name} is offered (${lang})`);
+        findClass(box, "auto-pick-close")[0].click();
+      }
+      // The period is a row of buttons at the bottom of the page, not a picker,
+      // and its buttons are translated too.
+      const periods = findClass(fields, "auto-option-btn").map((n) => n.textContent);
+      eq(
+        periods.length,
+        fixture.lists["border.ValidityMonths"].length - 1,
+        `every period but the 2-month one is offered (${lang})`
+      );
+      ok(
+        !periods.some((text) => /[\u0400-\u04FF]/.test(text)),
+        `the period buttons speak the chosen language (${lang}): ${JSON.stringify(periods)}`
+      );
+      // ... and they read 15 days, 1 month, 3 months whatever order the
+      // portal's own list is in ("1 месеца | 2 месеца | 3 месеца | 15 дни").
+      eq(
+        periods,
+        {
+          en: ["15 days", "1 month", "3 months"],
+          tr: ["15 Gün", "1 Ay", "3 Ay"],
+          bg: ["15 дни", "1 месец", "3 месеца"],
+        }[lang],
+        `the periods are listed 15 days, 1 month, 3 months (${lang})`
+      );
+    }
   });
 
   await check("the kiosk keeps the alarm and the immobilizer at Да and never asks them", () => {
@@ -1927,9 +2900,9 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     eq(remote.value, "", "the remote-control count is left alone");
   });
 
-  await check("the payload, the right-hand drive box and the dropdown options are translated", () => {
+  await check("the payload is not asked, the right-hand drive box is, and the dropdown options are translated", () => {
     const page = fakePage();
-    page.makeInput({ name: "vehicle.payload", placeholder: "Товароносимост = F.1 - G (кг):" });
+    page.makeInput({ name: "vehicle.vehicleload", placeholder: "Товароносимост = F.1 - G (кг):" });
     page.makeInput({ name: "vehicle.isrightwheel", type: "checkbox" });
     page.makeInput({
       tag: "select",
@@ -1966,8 +2939,8 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     const fields = shadow.getElementById("autoFields");
     let labels = findClass(fields, "auto-card-label").map((n) => n.textContent);
     ok(
-      labels.includes("Taşıma Kapasitesi (F.1 - G, kg)"),
-      `the payload's Bulgarian formula is replaced (got ${JSON.stringify(labels)})`
+      !labels.some((text) => /taşıma kapasitesi|товароносимост|payload/i.test(text)),
+      `no payload card is drawn (got ${JSON.stringify(labels)})`
     );
     const checks = findClass(fields, "auto-check-text").map((n) => n.textContent);
     ok(
@@ -1992,7 +2965,10 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
 
     shadow.getElementById("autoLangSwitchEn").click();
     labels = findClass(fields, "auto-card-label").map((n) => n.textContent);
-    ok(labels.includes("Payload capacity (F.1 - G, kg)"), `the payload in English (got ${JSON.stringify(labels)})`);
+    ok(
+      !labels.some((text) => /payload|товароносимост|taşıma kapasitesi/i.test(text)),
+      `the payload is not asked in English either (got ${JSON.stringify(labels)})`
+    );
     ok(labels.includes("Vehicle type (volume/tonnage/seats)"), "the vehicle type's English label");
     const checksEn = findClass(fields, "auto-check-text").map((n) => n.textContent);
     ok(
@@ -2010,7 +2986,10 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
 
     shadow.getElementById("autoLangSwitchBg").click();
     labels = findClass(fields, "auto-card-label").map((n) => n.textContent);
-    ok(labels.includes("Товароносимост (F.1 - G, kg)"), `the payload in Bulgarian (got ${JSON.stringify(labels)})`);
+    ok(
+      !labels.some((text) => /товароносимост|payload/i.test(text)),
+      `no payload card in Bulgarian either (got ${JSON.stringify(labels)})`
+    );
     values = findClass(fields, "auto-pick-value").map((n) => n.textContent);
     eq(values[0], "Бял", "the chosen colour in Bulgarian");
   });
@@ -2203,6 +3182,153 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     // Picking "Another (I'll type it in myself)" selects the portal's other option.
     findClass(box, "auto-pick-item")[0].click();
     eq(make.selectedIndex, 3, "choosing the type-it-in entry picks the portal's other option");
+  });
+
+  await check("every option of the real vehicle type list is translated", () => {
+    const page = fakePage();
+    // The exact options the Bulins form prints (a captured page, 17.11.2026):
+    // compound classes, payload wording, куб.см, two bounds and two bands in
+    // one option, and the fixed entries.
+    const typeOptions = [
+      "--- изберете ---",
+      "Леки автомобили до 1200 см3",
+      "Леки автомобили от 1201 см3 до 1300 см3",
+      "Леки автомобили от 1301 см3 до 1400 см3",
+      "Леки автомобили от 1401 см3 до 1500 см3",
+      "Леки автомобили от 1501 см3 до 1600 см3",
+      "Леки автомобили от 1601 см3 до 1800 см3",
+      "Леки автомобили от 1801 см3 до 2000 см3",
+      "Леки автомобили от 2001 см3 до 2500 см3",
+      "Леки автомобили над 2501 см3",
+      "Мотоциклети, мотопеди до 350 куб.см",
+      "МОТОЦИКЛЕТИ над 350 куб.см",
+      "Товарни автомобили с товароносимост до 1.5 т.",
+      "Товарни автомобили с товароносимост от 1.5 т. до 2.5 т.",
+      "Товарни автомобили с товароносимост от 2.5 т. до 3.5 т.",
+      "Товарни автомобили с товароносимост от 3.5 т. до 5 т.",
+      "Товарни автомобили с товароносимост от 5 т. до 10 т.",
+      "Товарни автомобили с товароносимост от 10 т. до 20 т.",
+      "Товарни автомобили с товароносимост над 20 т.",
+      "СЕДЛОВИ ВЛЕКАЧИ БЕЗ ПРИКАЧНИ УСТРОЙСТВА",
+      "Ремаркета",
+      "Леки автомобили над 7 места и автобуси до 20 места",
+      "Автобуси над 20 места до 40 места",
+      "Автобуси над 40 места",
+      "Тролейбуси, трамвай",
+      "Строителна техника"
+    ];
+    const expectedEn = [
+      "Choose",
+      "Passenger cars up to 1200 cm³",
+      "Passenger cars from 1201 to 1300 cm³",
+      "Passenger cars from 1301 to 1400 cm³",
+      "Passenger cars from 1401 to 1500 cm³",
+      "Passenger cars from 1501 to 1600 cm³",
+      "Passenger cars from 1601 to 1800 cm³",
+      "Passenger cars from 1801 to 2000 cm³",
+      "Passenger cars from 2001 to 2500 cm³",
+      "Passenger cars over 2501 cm³",
+      "Motorcycles, mopeds up to 350 cm³",
+      "Motorcycles over 350 cm³",
+      "Trucks with payload up to 1.5 t",
+      "Trucks with payload from 1.5 to 2.5 t",
+      "Trucks with payload from 2.5 to 3.5 t",
+      "Trucks with payload from 3.5 to 5 t",
+      "Trucks with payload from 5 to 10 t",
+      "Trucks with payload from 10 to 20 t",
+      "Trucks with payload over 20 t",
+      "Tractor units without coupling devices",
+      "Trailers",
+      "Passenger cars over 7 seats and buses up to 20 seats",
+      "Buses over 20 seats up to 40 seats",
+      "Buses over 40 seats",
+      "Trolleybuses, trams",
+      "Construction equipment"
+    ];
+    const expectedTr = [
+      "Seçiniz",
+      "1200 cm³'e kadar otomobil",
+      "1201 - 1300 cm³ arası otomobil",
+      "1301 - 1400 cm³ arası otomobil",
+      "1401 - 1500 cm³ arası otomobil",
+      "1501 - 1600 cm³ arası otomobil",
+      "1601 - 1800 cm³ arası otomobil",
+      "1801 - 2000 cm³ arası otomobil",
+      "2001 - 2500 cm³ arası otomobil",
+      "2501 cm³ üzeri otomobil",
+      "350 cm³'e kadar motosiklet, moped",
+      "350 cm³ üzeri motosiklet",
+      "1.5 tona kadar taşıma kapasiteli kamyonet",
+      "1.5 - 2.5 ton arası taşıma kapasiteli kamyonet",
+      "2.5 - 3.5 ton arası taşıma kapasiteli kamyonet",
+      "3.5 - 5 ton arası taşıma kapasiteli kamyonet",
+      "5 - 10 ton arası taşıma kapasiteli kamyonet",
+      "10 - 20 ton arası taşıma kapasiteli kamyonet",
+      "20 ton üzeri taşıma kapasiteli kamyonet",
+      "Bağlantı tertibatı olmayan çekiciler",
+      "Römork",
+      "7 koltuk üzeri otomobil ve 20 koltuğa kadar otobüs",
+      "20 koltuk üzeri 40 koltuğa kadar otobüs",
+      "40 koltuk üzeri otobüs",
+      "Troleybüs, tramvay",
+      "İnşaat ekipmanı"
+    ];
+    eq(typeOptions.length, expectedEn.length, "the English expectations cover the list");
+    eq(typeOptions.length, expectedTr.length, "the Turkish expectations cover the list");
+    page.makeInput({
+      tag: "select",
+      name: "vehicle.type.id",
+      placeholder: "Вид МПС по обем/тонаж/места",
+      options: typeOptions.map((text, i) => ({ text, value: String(i) })),
+      selectedIndex: 1,
+    });
+    runOverlay(
+      page,
+      overlayPayload(
+        { mode: "walkin", source: "scan", scanFile: "f.jpg", autonomous: true, visitId: "vTypeAll", fields: {} },
+        { ready: true, fill: false, issued: false }
+      )
+    );
+    const shadow = page.overlayShadow();
+    languageThenCountry(shadow, "autoLangEn");
+    const shell = shadow.getElementById("autoShell");
+    const fields = shadow.getElementById("autoFields");
+    eq(
+      findClass(fields, "auto-pick-value")[0].textContent,
+      expectedEn[1],
+      "the chosen vehicle type is shown in English"
+    );
+    findClass(fields, "auto-pick")[0].click();
+    let box = findClass(shell, "auto-pick-box")[0];
+    eq(
+      findClass(box, "auto-pick-item").map((n) => n.textContent),
+      expectedEn,
+      "the whole vehicle type list in English"
+    );
+    ok(
+      !findClass(box, "auto-pick-item").some((n) => /[\u0400-\u04FF]/.test(n.textContent)),
+      "no Bulgarian option is left in the vehicle type list"
+    );
+    findClass(box, "auto-pick-close")[0].click();
+
+    shadow.getElementById("autoLangSwitchTr").click();
+    eq(
+      findClass(fields, "auto-pick-value")[0].textContent,
+      expectedTr[1],
+      "the chosen vehicle type follows the language switch"
+    );
+    findClass(fields, "auto-pick")[0].click();
+    box = findClass(shell, "auto-pick-box")[0];
+    eq(
+      findClass(box, "auto-pick-item").map((n) => n.textContent),
+      expectedTr,
+      "the whole vehicle type list in Turkish"
+    );
+    ok(
+      !findClass(box, "auto-pick-item").some((n) => /[\u0400-\u04FF]/.test(n.textContent)),
+      "no Bulgarian option is left in the Turkish list"
+    );
+    findClass(box, "auto-pick-close")[0].click();
   });
 
   await check("the non-Turk tax follows the country choice automatically", () => {
@@ -2468,6 +3594,57 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     eq(shadow.getElementById("autoNav").style.display, "none", "no step buttons on a page with no fields");
   });
 
+  await check("the veil on a control-less page comes off by itself, so that page's save step is reachable", async () => {
+    // The portal's own confirm step (BorderStatusStep.isc) carries no fields at
+    // all: its only control is the "Запиши" submit that posts the policy to
+    // BorderStatusStep-Save.isc. A submit is not a field, so the page counts as
+    // control-less and gets the preparing veil - but the portal draws nothing
+    // more on it and the fill pass has nothing to type, so nothing would ever
+    // refresh the wizard again: the veil stayed up for ever, the kiosk sat on
+    // "Подготовка…" and the customer could never finish the policy.
+    ok(
+      FIELDS.includes("var AUTO_NO_CONTROLS_MS = 4000") &&
+        FIELDS.includes("waiting = Date.now() - state.noControlsSince < AUTO_NO_CONTROLS_MS"),
+      "the control-less veil is a timed window, not an open-ended wait"
+    );
+    ok(
+      FIELDS.includes("autoWaitTimer = setTimeout(function () {"),
+      "the wizard re-checks itself when that window ends"
+    );
+    const page = fakePage();
+    const save = page.makeInput({ type: "submit", id: "saveButton" });
+    save.setAttribute("value", "Запиши");
+    runOverlay(
+      page,
+      overlayPayload(
+        {
+          mode: "walkin",
+          source: "scan",
+          scanFile: "f.jpg",
+          autonomous: true,
+          visitId: "vConfirm",
+          autoLang: "bg",
+          autoCountry: "TR",
+          fields: {},
+          suspicious: [],
+          translations: {},
+          conflicts: {},
+        },
+        { ready: true, fill: false, issued: false }
+      )
+    );
+    const shadow = page.overlayShadow();
+    const shell = shadow.getElementById("autoShell");
+    ok(shell.classList.contains("auto-waiting"), "the preparing veil is up while the page is read");
+    eq(shadow.getElementById("autoNav").style.display, "none", "no step buttons while it is up");
+    await new Promise((resolve) => setTimeout(resolve, 4300));
+    ok(!shell.classList.contains("auto-waiting"), "the veil comes off when the window ends");
+    const issue = shadow.getElementById("autoIssue");
+    eq(issue.style.display, "flex", "the portal's own save control is offered as Next step");
+    issue.click();
+    eq(save.clicked, true, "the portal's \"Запиши\" control was clicked");
+  });
+
   await check("a kiosk page not ready yet keeps the loading veil, then shows the filled form", () => {
     // Every portal page is injected twice: at dom-ready (not ready, nothing
     // typed) and again when it finished loading (ready, values typed in).
@@ -2512,6 +3689,59 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     ok(shown, "the wizard input is drawn");
     eq(shown.value, "34ABC123", "the card already holds the value on its first paint");
     ok(!cards[0].classList.contains("auto-awaiting"), "no loading sweep once the value is in");
+  });
+
+  await check("a freshly loaded form is not handed over before it has settled", async () => {
+    // The fill pass, its retries and the wizard's own passes still run for a
+    // second or two after the page finished loading: a customer who started
+    // scrolling the instant the cards appeared felt the page stutter. The
+    // preparing veil stays up a moment longer, then the form is handed over
+    // already still.
+    ok(
+      FIELDS.includes("var AUTO_SETTLE_MS = 1800") &&
+        FIELDS.includes("var AUTO_SETTLE_MAX_MS = 3200") &&
+        FIELDS.includes('autoShell.classList.toggle("auto-settling", settling)'),
+      "the settle veil has its own window (1.8 s, capped at 3.2 s for a fill that keeps retrying)"
+    );
+    ok(
+      FIELDS.includes(".auto-shell.auto-settling::after") &&
+        FIELDS.includes(".auto-shell.auto-settling .auto-busy{display:flex;}"),
+      "the settle veil covers the screen with the same spinner as the preparing one"
+    );
+    ok(
+      FIELDS.includes("if (autoShell.parentNode == null) return;"),
+      "the timers of a shell a later injection replaced stop working on it"
+    );
+    const page = fakePage();
+    page.makeInput({ name: "vehicle.dkn", placeholder: "Регистрационен номер (ДКН):" });
+    runOverlay(
+      page,
+      overlayPayload(
+        {
+          mode: "walkin",
+          source: "scan",
+          scanFile: "f.jpg",
+          autonomous: true,
+          visitId: "vSettle",
+          autoLang: "bg",
+          autoCountry: "TR",
+          fields: {},
+        },
+        { ready: true, fill: false, issued: false }
+      )
+    );
+    const shadow = page.overlayShadow();
+    const shell = shadow.getElementById("autoShell");
+    ok(shell.classList.contains("auto-settling"), "the settle veil is up the moment the page is ready");
+    ok(!shell.classList.contains("auto-waiting"), "the page itself is ready (not still loading)");
+    eq(
+      findClass(shadow.getElementById("autoBusy"), "auto-busy-text")[0].textContent,
+      "Подготовка…",
+      "it says the same words as the loading screen"
+    );
+    ok(findClass(shadow.getElementById("autoFields"), "auto-card").length === 1, "the form is drawn under it");
+    await new Promise((resolve) => setTimeout(resolve, 2100));
+    ok(!shell.classList.contains("auto-settling"), "the veil is gone once the form has settled");
   });
 
   await check("a side pass landing while the page is still building keeps the preparing screen", () => {

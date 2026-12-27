@@ -242,6 +242,53 @@ const fakeRecognize = async () => [
     watcher.stop();
   });
 
+  await check("the OCR read stays in memory: the same picture is never read twice", async () => {
+    const dir = tmpDir();
+    const scans = [];
+    let reads = 0;
+    const watcher = new ScanWatcher({
+      dir,
+      log: recorder(),
+      settleMs: 30,
+      pollMs: 0,
+      recognize: async (file) => {
+        reads += 1;
+        return fakeRecognize(file);
+      },
+      onScan: (scan) => scans.push(scan),
+    });
+    watcher.start();
+    const file = path.join(dir, "kept.jpg");
+    fs.writeFileSync(file, "one");
+    await until(() => scans.length === 1, 5000, "the first read");
+    eq(reads, 1, "the OCR engine read the picture once");
+
+    // The same file version is asked for again (a page of the visit reopened,
+    // the visit started again for the same paper): it comes from memory and
+    // the engine is not run over the picture a second time.
+    const signature = watcher.signature("kept.jpg");
+    await watcher.process("kept.jpg", signature);
+    await watcher.process("kept.jpg", signature);
+    eq(reads, 1, "the OCR engine was not run again");
+    eq(scans.length, 3, "each hand-over reached the caller");
+    eq(scans[2].fields, scans[0].fields, "the fields read the first time are handed over");
+    ok(scans[2].fields !== scans[0].fields, "as a copy the caller may change");
+    eq(scans[2].elapsedMs, 0, "the hand-over from memory took no OCR time");
+    ok(
+      watcher.reads.size === 1,
+      "one read is kept per file version"
+    );
+
+    // A new picture written over the same name is a new version: the watcher
+    // reads it afresh and the old read is dropped.
+    fs.writeFileSync(file, "a different, longer picture");
+    ok(watcher.signature("kept.jpg") !== signature, "a rewritten file is a new version");
+    await until(() => scans.length === 4, 5000, "the new version's read");
+    eq(reads, 2, "the new version is read by the engine");
+    ok(watcher.reads.size === 1, "the old version's read is replaced");
+    watcher.stop();
+  });
+
   await check("a failed OCR hands nothing over and reports it", async () => {
     const dir = tmpDir();
     const scans = [];

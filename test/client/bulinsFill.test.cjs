@@ -547,6 +547,24 @@ function fakePage() {
     eq(period.value, "3", "the Turkish option is chosen");
   });
 
+  await check("the start date is never typed into the starting hour or minute", async () => {
+    // The policy page's three start controls can print the same words ("
+    // Başlangıç Tarihi"); they sit in that order too. Only the date takes the
+    // date - the hour and the minute are not the start date (see
+    // startTimePart and the kiosk's startHour / startMinute keys).
+    const page = fakePage();
+    const hour = page.makeInput("Başlangıç Tarihi", { name: "contract.ContractBeginHour" });
+    const minute = page.makeInput("Başlangıç Tarihi", { name: "contract.ContractBeginMinute" });
+    const date = page.makeInput("Başlangıç Tarihi", { name: "contract.ContractBegin" });
+    runOverlay(
+      page,
+      overlayPayload({ fields: { StartDate: "19.11.2026" } }, { fill: true })
+    );
+    eq(date.value, "19.11.2026", "the start date lands in the date field");
+    eq(hour.value, "", "never in the starting hour");
+    eq(minute.value, "", "never in the starting minute");
+  });
+
 
 
   await check("the country select takes the Bulgarian name the broker sent", async () => {

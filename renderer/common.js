@@ -1740,6 +1740,22 @@ const I18N = {
     "skipPrinting.off": "Skip printing: off",
     "skipPrinting.savedOn": "Printing is skipped on this computer",
     "skipPrinting.savedOff": "Printing is required again",
+    // The Settings tab's blanc stack: the pre-numbered blank policy forms loaded
+    // in the kiosk's printer. The kiosk's own visit takes the next blanc from it
+    // by itself (docs/blanc-stack.md). Admins only.
+    "settings.blancStack": "Blancs in the kiosk printer",
+    "settings.blancStackHint":
+      "The pre-numbered blank policy forms loaded in the kiosk's printer, lowest number first (the top sheet). A policy the kiosk issues takes the next blanc as its blanc number by itself, and every finished kiosk policy moves the number one forward. A worker's own walk-in never uses the stack. Admins only.",
+    "settings.blancStart": "Starting number",
+    "settings.blancEnd": "Ending number",
+    "blancStack.none": "No blancs loaded",
+    "blancStack.next": "Next blanc: {n} - {left} of {total} left",
+    "blancStack.finished": "The loaded blancs are used up (last: {e})",
+    "blancStack.saved": "The blancs in the printer are saved",
+    "blancStack.cleared": "The blancs in the printer are cleared",
+    "blancStack.invalid":
+      "Enter the starting and the ending number (the ending one not lower than the starting one)",
+    "blancStack.unavailable": "The blancs can only be set in the app window",
     "add.emailInfo": "Email",
     "add.emailInfoHint":
       "Show the email title and description in its own window, so it stays readable while the Bulins form covers this page.",
@@ -3791,6 +3807,23 @@ const I18N = {
     "skipPrinting.off": "Пропускане на печата: изключено",
     "skipPrinting.savedOn": "Печатът е пропуснат на този компютър",
     "skipPrinting.savedOff": "Печатът отново е задължителен",
+    // Бланките в принтера на терминала (табът „Настройки“): предварително
+    // номерираните празни бланки, заредени в принтера на терминала. Неговата
+    // застраховка взима следващия бланк оттам сама (docs/blanc-stack.md). Само
+    // за админи.
+    "settings.blancStack": "Бланки в принтера на терминала",
+    "settings.blancStackHint":
+      "Предварително номерираните празни бланки, заредени в принтера на терминала, от най-малкия номер (горния лист). Полицата, която терминалът издава, взима следващия бланк за своя номер на бланка сама, а всяка завършена полица на терминала мести номера с едно напред. Обикновена застраховка от служител не използва бланките. Само за админи.",
+    "settings.blancStart": "Начален номер",
+    "settings.blancEnd": "Краен номер",
+    "blancStack.none": "Няма заредени бланки",
+    "blancStack.next": "Следващ бланк: {n} - остават {left} от {total}",
+    "blancStack.finished": "Заредените бланки свършиха (последен: {e})",
+    "blancStack.saved": "Бланките в принтера са запазени",
+    "blancStack.cleared": "Бланките в принтера са изчистени",
+    "blancStack.invalid":
+      "Въведете началния и крайния номер (крайният да не е по-малък от началния)",
+    "blancStack.unavailable": "Бланките се задават само в прозореца на приложението",
     "add.emailInfo": "Имейл",
     "add.emailInfoHint":
       "Покажи заглавието и описанието на имейла в отделен прозорец, за да останат четими, докато формата на Bulins покрива тази страница.",
@@ -4640,6 +4673,50 @@ function setSkipPrintingEnabled(enabled) {
   } catch (err) {
     return false;
   }
+}
+
+// The blancs (pre-numbered blank policy forms) loaded in the kiosk's printer
+// (Settings tab, admins only): the starting and ending number typed for the
+// stack and the next one to use. The main process keeps the real state
+// (userData/blanc-stack.json); this localStorage copy is the mirror the
+// add-insurance form reads synchronously, so the next blanc lands in the
+// blanc-number box the moment the kiosk's form loads (see nextBlancNumber below
+// and renderer/AddInsurance/AddInsurance.js, prefillBlancFromStack). The same
+// shape as the main process keeps: { start, end, next }, 0 when nothing is
+// loaded.
+const BLANC_STACK_KEY = "blancStack";
+function getBlancStack() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(BLANC_STACK_KEY) || "null");
+    if (!raw || typeof raw !== "object") return { start: 0, end: 0, next: 0 };
+    return {
+      start: Number(raw.start) || 0,
+      end: Number(raw.end) || 0,
+      next: Number(raw.next) || 0,
+    };
+  } catch (err) {
+    return { start: 0, end: 0, next: 0 };
+  }
+}
+function setBlancStack(stack) {
+  try {
+    const start = Number(stack && stack.start) || 0;
+    const end = Number(stack && stack.end) || 0;
+    const next = Number(stack && stack.next) || 0;
+    if (!start || !end || end < start) localStorage.removeItem(BLANC_STACK_KEY);
+    else localStorage.setItem(BLANC_STACK_KEY, JSON.stringify({ start, end, next }));
+    return true;
+  } catch (err) {
+    return false;
+  }
+}
+// The blanc the form should offer: the lowest one still in the stack, 0 when no
+// blancs are loaded or the stack is used up (next sits past the last number).
+function nextBlancNumber() {
+  const stack = getBlancStack();
+  if (!stack.start || !stack.end || !stack.next) return 0;
+  if (stack.next < stack.start || stack.next > stack.end) return 0;
+  return stack.next;
 }
 
 function getPricingCache() {

@@ -333,6 +333,12 @@ function fnBody(src, name) {
       "the sheet is anchored to the shell"
     );
     ok(!FIELDS.includes(".auto-pick-box{position:fixed"), "never fixed to the portal page");
+    const pickBox = FIELDS.slice(
+      FIELDS.indexOf(".auto-pick-box{"),
+      FIELDS.indexOf(".auto-pick-panel{")
+    );
+    ok(pickBox.includes("align-items:center"), "a short list centres in the screen");
+    ok(!pickBox.includes("align-items:flex-end"), "it no longer hugs the bottom of the page");
     ok(!FIELDS.includes("max-height:70vh"), "no vh height of its own");
     ok(FIELDS.includes(".auto-pick-panel{width:min(760px,100%);max-height:100%;"), "capped at the shell's height");
     ok(FIELDS.includes("padding:16px;box-sizing:border-box;}"), "with a margin so the bottom is never cut off");

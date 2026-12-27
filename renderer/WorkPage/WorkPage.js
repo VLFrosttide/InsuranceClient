@@ -21690,6 +21690,9 @@ function settingsView() {
   const cards = [card, passwordCard];
   if (userRole === "1") cards.push(skipPrintingSettingsCard());
   if (userRole === "1") cards.push(autonomousSettingsCard());
+  // The blancs in the kiosk's printer (docs/blanc-stack.md): the kiosk's own
+  // numbering, set up with the kiosk - admins only, like the card above.
+  if (userRole === "1") cards.push(blancStackSettingsCard());
 
   Content.replaceChildren(heading, ...cards);
 }
@@ -21991,6 +21994,153 @@ async function syncSkipPrinting() {
     window.bridge.OnAdminSettings((next) => {
       if (!next || typeof next !== "object") return;
       setSkipPrintingEnabled(next.skipPrinting === true);
+      if (activeNav && activeNav.load === settingsView) settingsView();
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The blancs loaded in the kiosk's printer (Settings tab, admins only)
+// ---------------------------------------------------------------------------
+// The kiosk's printer is loaded with pre-numbered blank policy forms (blancs).
+// The starting and the ending number of that stack are typed here; the kiosk's
+// own visit then gets the next blanc (the lowest one still in the stack) in its
+// blanc-number box by itself, and every saved kiosk policy moves the stack one
+// number forward (see src/blancStack.js and docs/blanc-stack.md). A worker's
+// walk-in never touches the stack. The main process owns the real state
+// (userData/blanc-stack.json); the localStorage mirror (common.js, getBlancStack)
+// is what the form page reads synchronously when it loads.
+function blancStackSettingsCard() {
+  const card = el("section", null, { class: "settings-card" });
+  card.appendChild(el("h3", t("settings.blancStack")));
+
+  const stack = getBlancStack();
+  const row = el("div", null, { class: "settings-row settings-blanc-row" });
+
+  const startLabel = el("label", t("settings.blancStart"), {
+    class: "settings-label",
+  });
+  const startInput = input("number", stack.start || "");
+  startInput.classList.add("settings-input");
+  startInput.min = "1";
+  startInput.step = "1";
+  startInput.id = "BlancStackStartInput";
+  startLabel.setAttribute("for", startInput.id);
+
+  const endLabel = el("label", t("settings.blancEnd"), {
+    class: "settings-label",
+  });
+  const endInput = input("number", stack.end || "");
+  endInput.classList.add("settings-input");
+  endInput.min = "1";
+  endInput.step = "1";
+  endInput.id = "BlancStackEndInput";
+  endLabel.setAttribute("for", endInput.id);
+
+  const saveButton = el("button", t("save"), {
+    class: "secondary small",
+    type: "button",
+  });
+  const clearButton = el("button", t("clear"), {
+    class: "secondary small",
+    type: "button",
+  });
+  row.append(startLabel, startInput, endLabel, endInput, saveButton, clearButton);
+  card.appendChild(row);
+
+  const stateRow = el("div", null, { class: "settings-row settings-blanc-state" });
+  const state = el("span", null, { class: "settings-state" });
+  stateRow.appendChild(state);
+  card.appendChild(stateRow);
+
+  // What the form will offer next: the lowest number still in the stack, or a
+  // clear "nothing loaded" / "used up" line so the worker knows to load a new
+  // ream and type its numbers.
+  const syncState = () => {
+    const current = getBlancStack();
+    const next = nextBlancNumber();
+    if (!current.start || !current.end) {
+      state.textContent = t("blancStack.none");
+      state.classList.add("is-off");
+      return;
+    }
+    if (!next) {
+      state.textContent = fmt(t("blancStack.finished"), { e: String(current.end) });
+      state.classList.add("is-off");
+      return;
+    }
+    state.classList.remove("is-off");
+    state.textContent = fmt(t("blancStack.next"), {
+      n: String(next),
+      left: String(current.end - next + 1),
+      total: String(current.end - current.start + 1),
+    });
+  };
+  syncState();
+
+  // Save (or clear) the stack in the main process, then mirror its answer: main
+  // normalizes the range and owns the pointer, so the card shows what main kept.
+  const applyStack = async (start, end) => {
+    if (!window.bridge || typeof window.bridge.BlancStackSet !== "function") {
+      toast(t("blancStack.unavailable"), "error");
+      return false;
+    }
+    let result = null;
+    try {
+      result = await window.bridge.BlancStackSet(start, end);
+    } catch (err) {
+      console.warn("[BlancStack] Could not save the blancs:", err);
+      toast(t("serverError"), "error");
+      return false;
+    }
+    if (!result || result.ok === false) {
+      toast(
+        String((result && result.error) || "") || t("blancStack.invalid"),
+        "error"
+      );
+      return false;
+    }
+    setBlancStack(result);
+    startInput.value = result.start || "";
+    endInput.value = result.end || "";
+    syncState();
+    toast(
+      t(start || end ? "blancStack.saved" : "blancStack.cleared"),
+      "success"
+    );
+    return true;
+  };
+
+  saveButton.addEventListener("click", () => {
+    void applyStack(Number(startInput.value), Number(endInput.value));
+  });
+  clearButton.addEventListener("click", () => {
+    void applyStack(0, 0);
+  });
+
+  card.appendChild(el("p", t("settings.blancStackHint"), { class: "muted" }));
+  return card;
+}
+
+// Keep the localStorage copy of the blanc stack in step with the main process
+// (which owns the file and the pointer the kiosk's form advances): the form page
+// reads the copy, so it is mirrored on every dashboard load - the stack belongs
+// to the computer and its printer, not to an account, and the kiosk's visit is
+// saved by an admin session's window.
+async function syncBlancStack() {
+  if (!window.bridge || typeof window.bridge.BlancStackGet !== "function") {
+    return;
+  }
+  try {
+    const state = await window.bridge.BlancStackGet();
+    if (state && typeof state === "object") setBlancStack(state);
+  } catch (err) {
+    console.warn("[BlancStack] Could not read the blancs:", err);
+  }
+  if (typeof window.bridge.OnBlancStack === "function") {
+    window.bridge.OnBlancStack((next) => {
+      if (!next || typeof next !== "object") return;
+      setBlancStack(next);
       if (activeNav && activeNav.load === settingsView) settingsView();
     });
   }
@@ -22643,6 +22793,7 @@ async function init() {
   setupScanPoller();
   syncAutonomousMode();
   syncSkipPrinting();
+  syncBlancStack();
   setupPresenceSocket();
   fetchUnreadEmails();
   initializeBrokerPricing();

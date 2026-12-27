@@ -12,14 +12,18 @@
 //               ScanCaptured from main); a loading animation is shown
 //   visit       the Bulins portal is opened over this page in touch mode (the
 //               autonomous wizard in src/bulinsFields.js), filled from the scan
-//   done/error  the visit ended; back to the landing page after a few seconds
+//   done/error  the visit ended: once the policy's paper copies are out the
+//               Done screen is the "insurance issued, thank you" one, which
+//               lingers a few seconds and then returns to the landing page
 //
 // The visit starts exactly like the dashboard's scanned walk-in
 // (WorkPage.startScannedWalkIn), only with autonomous: true - main draws the
 // portal view on THIS window. On the portal's saved page main completes the
 // visit by itself once both PDFs are here; the close then hands the policy to
 // the auto-save form in the app's own window (localStorage + IPC) and the
-// kiosk shows its Done screen. See docs/autonomous-mode.md.
+// kiosk shows its Done screen - first saying the documents are being printed,
+// then the thank-you screen once the print queue reports both copies settled.
+// See docs/autonomous-mode.md.
 
 const Kiosk = document.getElementById("Kiosk");
 const ScreenIds = {
@@ -120,8 +124,9 @@ const SCREEN_TEXT = {
     processingHint: "Lütfen birkaç saniye bekleyin.",
     portalTitle: "Form hazırlanıyor…",
     portalHint: "Lütfen birkaç saniye bekleyin.",
-    doneTitle: "Tamamlandı!",
-    doneHint: "Poliçeniz yazdırılıyor. Lütfen belgelerinizi alın.",
+    doneTitle: "Poliçeniz düzenlendi",
+    donePrintingHint: "Poliçeniz yazdırılıyor. Lütfen belgelerinizi alın.",
+    doneHint: "Teşekkür ederiz! Poliçeniz yazdırıldı. Lütfen belgelerinizi alın.",
     doneHintNoPrint: "Poliçeniz hazır.",
     errorTitle: "Lütfen bir görevliye başvurun",
     errorHint: "Belge otomatik olarak işlenemedi.",
@@ -142,8 +147,9 @@ const SCREEN_TEXT = {
     processingHint: "Please wait a few seconds.",
     portalTitle: "Preparing your form…",
     portalHint: "Please wait a few seconds.",
-    doneTitle: "Done!",
-    doneHint: "Your policy is being printed. Please take your documents.",
+    doneTitle: "Insurance issued",
+    donePrintingHint: "Your policy is being printed. Please take your documents.",
+    doneHint: "Thank you! Your policy has been printed. Please take your documents.",
     doneHintNoPrint: "Your policy is ready.",
     errorTitle: "Please ask an employee at the desk",
     errorHint: "The document could not be processed automatically.",
@@ -165,8 +171,9 @@ const SCREEN_TEXT = {
     processingHint: "Моля, изчакайте няколко секунди.",
     portalTitle: "Формулярът се подготвя…",
     portalHint: "Моля, изчакайте няколко секунди.",
-    doneTitle: "Готово!",
-    doneHint: "Полицата ви се отпечатва. Моля, вземете документите си.",
+    doneTitle: "Полицата е издадена",
+    donePrintingHint: "Полицата ви се отпечатва. Моля, вземете документите си.",
+    doneHint: "Благодарим ви! Полицата ви е отпечатана. Моля, вземете документите си.",
     doneHintNoPrint: "Полицата ви е готова.",
     errorTitle: "Моля, обърнете се към служител",
     errorHint: "Документът не можа да бъде обработен автоматично.",
@@ -479,6 +486,10 @@ function resetKioskFlow() {
   busy = false;
   handoffDone = false;
   startChoice = null;
+  // A read still running belongs to the cancelled customer: its answer is
+  // dropped in main (see CancelAutonomousFlow), so it is no longer a scan the
+  // kiosk is waiting for.
+  scanReadingAt = 0;
   closeCancelConfirm();
   clearWalkInHandoff();
   try {
@@ -507,9 +518,21 @@ async function cancelWholeProcess() {
 }
 
 // How long the Done / Error screens stay before the kiosk returns to the
-// landing page.
-const RESET_TIMEOUTS = { done: 9000, error: 14000 };
+// landing page. The Done screen is the "insurance issued, thank you" one by the
+// time this countdown starts: it waits for the policy's two paper copies first
+// (see armPrintWait / finishDoneScreen), and only then shows its thank-you words
+// for this long before the next customer picks a language and country.
+const RESET_TIMEOUTS = { done: 4000, error: 14000 };
+// How long the Done screen waits for main to report the visit's printing
+// before it shows the thank-you screen anyway: a print that never reports back
+// (or a paper copy that was never printed) must not pin the kiosk on it.
+const PRINT_SETTLE_TIMEOUT_MS = 25000;
 let resetTimer = null;
+let printWaitTimer = null;
+// The finished visit whose printing the Done screen is waiting for, and whether
+// its paper copies have settled (the thank-you screen is up).
+let doneVisitId = "";
+let donePrinted = false;
 // The portal visit that is open right now: { scan, visitId } or null.
 let visit = null;
 // One scan at a time while the visit is starting / a scan is being claimed.
@@ -519,6 +542,14 @@ let handoffDone = false;
 // When the processing screen went up (a spinner with no scan behind it must
 // not stay up for ever).
 let processingSince = 0;
+// When the ScanWatcher began reading a document (ScanProcessing), cleared by
+// its ScanCaptured answer: while a read is running the document IS a scan in
+// hand, so the kiosk keeps its waiting screen (it never falls back to "place
+// your document on the scanner" with the paper already being read). The OCR
+// read is bounded in main (src/scans.js), so a read whose answer never comes
+// cannot pin the screen longer than this.
+let scanReadingAt = 0;
+const SCAN_READING_TIMEOUT_MS = 5 * 60 * 1000;
 // Scans whose visit just failed: a short cooldown, so a broken portal or a
 // refused login is not retried in a tight loop. The scan stays queued.
 const SCAN_RETRY_COOLDOWN_MS = 90 * 1000;
@@ -544,6 +575,20 @@ function scanCooldownActive(id) {
     return false;
   }
   return true;
+}
+
+// The kiosk's own Bulins login was entered again (or accepted again): what put
+// the last scan on a cooldown was the refused login, and that is fixed now, so
+// the wait is dropped and a document that is already scanned continues at once
+// instead of sitting in the queue until the cooldown runs out.
+function clearScanCooldowns() {
+  scanCooldowns.clear();
+}
+
+// True while the ScansFolder is reading a document right now (ScanProcessing
+// arrived and its ScanCaptured answer has not come back yet).
+function scanReading() {
+  return scanReadingAt > 0 && Date.now() - scanReadingAt < SCAN_READING_TIMEOUT_MS;
 }
 // The kiosk's own Bulins login as main reports it: saved? which username? did
 // the portal refuse it? Nothing starts (and no scan is taken) until it is set.
@@ -616,6 +661,16 @@ function setState(state, title, hint) {
     if (!node) continue;
     node.classList.toggle("hidden", name !== target);
   }
+  if (target !== "done") {
+    // The thank-you screen belongs to the visit that just finished: the next
+    // screen drops its print wait, and a late print report is ignored.
+    donePrinted = false;
+    doneVisitId = "";
+    if (printWaitTimer) {
+      clearTimeout(printWaitTimer);
+      printWaitTimer = null;
+    }
+  }
   if (target === "start") {
     renderStartScreen();
   } else if (target === "idle") {
@@ -629,8 +684,16 @@ function setState(state, title, hint) {
     // Done screen does not tell the customer to wait for paper.
     const skipPrint =
       typeof isSkipPrintingEnabled === "function" && isSkipPrintingEnabled();
+    if (skipPrint) donePrinted = true;
+    // The policy is issued; its two paper copies come out a moment later (main
+    // reports them, see handlePrintSettled). Until then the screen says the
+    // documents are being printed - the thank-you screen follows.
     DoneHint.textContent =
-      hint || kioskText(skipPrint ? "doneHintNoPrint" : "doneHint");
+      hint ||
+      (donePrinted
+        ? kioskText(skipPrint ? "doneHintNoPrint" : "doneHint")
+        : kioskText("donePrintingHint"));
+    if (!donePrinted) armPrintWait();
   } else if (target === "error") {
     ErrorTitle.textContent = title || kioskText("errorTitle");
     ErrorHint.textContent = hint || kioskText("errorHint");
@@ -641,7 +704,12 @@ function setState(state, title, hint) {
     clearTimeout(resetTimer);
     resetTimer = null;
   }
-  const wait = RESET_TIMEOUTS[target];
+  // The Done screen's countdown starts with the thank-you screen (the paper is
+  // out); the error screen simply lingers.
+  const wait =
+    target === "done"
+      ? (donePrinted ? RESET_TIMEOUTS.done : 0)
+      : RESET_TIMEOUTS[target];
   if (wait) {
     resetTimer = setTimeout(() => {
       resetTimer = null;
@@ -652,6 +720,54 @@ function setState(state, title, hint) {
       setState("start");
     }, wait);
   }
+}
+
+// The Done screen waits for the visit's two paper copies: main reports them
+// (AutonomousPrintSettled) once the print queue has handed the last copy to the
+// printer, and only then does the screen turn into the thank-you one. The
+// copies are usually out before the visit closes, so the state is asked once
+// when the screen opens as well; a print that never reports back releases the
+// screen after PRINT_SETTLE_TIMEOUT_MS instead of pinning the kiosk on it.
+function armPrintWait() {
+  if (printWaitTimer) return;
+  printWaitTimer = setTimeout(() => {
+    printWaitTimer = null;
+    finishDoneScreen();
+  }, PRINT_SETTLE_TIMEOUT_MS);
+  const bridge = window.bridge || {};
+  if (doneVisitId && typeof bridge.AutonomousPrintState === "function") {
+    Promise.resolve(bridge.AutonomousPrintState(doneVisitId))
+      .then((answer) => {
+        if (answer && answer.settled === true) {
+          handlePrintSettled({ visitId: doneVisitId });
+        }
+      })
+      .catch(() => {});
+  }
+}
+
+// main: both paper copies of this visit have settled (printed, skipped or
+// failed). A report for another visit is ignored - the screen may already be
+// the next customer's.
+function handlePrintSettled(info) {
+  if (Kiosk.dataset.state !== "done") return;
+  const id = info && info.visitId ? String(info.visitId) : "";
+  if (doneVisitId && id && id !== doneVisitId) return;
+  finishDoneScreen();
+}
+
+// The thank-you screen: the same Done screen, now that the paper is out. It
+// lingers RESET_TIMEOUTS.done, then the kiosk returns to the landing page
+// (language and country) for the next customer.
+function finishDoneScreen() {
+  if (printWaitTimer) {
+    clearTimeout(printWaitTimer);
+    printWaitTimer = null;
+  }
+  if (Kiosk.dataset.state !== "done" || donePrinted) return;
+  donePrinted = true;
+  klog("policy printed; showing the thank-you screen.");
+  setState("done");
 }
 
 function newVisitId() {
@@ -694,6 +810,9 @@ function applyCredentialsState(status) {
     else updateLoginTexts();
     return;
   }
+  // The kiosk login is usable again (entered anew after a refusal): the scans
+  // that refusal had put on a cooldown may continue (see clearScanCooldowns).
+  clearScanCooldowns();
   if (Kiosk.dataset.state === "login") {
     startChoice = null;
     setState("start");
@@ -839,6 +958,9 @@ async function submitLogin() {
       };
       LoginPassword.value = "";
       closeLoginKeyboard();
+      // The refused login is replaced by this one: the scan that hit the
+      // refusal may continue (see clearScanCooldowns).
+      clearScanCooldowns();
       // The landing page next: the customer picks the language and country
       // before the scan screen.
       startChoice = null;
@@ -941,9 +1063,15 @@ async function handleScan(scan) {
   if (visit || busy) return; // the scan stays queued in main until the kiosk is free
   if (scanCooldownActive(scan.id)) {
     // This scan's visit just failed (portal page did not load, login refused):
-    // wait before trying it again. Nothing claimed it, so it stays queued.
-    if (Kiosk.dataset.state === "processing" && !visit && !busy) {
-      setState("idle");
+    // it is tried again once the cooldown is over. Nothing claimed it, so it
+    // stays queued in main - and the kiosk keeps its waiting screen until then.
+    // Dropping back to "place your document on the scanner" invited a second
+    // scan of the same paper (which the cooldown refused too), so the flow
+    // looked like it had started over. The 4 s poll picks the scan up again the
+    // moment the cooldown is over.
+    klog(`scan ${scan.id || scan.name || ""}: waiting out its retry cooldown.`);
+    if (Kiosk.dataset.state !== "processing") {
+      setState("processing", kioskText("portalTitle"), kioskText("portalHint"));
     }
     return;
   }
@@ -1091,6 +1219,10 @@ function handleBulinsClosed(context) {
         paymentType: context.paymentType === "Card" ? "Card" : "Cash",
         errors: Array.isArray(context.errors) ? context.errors : [],
         issued: context.issued === true,
+        // Marks the hand-off as the kiosk's: the auto-save form takes the next
+        // blanc from the printer's stack only for this visit (a worker's own
+        // walk-in never touches the stack - see docs/blanc-stack.md).
+        autonomous: true,
       };
       localStorage.setItem("bulinsPrefill", JSON.stringify(prefill));
       if (context.scanFile) {
@@ -1105,6 +1237,12 @@ function handleBulinsClosed(context) {
     } catch (err) {
       console.error("[Autonomous] Failed to store the hand-off:", err);
     }
+    // The Done screen first says the documents are being printed; it becomes
+    // the "insurance issued, thank you" screen when main reports both paper
+    // copies settled (see handlePrintSettled), and the landing page follows a
+    // few seconds later.
+    doneVisitId = String(context.visitId || "");
+    donePrinted = false;
     setState("done");
     try {
       if (
@@ -1144,13 +1282,27 @@ async function checkPendingScans() {
       if (state && state.open) return;
     }
     const scans = await window.bridge.ScansListPending();
-    const next = Array.isArray(scans)
-      ? scans.find((scan) => scan && scan.id && !scanCooldownActive(scan.id))
-      : null;
+    const queued = Array.isArray(scans)
+      ? scans.filter((scan) => scan && scan.id)
+      : [];
+    const next = queued.find((scan) => !scanCooldownActive(scan.id));
     if (!next) {
-      // Nothing waiting: a "processing" screen that has been up for a while
-      // with no scan behind it must not stay there for ever.
+      // Nothing to start this moment. A scan that is still queued (waiting out
+      // its retry cooldown) and a document the OCR is reading right now are both
+      // a scan in hand: the waiting screen stays up and this poll picks it up
+      // again, instead of falling back to "place your document on the scanner"
+      // over a document that was just scanned.
+      const waiting = queued.length > 0 || scanReading();
+      if (waiting && Kiosk.dataset.state === "idle" && !visit && !busy) {
+        // The scan screen would ask for a document that is already in the
+        // queue: wait for it here instead (the poll starts it when the
+        // cooldown is over).
+        klog("queued scan is waiting out its retry cooldown; waiting screen on");
+        setState("processing", kioskText("portalTitle"), kioskText("portalHint"));
+        return;
+      }
       if (
+        !waiting &&
         Kiosk.dataset.state === "processing" &&
         !visit &&
         !busy &&
@@ -1187,8 +1339,15 @@ async function reconcileVisit() {
     if (!state || state.open) return;
     klog("visit reconciled: main reports the portal view closed");
     visit = null;
-    if (state.completed === true) setState("done");
-    else setState("error");
+    if (state.completed === true) {
+      // The same Done screen as a reported close: it waits for the visit's
+      // paper copies and then thanks the customer.
+      doneVisitId = String(current.visitId || "");
+      donePrinted = false;
+      setState("done");
+    } else {
+      setState("error");
+    }
   } catch (err) {}
 }
 
@@ -1263,6 +1422,9 @@ function initKiosk() {
   if (typeof bridge.OnScanProcessing === "function") {
     bridge.OnScanProcessing(() => {
       if (!visit && startChoice && Kiosk.dataset.state !== "login") {
+        // The OCR is reading a document right now: it is a scan in hand until
+        // its ScanCaptured answer comes back (see scanReading).
+        scanReadingAt = Date.now();
         setState("processing");
       }
     });
@@ -1272,11 +1434,23 @@ function initKiosk() {
   }
   if (typeof bridge.OnScanCaptured === "function") {
     bridge.OnScanCaptured((scan) => {
+      // The read is over (read, unreadable or failed): its answer is in hand.
+      scanReadingAt = 0;
+      // A capture is a document just read: the customer has put the paper on
+      // the scanner (again). A wait a failed visit had set for this very scan
+      // is over now, so the same paper scanned again is taken up at once
+      // instead of sitting out the 90 s retry cooldown on the preparing screen.
+      if (scan && scan.id) scanCooldowns.delete(String(scan.id));
       void handleScan(scan);
     });
   }
   if (typeof bridge.OnBulinsClosed === "function") {
     bridge.OnBulinsClosed((context) => handleBulinsClosed(context));
+  }
+  // The Done screen turns into the thank-you screen when main reports the
+  // visit's two paper copies settled (printed, skipped or failed).
+  if (typeof bridge.OnAutonomousPrintSettled === "function") {
+    bridge.OnAutonomousPrintSettled((info) => handlePrintSettled(info));
   }
   // The kiosk's own Bulins login: the login screen first, when none is saved.
   if (LoginUsername && LoginPassword && LoginSubmit) {

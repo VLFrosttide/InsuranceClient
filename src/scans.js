@@ -1102,6 +1102,10 @@ export class ScanWatcher {
     recognize = recognizeFile,
     log = console,
     ignore = () => false,
+    // Called as ignore(file, signature, options) before a settled scan is read;
+    // true means "do not read this one". `options.startup` is true for a file
+    // that was already in the folder when the app started (see start / scan):
+    // the same picture landing there later is a new scan of the paper.
     settleMs = 1000,
     outFile = path.join(path.dirname(dir), "OCRScans.txt"),
     pollMs = 5000,
@@ -1153,9 +1157,16 @@ export class ScanWatcher {
     this.watcher = null;
     this.pollTimer = null;
     this.seen = new Map(); // file name -> scanSignature of the handled version
+    // File names the startup pass took in inside the grace window (see start /
+    // scan): handed to `ignore` as options.startup.
+    this.startupNames = new Set();
     this.pending = new Set(); // file names still being written
     this.scanning = false; // true while a pending file is being written
     this.scanningName = ""; // the last file reported as being scanned
+    // The OCR read of each scan version, kept in memory (see readKey /
+    // cachedRead): the engine never reads the same picture twice.
+    this.reads = new Map();
+    this.readCacheMax = 8;
     this.queue = Promise.resolve(); // OCR runs one scan at a time
     this.stopped = true;
     this.watchErrorLogged = false;
@@ -1239,8 +1250,10 @@ export class ScanWatcher {
     this.rememberExisting();
     this.attach();
     // A file written within the grace window was left unseen; the normal pass
-    // reads it now instead of ignoring it as an old scan.
-    if (this.startupGraceMs > 0) this.scan();
+    // reads it now instead of ignoring it as an old scan. That pass is marked
+    // as the startup one: those files were already in the folder, so they are
+    // not a document the customer has just scanned.
+    if (this.startupGraceMs > 0) this.scan(true);
 
     if (this.pollMs > 0) {
       this.pollTimer = setInterval(() => this.tick(), this.pollMs);
@@ -1263,6 +1276,7 @@ export class ScanWatcher {
     }
     this.watcher = null;
     this.pending.clear();
+    this.startupNames.clear();
     this.scanning = false;
     this.scanningName = "";
   }
@@ -1310,6 +1324,62 @@ export class ScanWatcher {
     }
   }
 
+  // --- The OCR read kept in memory -----------------------------------------
+  //
+  // One read costs the whole pipeline: straighten, crop, the two 5x greyscale
+  // passes through the OCR engine and the panel readers. Opening the visit
+  // again - a page reopened, the on-screen wizard walked back and forth, the
+  // scan picked up again after a failed visit - must not pay for it twice.
+  // Every finished read is kept under the file's own version (`scanSignature`:
+  // size, mtime, birth, dev, ino), so it is handed over from memory while the
+  // picture is unchanged; a newer write of the same name has a new signature
+  // and is read afresh. Bounded: the oldest read goes first.
+  readKey(file, signature) {
+    return `${String(file || "").toLowerCase()}\n${String(signature || "")}`;
+  }
+
+  cachedRead(file, signature) {
+    const key = this.readKey(file, signature);
+    const hit = this.reads.get(key);
+    if (!hit) return null;
+    if (!fs.existsSync(file)) {
+      this.reads.delete(key); // the paper is gone: nothing to hand over
+      return null;
+    }
+    return hit;
+  }
+
+  rememberRead(file, signature, scan) {
+    if (!scan) return;
+    const key = this.readKey(file, signature);
+    const prefix = `${String(file || "").toLowerCase()}\n`;
+    // One read per file: a newer version replaces the older read.
+    for (const existing of Array.from(this.reads.keys())) {
+      if (existing !== key && existing.startsWith(prefix)) this.reads.delete(existing);
+    }
+    this.reads.set(key, scan);
+    while (this.reads.size > this.readCacheMax) {
+      this.reads.delete(this.reads.keys().next().value);
+    }
+  }
+
+  // Hand one scan to the caller. `fields` and the row lists are copied, so the
+  // queued scan in main is the caller's own to change - never the read kept
+  // here for the next hand-over.
+  emitScan(scan) {
+    if (!this.onScan || !scan) return;
+    try {
+      this.onScan({
+        ...scan,
+        fields: { ...(scan.fields || {}) },
+        suspicious: Array.isArray(scan.suspicious) ? [...scan.suspicious] : scan.suspicious,
+        hint: Array.isArray(scan.hint) ? scan.hint.map((row) => ({ ...row })) : scan.hint,
+      });
+    } catch (err) {
+      this.log.error(`[Scans] The scan handler failed for "${scan.name}":`, err);
+    }
+  }
+
   // Tell the caller whether the scanner is writing a file right now. One signal
   // when a new (or replaced) file appears, one when the last pending file has
   // settled, failed or was removed - only changes are reported, so the kiosk
@@ -1328,17 +1398,24 @@ export class ScanWatcher {
     }
   }
 
-  scan() {
+  // One pass over the folder: every file whose version is not known yet is
+  // taken in. `startup` marks the pass start() runs over the files the grace
+  // window left unseen - they were already there, so they are not a new scan.
+  scan(startup = false) {
     if (this.stopped) return;
     const names = this.list();
     for (const name of this.seen.keys()) {
-      if (!names.includes(name)) this.seen.delete(name);
+      if (!names.includes(name)) {
+        this.seen.delete(name);
+        this.startupNames.delete(name);
+      }
     }
     for (const name of names) {
       if (this.pending.has(name)) continue;
       const sig = this.signature(name);
       if (sig && this.seen.get(name) === sig) continue;
       this.pending.add(name);
+      if (startup) this.startupNames.add(name);
       // The scanner has started writing this file: tell the caller before the
       // settle wait, so the kiosk can show "scanning now" while it works.
       this.activity();
@@ -1350,6 +1427,9 @@ export class ScanWatcher {
   // changing, then queue it for OCR.
   async settle(name) {
     const started = Date.now();
+    // Remembered here, so a file the startup pass took in is never mistaken for
+    // a document scanned now (and the other way round).
+    const startup = this.startupNames.delete(name);
     let last = null;
     try {
       while (!this.stopped && Date.now() - started < this.settleTimeoutMs) {
@@ -1361,7 +1441,7 @@ export class ScanWatcher {
         }
         if (sig === last && !sig.startsWith("0:")) {
           this.seen.set(name, sig);
-          this.queue = this.queue.then(() => this.process(name, sig)).catch((err) => {
+          this.queue = this.queue.then(() => this.process(name, sig, startup)).catch((err) => {
             this.log.error("[Scans] Processing failed:", err);
           });
           return;
@@ -1375,10 +1455,24 @@ export class ScanWatcher {
     }
   }
 
-  async process(name, signature = this.signature(name)) {
+  // `startup` is true for a file the startup pass took in (see start / scan):
+  // it was already in the folder, not a document scanned now.
+  async process(name, signature = this.signature(name), startup = false) {
     if (this.stopped || !signature || signature !== this.signature(name)) return;
     const file = path.join(this.dir, name);
-    if (this.ignore(file, signature)) return;
+    if (this.ignore(file, signature, { startup: startup === true })) return;
+    // This exact picture was read already: hand the read over from memory
+    // instead of running the OCR engine over it again (see cachedRead). Moving
+    // back and forth between the visit's pages (or starting the visit again
+    // for the same paper) is therefore instant.
+    const cached = this.cachedRead(file, signature);
+    if (cached) {
+      this.log.log(
+        `[Scans] "${name}" was already read (${cached.elapsedMs} ms); handed over from memory.`
+      );
+      this.emitScan({ ...cached, elapsedMs: 0 });
+      return;
+    }
     const startedAt = Date.now();
     this.log.log(`[Scans] New scan: ${name}`);
     // The read is starting: tell the caller before the picture is straightened
@@ -1440,32 +1534,30 @@ export class ScanWatcher {
       // walk-in form (blank, with the scan file): the worker scanned it to start
       // the flow, so the paper must not be silently dropped.
       const scan = scanRecord(pages, panel ? { panel } : {});
+      const payload = {
+        file,
+        signature,
+        name,
+        ...scan,
+        // What the straightening did, for the scan window and the log: the
+        // upright crop kept in memory and a short note of the plan.
+        oriented: prepared && prepared.plan ? prepared.plan : null,
+        previewPlan: prepared?.previewPlan,
+        picture: prepared && prepared.base64 ? prepared.base64 : "",
+        elapsedMs: Date.now() - startedAt,
+        unreadable: !pages.some((page) => page.texts.some((entry) =>
+          String(entry.text || "").trim() || (entry.lines || []).some((line) => line.words?.length)
+        )),
+      };
       this.log.log(
-        `[Scans] "${name}" read in ${Date.now() - startedAt} ms: ` +
+        `[Scans] "${name}" read in ${payload.elapsedMs} ms: ` +
           `${Object.keys(scan.fields).length} field(s)` +
           (scan.panelFields ? `, ${scan.panelFields.length} mapped cell(s)` : "")
       );
-      if (this.onScan) {
-        try {
-          this.onScan({
-            file,
-            signature,
-            name,
-            ...scan,
-            // What the straightening did, for the scan window and the log: the
-            // upright crop kept in memory and a short note of the plan.
-            oriented: prepared && prepared.plan ? prepared.plan : null,
-            previewPlan: prepared?.previewPlan,
-            picture: prepared && prepared.base64 ? prepared.base64 : "",
-            elapsedMs: Date.now() - startedAt,
-            unreadable: !pages.some((page) => page.texts.some((entry) =>
-              String(entry.text || "").trim() || (entry.lines || []).some((line) => line.words?.length)
-            )),
-          });
-        } catch (err) {
-          this.log.error(`[Scans] The scan handler failed for "${name}":`, err);
-        }
-      }
+      // The read stays in memory for this file version: the same picture is
+      // never sent through the OCR engine twice.
+      this.rememberRead(file, signature, payload);
+      this.emitScan(payload);
     } catch (err) {
       // The text file keeps the previous scan: there is nothing to save.
       this.log.error(`[Scans] OCR failed for "${name}":`, err);
