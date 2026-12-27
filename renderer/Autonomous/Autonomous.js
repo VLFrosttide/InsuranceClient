@@ -37,6 +37,7 @@ const ScreenIds = {
 const IdleScreen = document.getElementById("IdleScreen");
 const IdleTitle = document.getElementById("IdleTitle");
 const IdleHint = document.getElementById("IdleHint");
+const ScanStartButton = document.getElementById("ScanStartButton");
 const ProcessingTitle = document.getElementById("ProcessingTitle");
 const ProcessingHint = document.getElementById("ProcessingHint");
 const DoneTitle = document.getElementById("DoneTitle");
@@ -120,6 +121,9 @@ const SCREEN_TEXT = {
     idleHint: "Araç tescil belgesini tarayıcıya koyun.",
     scanningTitle: "Belge taranıyor…",
     scanningHint: "Lütfen bekleyin, belge taranıyor.",
+    scanStart: "Taramayı başlat",
+    scanStarting: "Tarayıcı başlatılıyor…",
+    scanFailed: "Belge taranamadı. Lütfen bir görevliye başvurun.",
     processingTitle: "Belge okunuyor…",
     processingHint: "Lütfen birkaç saniye bekleyin.",
     portalTitle: "Form hazırlanıyor…",
@@ -143,6 +147,9 @@ const SCREEN_TEXT = {
     idleHint: "Put your vehicle registration certificate on the scanner.",
     scanningTitle: "Scanning now…",
     scanningHint: "Please wait, your document is being scanned.",
+    scanStart: "Start scanning",
+    scanStarting: "Starting the scanner…",
+    scanFailed: "The document could not be scanned. Please ask an employee at the desk.",
     processingTitle: "Reading your document…",
     processingHint: "Please wait a few seconds.",
     portalTitle: "Preparing your form…",
@@ -167,6 +174,9 @@ const SCREEN_TEXT = {
     idleHint: "Поставете свидетелството за регистрация на МПС на скенера.",
     scanningTitle: "Документът се сканира…",
     scanningHint: "Моля, изчакайте, документът се сканира.",
+    scanStart: "Започни сканиране",
+    scanStarting: "Скенерът се стартира…",
+    scanFailed: "Документът не можа да бъде сканиран. Моля, обърнете се към служител.",
     processingTitle: "Документът се разчита…",
     processingHint: "Моля, изчакайте няколко секунди.",
     portalTitle: "Формулярът се подготвя…",
@@ -416,6 +426,9 @@ function confirmLanding() {
     lang: normalizeKioskLang(landingState.lang),
     country: landingState.country || "TR",
   };
+  // A failure the previous customer saw on the scan screen is not this one's.
+  scanRequestAt = 0;
+  scanRequestError = "";
   klog(`landing: lang=${startChoice.lang} country=${startChoice.country}`);
   setState("idle");
   void checkPendingScans();
@@ -490,6 +503,11 @@ function resetKioskFlow() {
   // dropped in main (see CancelAutonomousFlow), so it is no longer a scan the
   // kiosk is waiting for.
   scanReadingAt = 0;
+  // A "Start scanning" request of the cancelled customer is dropped too: main
+  // drops the picture that lands after the cancel (see AutonomousScanNow in
+  // src/main.js), so it never opens a visit for the next customer.
+  scanRequestAt = 0;
+  scanRequestError = "";
   closeCancelConfirm();
   clearWalkInHandoff();
   try {
@@ -617,21 +635,86 @@ const LOGIN_KB_ROWS = {
 let scannerBusy = false;
 let scannerBusyAt = 0;
 const SCANNER_BUSY_TIMEOUT_MS = 2 * 60 * 1000;
+// The customer tapped "Start scanning" and main is acquiring the page from the
+// flatbed scanner at 200 dpi (AutonomousScanNow): `scanRequestAt` is when the
+// scanner was asked (0 = not asking) and `scanRequestError` is the last
+// failure, drawn on the scan screen until the next try.
+let scanRequestAt = 0;
+let scanRequestError = "";
+const SCAN_REQUEST_TIMEOUT_MS = 3 * 60 * 1000;
 
 // Draw the scan screen: the invitation, or "scanning now" while the scanner
-// is writing a document.
+// is asked for the page / writing the document. The "Start scanning" button is
+// down while the scanner works (and gone once the file is being scanned).
 function renderIdleScreen() {
   if (!IdleScreen) return;
   const scanning =
     scannerBusy && Date.now() - scannerBusyAt < SCANNER_BUSY_TIMEOUT_MS;
   if (!scanning) scannerBusy = false;
+  const asking = scanRequestAt > 0 && Date.now() - scanRequestAt < SCAN_REQUEST_TIMEOUT_MS;
+  if (!asking) scanRequestAt = 0;
   IdleScreen.classList.toggle("scanning", scanning);
+  IdleScreen.classList.toggle("asking", asking);
+  const working = scanning || asking;
   if (IdleTitle) {
-    IdleTitle.textContent = kioskText(scanning ? "scanningTitle" : "idleTitle");
+    IdleTitle.textContent = kioskText(working ? "scanningTitle" : "idleTitle");
   }
   if (IdleHint) {
-    IdleHint.textContent = kioskText(scanning ? "scanningHint" : "idleHint");
+    IdleHint.textContent = scanRequestError
+      ? kioskText("scanFailed")
+      : kioskText(working ? "scanningHint" : "idleHint");
   }
+  if (ScanStartButton) {
+    ScanStartButton.textContent = kioskText(asking ? "scanStarting" : "scanStart");
+    ScanStartButton.disabled = working;
+  }
+}
+
+// The "Start scanning" button: the document on the scanner is acquired from the
+// flatbed at 200 dpi by main (AutonomousScanNow) and written into Desktop\Scans;
+// the scan watcher then reads it exactly like a scan the scanner's own button
+// wrote (ScanActivity -> "scanning now", ScanProcessing -> the reading screen,
+// ScanCaptured -> the visit). The button only asks for the scan; it opens
+// nothing itself.
+async function startScanning() {
+  if (Kiosk.dataset.state !== "idle" || !startChoice || visit || busy) return;
+  if (scanRequestAt) return;
+  if (scannerBusy && Date.now() - scannerBusyAt < SCANNER_BUSY_TIMEOUT_MS) return;
+  if (typeof isAutonomousModeEnabled === "function" && !isAutonomousModeEnabled()) {
+    return;
+  }
+  const epoch = flowEpoch;
+  scanRequestError = "";
+  scanRequestAt = Date.now();
+  renderIdleScreen();
+  klog("scan button: asking for the document on the scanner (200 dpi).");
+  let answer = null;
+  try {
+    answer =
+      window.bridge && typeof window.bridge.AutonomousScanNow === "function"
+        ? await window.bridge.AutonomousScanNow()
+        : { ok: false, error: "unavailable" };
+  } catch (err) {
+    answer = { ok: false, error: String((err && err.message) || err) };
+  }
+  if (epoch !== flowEpoch) return; // the customer cancelled while the scanner ran
+  scanRequestAt = 0;
+  if (answer && answer.ok) {
+    // The picture is in the scans folder: the watcher's activity signal is on
+    // its way, so the scan screen already shows "Scanning now" and the button
+    // stays down until the read's processing screen takes over.
+    scannerBusy = true;
+    scannerBusyAt = Date.now();
+    klog(
+      `scan button: scanned "${answer.name || answer.file || "document"}" at ${
+        answer.dpi || 200
+      } dpi.`
+    );
+  } else {
+    scanRequestError = String((answer && answer.error) || "scan failed");
+    klog(`scan button: the scanner failed (${scanRequestError}).`);
+  }
+  if (Kiosk.dataset.state === "idle" && startChoice && !visit) renderIdleScreen();
 }
 
 // ScanActivity from main: true while the scanner writes a new scan, false when
@@ -641,6 +724,8 @@ function renderIdleScreen() {
 function applyScanActivity(info) {
   scannerBusy = info && info.scanning === true;
   scannerBusyAt = scannerBusy ? Date.now() : 0;
+  // A scan is arriving: the last "Start scanning" failure is no longer news.
+  if (scannerBusy) scanRequestError = "";
   if (Kiosk.dataset.state === "idle" && startChoice && !visit) renderIdleScreen();
 }
 
@@ -1358,6 +1443,7 @@ function initKiosk() {
   if (typeof getRole === "function" && getRole() !== "1") return;
   IdleTitle.textContent = kioskText("idleTitle");
   IdleHint.textContent = kioskText("idleHint");
+  if (ScanStartButton) ScanStartButton.textContent = kioskText("scanStart");
   ProcessingTitle.textContent = kioskText("processingTitle");
   ProcessingHint.textContent = kioskText("processingHint");
   DoneTitle.textContent = kioskText("doneTitle");
@@ -1398,6 +1484,12 @@ function initKiosk() {
   }
   if (StartContinue) {
     StartContinue.addEventListener("click", () => confirmLanding());
+  }
+  // The kiosk's own scan button: the customer puts the document on the flatbed
+  // and taps it; main scans one page at 200 dpi into Desktop\Scans, where the
+  // scan watcher reads it like any other scan.
+  if (ScanStartButton) {
+    ScanStartButton.addEventListener("click", () => void startScanning());
   }
   // Cancel and start over: the corner button asks first, in the customer's
   // language, and only confirms when "Yes" is tapped.

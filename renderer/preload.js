@@ -277,6 +277,10 @@ contextBridge.exposeInMainWorld("bridge", {
   // The customer cancelled the whole process (after confirming): main closes
   // the portal view, dismisses the scan and the kiosk starts over.
   AutonomousCancel: () => ipcRenderer.invoke("AutonomousCancel"),
+  // The kiosk's "Start scanning" button: main acquires one page from the
+  // flatbed scanner at 200 dpi into Desktop\Scans, where the scan watcher reads
+  // it like any other scan. Resolves { ok, file, name, dpi } or { ok: false, error }.
+  AutonomousScanNow: () => ipcRenderer.invoke("AutonomousScanNow"),
   // The kiosk's Done screen: has this visit's paper come out yet, and the
   // report from main once both copies have settled (printed, skipped or
   // failed). The kiosk turns the screen into the thank-you one on that report.
@@ -311,17 +315,29 @@ contextBridge.exposeInMainWorld("bridge", {
   },
 
   // ---------------------------------------------------------------------------
-  // Admin settings (Settings tab, admins only): per-computer switches main owns
-  // (userData/admin-settings.json). Right now "skip printing": while it is on
-  // the app skips the printing steps it normally does by itself (the
-  // certificate print before Bulins opens, the kiosk's scan print and the
-  // automatic printing of the downloaded PDFs). The dashboard mirrors the
-  // answer to localStorage (common.js: isSkipPrintingEnabled); the form page
-  // reads that copy synchronously.
+  // Admin settings (Settings tab, admins only): per-computer choices main owns
+  // (userData/admin-settings.json). "Skip printing": while it is on the app
+  // skips the printing steps it normally does by itself (the certificate print
+  // before Bulins opens, the kiosk's scan print and the automatic printing of
+  // the downloaded PDFs). "printer" / "scanner": the default printer every
+  // silent print goes to and the scanner the kiosk's Start scanning button
+  // scans on ("" = automatic). The dashboard mirrors the answer to localStorage
+  // (common.js: isSkipPrintingEnabled); the form page reads that copy
+  // synchronously.
   // ---------------------------------------------------------------------------
   AdminSettingsGet: () => ipcRenderer.invoke("AdminSettingsGet"),
   AdminSettingsSetSkipPrinting: (enabled) =>
     ipcRenderer.invoke("AdminSettingsSetSkipPrinting", enabled === true),
+  // The default printer (its OS device name) and the default scanner (its
+  // device id) the Settings tab picks for this computer; "" means automatic.
+  AdminSettingsSetPrinter: (name) =>
+    ipcRenderer.invoke("AdminSettingsSetPrinter", String(name || "")),
+  AdminSettingsSetScanner: (id) =>
+    ipcRenderer.invoke("AdminSettingsSetScanner", String(id || "")),
+  // The devices the Settings tab's pickers offer: printers ([{ name,
+  // displayName, isDefault }]) and scanners ({ ok, scanners: [{ id, name }] }).
+  PrintersList: () => ipcRenderer.invoke("PrintersList"),
+  ScannersList: () => ipcRenderer.invoke("ScannersList"),
   OnAdminSettings: (callback) => {
     const listener = (event, state) => callback(state);
     ipcRenderer.on("AdminSettingsChanged", listener);

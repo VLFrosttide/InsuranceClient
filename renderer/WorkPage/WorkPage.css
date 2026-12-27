@@ -1,29 +1,32 @@
-/* Broker requests (BrokerClient) on the same dashboard.
-   They are an email card in every respect - size, grid, search and waiting time -
-   with one difference: a violet outline and badge, so an employee can tell a
-   request that came through the server from an email at a glance. Violet is
-   already the "forwarded" accent, so it cannot be confused with the amber reply
-   edge, the green answered edge or the red overdue ring. A broker's follow-up
-   after the request itself adds that amber reply edge and badge AS WELL, so the
-   message is visible without the card stopping to look like a request. A request
-   somebody is working on right now is parked like a low-priority card. */
-/* The violet mark of a broker request: an inset outline that never fights the
-   email card's own edge, plus the matching badge. A decided request keeps the
-   mark, but its badge turns green with the answered card (below). */
-.email-card.email-card-request {
+/* Broker requests (Broker API and BrokerClient) on the same dashboard.
+   They are an email card in every respect - size, grid, search and waiting time.
+   An EXPRESS request adds a violet outline and badge, because the broker already
+   sent the vehicle facts; a STANDARD request is left a plain email card, so the
+   purple border alone tells an employee which cards still need the vehicle work.
+   Violet is already the "forwarded" accent, so it cannot be confused with the
+   amber reply edge, the green answered edge or the red overdue ring. A broker's
+   follow-up after the request itself adds that amber reply edge and badge AS
+   WELL, so the message is visible without the card stopping to look like a
+   request. A request somebody is working on right now is parked like a
+   low-priority card. */
+/* The violet mark of an EXPRESS broker request: an inset outline that never
+   fights the email card's own edge, plus the matching badge. A decided express
+   request keeps the mark, but its badge turns green with the answered card
+   (below). A standard request carries none of this and looks like an email. */
+.email-card.email-card-request-express {
   box-shadow: inset 0 0 0 1px rgba(163, 113, 247, 0.55);
 }
-.email-card.email-card-request:hover {
+.email-card.email-card-request-express:hover {
   box-shadow: inset 0 0 0 1px rgba(163, 113, 247, 0.9);
 }
-.email-card.email-card-request .email-card-badge {
+.email-card.email-card-request-express .email-card-badge {
   color: #c4a5fb;
   background: rgba(163, 113, 247, 0.16);
   border-color: rgba(163, 113, 247, 0.45);
 }
 /* A request the broker has written on since sending it: the email reply's amber
    badge joins the violet mark (the amber edge and tint come from
-   .email-card-reply further down). */
+   .email-card-reply further down). A standard request is amber either way. */
 .email-card.email-card-request.email-card-reply .email-card-badge {
   color: var(--warning);
   background: rgba(210, 153, 34, 0.16);
@@ -294,6 +297,22 @@ body {
   color: var(--muted);
 }
 .settings-autonomous-display .settings-select {
+  max-width: 340px;
+}
+/* The default printer and scanner pickers (admins only): one labelled select
+   per device, the same layout as the monitor picker above. */
+.settings-device-row {
+  margin-top: 12px;
+  gap: 8px 12px;
+}
+.settings-device-row .settings-label {
+  flex: 0 0 auto;
+  min-width: 92px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.settings-device-row .settings-select {
+  flex: 1 1 auto;
   max-width: 340px;
 }
 /* The blanc stack card: the starting and the ending number of the blancs loaded

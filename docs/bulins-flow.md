@@ -202,6 +202,41 @@ manual Print buttons (attachments, the scan window, a request's documents) are
 never affected: the switch only drops the prints the flow itself requires.
 Turning it off again makes the next certificate step require its print again.
 
+## The default printer and scanner (admins only)
+
+The **Settings** tab shows a **Printer & scanner** card to admins only, next to
+Skip printing. It stores two per-computer choices in the same
+`userData/admin-settings.json` the switch lives in
+(`{ skipPrinting, printer, scanner }`, `src/adminSettings.js`); both are
+**empty by default**, which means automatic.
+
+* **Printer** (`printer`, the OS device name, e.g. `Brother_QL_820NWB`). Every
+  silent print goes to it: `PrintOptionsFor` in `src/main.js` - the one place
+  that picks the printer for the certificate step, the kiosk's scan print, the
+  downloaded policy / invoice PDFs and the manual Print buttons (they print
+  silently too) - looks the chosen name up among the printers Windows lists and
+  uses it **instead of** the Windows default. A chosen name that is no longer on
+  the computer (printer removed, driver reinstalled) falls back to the Windows
+  default and says so in the print log (`print.log`); automatic (`""`) is the
+  old behaviour. The printers a computer offers come from
+  `webContents.getPrintersAsync()` (`PrintersList`).
+* **Scanner** (`scanner`, the scanner's device id). The kiosk's **Start
+  scanning** button (`AutonomousScanNow` -> `scanFlatbedInto`) passes it to the
+  scanner script as `SCAN_SCANNER_ID`; the script connects to that device when
+  it is attached and otherwise falls back to the first flatbed scanner, and the
+  scanner's name comes back in the answer and in `scans.log`. Automatic (`""`)
+  is the first flatbed scanner. The scanners are listed with
+  `Windows.Devices.Scanners.ImageScanner` (`ScannersList` -> `listScanners` in
+  `src/scans.js`: `[{ id, name }]`).
+
+Both are read at the moment a print or a scan starts, so a change in Settings
+takes effect on the next job - no restart. The setters
+(`AdminSettingsSetPrinter`, `AdminSettingsSetScanner`) are answered for the app
+window only, and choosing a device (anything but automatic) needs an admin
+session - the same `autonomousAdmin` gate the Skip printing switch uses; the
+card is drawn for admins only. A chosen device that is gone shows as Automatic
+in the picker, which is what main falls back to.
+
 ## The 12-hour login, suggestions and vehicle defaults
 
 * **The login is kept for 12 hours from the first manual login.** The login

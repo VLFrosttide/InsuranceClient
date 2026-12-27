@@ -130,6 +130,12 @@
           Поставете документа в скенера / Place your document on the scanner
         </h1>
         <p class="kiosk-hint" id="IdleHint"></p>
+        <!-- The kiosk's own scan button: the customer puts the document on the
+             flatbed and taps it; main acquires one page at 200 dpi into
+             Desktop\Scans and the normal scan watcher takes over from there. -->
+        <button id="ScanStartButton" class="kiosk-scan-button" type="button">
+          Start scanning
+        </button>
         <p class="kiosk-brand">Гранична застраховка · Border insurance</p>
       </section>
 

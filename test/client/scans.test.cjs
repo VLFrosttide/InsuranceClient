@@ -102,6 +102,9 @@ setTimeout(() => {
     fieldRows,
     pageText,
     scanWordHits,
+    scanFlatbedInto,
+    listScanners,
+    SCAN_DPI,
   } = await import(pathToFileURL(path.join(ROOT, "src", "scans.js")).href);
 
   // A watcher whose OCR is a fake that records which files it was given.
@@ -682,6 +685,136 @@ setTimeout(() => {
     eq(result.missing, ["tr"]);
     ok(log.lines.some((l) => l.includes("still missing: tr-TR")), "not reported");
   });
+
+  // --- the kiosk's "Start scanning" button: one flatbed page at 200 dpi ------
+  await check("a flatbed scan at 200 dpi lands in the scans folder as a kiosk scan", async () => {
+    const scansDir = path.join(tmpDir(), "Scans");
+    const asked = [];
+    const log = recorder();
+    const result = await scanFlatbedInto(scansDir, {
+      log,
+      run: async (env) => {
+        asked.push(env);
+        const written = path.join(env.SCAN_OUT_DIR, "Scan0001.jpg");
+        fs.writeFileSync(written, "fake-jpeg");
+        return { ok: true, files: [written], dpi: 200, scanner: "Epson Perfection V39" };
+      },
+    });
+    eq(SCAN_DPI, 200, "the kiosk asks for 200 dpi");
+    eq(asked.length, 1, "the scanner was asked once");
+    eq(asked[0].SCAN_DEVICE_MODE, "scan", "one page from the flatbed");
+    eq(asked[0].SCAN_DPI, "200", "200 dpi is asked of the scanner");
+    eq(asked[0].SCAN_SCANNER_ID, "", "no scanner chosen in Settings means automatic");
+    ok(result.ok, "the scan failed: " + (result && result.error));
+    ok(/^kiosk-\d+\.jpg$/.test(result.name), "the scan is named for the kiosk: " + result.name);
+    eq(result.dpi, 200);
+    eq(result.scanner, "Epson Perfection V39", "the scanner that answered is reported");
+    eq(result.file, path.join(scansDir, result.name), "the file is in the scans folder");
+    eq(fs.readFileSync(result.file, "utf8"), "fake-jpeg", "the scanner's picture is what landed");
+    ok(!fs.existsSync(asked[0].SCAN_OUT_DIR), "the temporary folder is removed");
+    ok(log.lines.some((l) => l.includes("200 dpi")), "the scan is logged at its dpi");
+  });
+
+  await check("the scanner chosen in Settings is asked of the scanner", async () => {
+    const scansDir = path.join(tmpDir(), "Scans");
+    const asked = [];
+    const result = await scanFlatbedInto(scansDir, {
+      scanner: "\\\\?\\usb#vid_04b8&pid_0110#58363430343437351#{6bdd1fc6-810f-11d0-bec7-08002be2092f}",
+      log: recorder(),
+      run: async (env) => {
+        asked.push(env);
+        const written = path.join(env.SCAN_OUT_DIR, "Scan0001.jpg");
+        fs.writeFileSync(written, "fake-jpeg");
+        return { ok: true, files: [written], dpi: 200, scanner: "Epson Perfection V39" };
+      },
+    });
+    ok(result.ok, "the scan failed: " + (result && result.error));
+    eq(
+      asked[0].SCAN_SCANNER_ID,
+      "\\\\?\\usb#vid_04b8&pid_0110#58363430343437351#{6bdd1fc6-810f-11d0-bec7-08002be2092f}",
+      "the chosen scanner's device id travels to the scanner script"
+    );
+  });
+
+  await check("the scanner list carries ids and names", async () => {
+    const scanners = await listScanners({
+      run: async (env) => {
+        eq(env.SCAN_DEVICE_MODE, "list", "the script was asked for the list");
+        return {
+          ok: true,
+          scanners: [
+            { id: "scan-1", name: "Epson Perfection V39" },
+            { id: "scan-2", name: "Brother ADS-1700W" },
+          ],
+        };
+      },
+    });
+    eq(
+      scanners,
+      [
+        { id: "scan-1", name: "Epson Perfection V39" },
+        { id: "scan-2", name: "Brother ADS-1700W" },
+      ],
+      "the picker needs the id to store and the name to show"
+    );
+  });
+
+  await check("the scans folder is created when the flatbed scan is the first one", async () => {
+    const scansDir = path.join(tmpDir(), "Scans");
+    const result = await scanFlatbedInto(scansDir, {
+      log: recorder(),
+      run: async (env) => {
+        const written = path.join(env.SCAN_OUT_DIR, "Scan.png");
+        fs.writeFileSync(written, "png-bytes");
+        return { ok: true, files: [written] };
+      },
+    });
+    ok(result.ok, "the scan failed: " + (result && result.error));
+    ok(fs.statSync(scansDir).isDirectory(), "the folder was not created");
+    ok(/^kiosk-\d+\.png$/.test(result.name), "the scanner's own extension is kept: " + result.name);
+    eq(result.dpi, 200, "the asked dpi is reported when the scanner did not say");
+  });
+
+  await check("a scanner failure is reported to the kiosk, not thrown", async () => {
+    const scansDir = path.join(tmpDir(), "Scans");
+    const result = await scanFlatbedInto(scansDir, {
+      log: recorder(),
+      run: async () => {
+        throw new Error("No scanner was found on this computer.");
+      },
+    });
+    eq(result.ok, false, "a failure must not look like a scan");
+    ok(result.error.includes("No scanner"), "the scanner's reason travels: " + result.error);
+    eq(fs.readdirSync(scansDir).length, 0, "nothing landed in the scans folder");
+  });
+
+  await check("a scan with no picture (or a path outside the scanner's folder) is not moved in", async () => {
+    const scansDir = path.join(tmpDir(), "Scans");
+    const outside = path.join(tmpDir(), "elsewhere.jpg");
+    fs.writeFileSync(outside, "not-the-scanners");
+    for (const files of [[], [outside]]) {
+      const result = await scanFlatbedInto(scansDir, {
+        log: recorder(),
+        run: async () => ({ ok: true, files }),
+      });
+      eq(result.ok, false, `files ${JSON.stringify(files)} must not be accepted`);
+    }
+    ok(fs.existsSync(outside), "a file outside the temp folder must not be moved");
+    eq(fs.readdirSync(scansDir).length, 0, "nothing landed in the scans folder");
+  });
+
+  if (process.platform === "win32") {
+    await check("the Windows scanner bridge runs the device query", async () => {
+      // No scanner has to be attached: with none the list is simply empty. The
+      // check is that the script's WinRT scanner types load and the query
+      // answers (see SCAN_SCRIPT in src/scans.js).
+      const names = await listScanners();
+      ok(
+        Array.isArray(names) && names.every((scanner) => typeof scanner.name === "string"),
+        "the scanner list is not a list of { id, name }"
+      );
+    });
+  }
 
   if (process.platform === "win32") {
     const sample = generatedSample();

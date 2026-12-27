@@ -176,6 +176,47 @@ body.kiosk-body {
   }
 }
 
+/* The kiosk's own "Start scanning" button on the scan screen: the customer puts
+   the document on the flatbed and taps it. While the scanner is asked for the
+   page the screen works the same way as while the file is being written. */
+.kiosk-scan-button {
+  min-height: 76px;
+  min-width: 340px;
+  padding: 12px 34px;
+  font-size: 26px;
+  font-weight: 700;
+  border-radius: 16px;
+  background: var(--accent);
+  color: #fff;
+  border: none;
+  cursor: pointer;
+  touch-action: manipulation;
+  box-shadow: 0 12px 34px rgba(79, 140, 255, 0.35);
+}
+.kiosk-scan-button:active {
+  transform: scale(0.99);
+}
+.kiosk-scan-button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+/* The file is being scanned now: the animation says so, the button is done. */
+#IdleScreen.scanning .kiosk-scan-button {
+  display: none;
+}
+#IdleScreen.asking .kiosk-scan-icon {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 5px rgba(79, 140, 255, 0.18), 0 18px 50px rgba(0, 0, 0, 0.35);
+}
+#IdleScreen.asking .kiosk-scan-beam {
+  height: 7px;
+  animation: kiosk-scan-beam-active 0.85s linear infinite;
+  box-shadow: 0 0 28px 10px rgba(79, 140, 255, 0.7);
+}
+#IdleScreen.asking .kiosk-title {
+  color: var(--accent);
+}
+
 /* Processing: the document being read. A sheet of paper with its printed
    lines, a reading beam sweeping down over it and the lines lighting up one
    after the other as the beam passes - so the customer sees the page being

@@ -141,7 +141,7 @@ admin's own placement is otherwise left alone.
 | --- | --- |
 | **login** | the kiosk's own Bulins login, asked the first time (and after it is deleted in Settings or refused by the portal) - see "The kiosk's Bulins login" |
 | **start** | the landing page: the language (**Türkçe** / **English** / **Български**) and the country - the ISO list **without the EU member states and Kosovo**, with flags, **Turkey first and selected by default**, filterable by name (with its own X) - in the chosen language. **Continue** (`Devam` / `Continue` / `Продължи`) switches to the scan screen; nothing (and no queued scan) starts while the landing page is up |
-| **idle** | "Place your document on the scanner" (in the chosen language) with an animated scanner |
+| **idle** | "Place your document on the scanner" (in the chosen language) with an animated scanner and a big **Start scanning** button (`Taramayı başlat` / `Start scanning` / `Започни сканиране`) |
 | **scanning** | the same scan screen turns to "Scanning now" (in the chosen language) with a faster beam while the scanner is writing a new file (`onActivity` -> `ScanActivity`: a new or replaced file that has not settled yet); the invitation comes back if the file is removed and the **processing** screen takes over when the read starts |
 | **processing** | "Reading your document…" with the reading animation - a sheet of paper with its printed lines, a reading beam sweeping down over it and the lines lighting up one after the other - shown the moment `ScanWatcher` starts reading (`onBegin` -> `ScanProcessing`) and while the scan is claimed (`ScansTouchPending`); once the document is read the screen says "Preparing your form…" (`portalTitle` / `portalHint`) while the portal is opened |
 | **visit** | the Bulins portal, in the touch wizard (below) - it covers the kiosk page |
@@ -198,6 +198,41 @@ the admin's screen.
 The landing page's language and country are kept for the visit and sent with
 `BulinsOpen` (`autoLang`, `autoCountry`); the injected wizard goes straight to
 the customer's form with them (see "The touch wizard over the portal" below).
+
+**The kiosk's "Start scanning" button scans the document at 200 dpi.** The
+scanner's own button is not reachable from the touch screen, so the scan screen
+carries a big **Start scanning** button (`Taramayı başlat` / `Start scanning` /
+`Започни сканиране`, a per-language `SCREEN_TEXT` entry like the rest of the
+kiosk). Tapping it calls `AutonomousScanNow` (`renderer/preload.js` ->
+`src/main.js`, kiosk window and admin session only, one scan request at a time):
+main acquires **one page from the flatbed scanner at 200 dpi**
+(`scanFlatbedInto` / `SCAN_DPI` in `src/scans.js`, through the scanner API
+built into Windows - `Windows.Devices.Scanners.ImageScanner` - over the same
+PowerShell 5.1 + WinRT bridge the OCR uses, with no npm dependency) and drops the
+finished picture into `Desktop\Scans` as a new file (`kiosk-<time>.jpg`). The
+scanner used is the one picked in the Settings tab's **Printer & scanner** card
+(`admin-settings.json`, `scanner`; `""` = the first flatbed scanner - see
+"Default printer and scanner" in `docs/bulins-flow.md`). The
+scan watcher then reads it **exactly like a scan the scanner's own button
+wrote** - `ScanActivity` turns the screen to "Scanning now", `ScanProcessing`
+opens the reading screen and `ScanCaptured` starts the visit - so nothing else
+in the flow changes. The scanner writes into a fresh temporary folder first and
+only the finished picture is moved into `Scans` (the scan API names its own
+output and a failed or half-written scan must never appear in `Scans`), so an
+aborted scan never appears there. While the scanner works the button is disabled and
+reads "Starting the scanner…" (the screen shows the working animation); a
+failure (no scanner attached, the scanner refused the job, no picture returned)
+keeps the customer on the scan screen with "The document could not be scanned.
+Please ask an employee at the desk." and the button ready for another try. If
+the customer cancels while the scanner runs, the request is dropped like a scan
+being read (`flowEpoch`), and the picture that lands after the cancel is not
+read at all: `CancelAutonomousFlow` flags the running request
+(`autonomousScanCancelled`), the handler remembers the landed file's scan
+identity (`DropLandedKioskScan` -> `autonomousDroppedScans`) and the watcher's
+`ignore` drops it, so the next customer is never handed the previous one's
+document (the file stays in `Scans` like any other cancelled scan). The asked dpi is clamped to the scanner's own
+min/max resolution, and the picture is asked as a colour JPEG (the format the
+scanner reports it supports is kept otherwise).
 
 A scan goes to the kiosk **only** while the kiosk window is open: `SetupScans`
 in `src/main.js` sends `ScanProcessing` / `ScanCaptured` to the kiosk instead of
@@ -708,14 +743,14 @@ spinner:
 | `src/autonomous.js` | Electron-free helpers: display picking, kiosk bounds, the settings file |
 | `src/autonomousCredentials.js` | the kiosk's own Bulins login (safeStorage-encrypted, no expiry) |
 | `src/main.js` | the settings and login IPC, the admin-session gate (`AutonomousSetAdmin`, `autonomousAdmin`), the kiosk window (+ F12, display changes, close = mode off), scan routing, `BulinsHostWindow`, the auto-save hand-off |
-| `src/scans.js` | the `onActivity` hook (the scanner is writing a file) and the `onBegin` hook (the read is starting) |
+| `src/scans.js` | the `onActivity` hook (the scanner is writing a file) and the `onBegin` hook (the read is starting); `scanFlatbedInto` / `SCAN_DPI` - the kiosk's "Start scanning" button (one page from the flatbed at 200 dpi through the Windows scanner API) |
 | `src/bulins.js` | the host window per visit, the F12 callback, `maybeAutoComplete`, the kiosk's own login for autonomous visits |
 | `src/bulinsFields.js` | `autonomous` in the payload and the injected touch wizard (shell, language and country screens, proxied fields, nav, saved screen) |
 | `renderer/Autonomous/` | the kiosk page (login / start landing / idle / scanning / processing / done / error) and its walk-in start + hand-off |
 | `renderer/bulinsViewPreload.js` | the view bridge and the kiosk's first-paint cover (no flash of the real portal between pages) |
 | `renderer/common.js` | the setting helpers (`isAutonomousModeEnabled` - admin accounts only, display id) and the EN/BG strings |
 | `renderer/WorkPage/WorkPage.js` | the admin-only Settings card (switch, monitor picker, saved kiosk login + delete), `syncAutonomousMode` (tells main the account role), the scan / Bulins handlers standing aside while the mode is on |
-| `renderer/preload.js` | the bridge (`Autonomous*`, `AutonomousSetAdmin`, `AutonomousCancel`, `OnAutonomousSettings`, `OnAutonomousCredentialsChanged`, `OnScanProcessing`, `OnScanActivity`) |
+| `renderer/preload.js` | the bridge (`Autonomous*`, `AutonomousSetAdmin`, `AutonomousCancel`, `AutonomousScanNow`, `OnAutonomousSettings`, `OnAutonomousCredentialsChanged`, `OnScanProcessing`, `OnScanActivity`) |
 
 ## Tests
 

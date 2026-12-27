@@ -92,20 +92,37 @@ function fnBody(src, name) {
   });
 
   await check("the settings normalize to a strict boolean", () => {
-    eq(settingsModule.normalizeAdminSettings(null), { skipPrinting: false });
-    eq(settingsModule.normalizeAdminSettings({ skipPrinting: "yes" }), { skipPrinting: false });
-    eq(settingsModule.normalizeAdminSettings({ skipPrinting: true }), { skipPrinting: true });
-    eq(settingsModule.normalizeAdminSettings({ other: 1 }), { skipPrinting: false });
+    eq(settingsModule.normalizeAdminSettings(null), {
+      skipPrinting: false,
+      printer: "",
+      scanner: "",
+    });
+    eq(settingsModule.normalizeAdminSettings({ skipPrinting: "yes" }), {
+      skipPrinting: false,
+      printer: "",
+      scanner: "",
+    });
+    eq(settingsModule.normalizeAdminSettings({ skipPrinting: true }), {
+      skipPrinting: true,
+      printer: "",
+      scanner: "",
+    });
+    eq(settingsModule.normalizeAdminSettings({ other: 1 }), {
+      skipPrinting: false,
+      printer: "",
+      scanner: "",
+    });
   });
 
   await check("a missing or broken file is simply off", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "insurance-admin-settings-"));
+    const empty = { skipPrinting: false, printer: "", scanner: "" };
     try {
       const file = settingsModule.adminSettingsPath(dir);
-      eq(settingsModule.loadAdminSettings(file), { skipPrinting: false }, "missing");
+      eq(settingsModule.loadAdminSettings(file), empty, "missing");
       fs.writeFileSync(file, "{ not json", "utf8");
-      eq(settingsModule.loadAdminSettings(file), { skipPrinting: false }, "broken");
-      eq(settingsModule.loadAdminSettings(""), { skipPrinting: false }, "no path");
+      eq(settingsModule.loadAdminSettings(file), empty, "broken");
+      eq(settingsModule.loadAdminSettings(""), empty, "no path");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -116,10 +133,18 @@ function fnBody(src, name) {
     try {
       const file = settingsModule.adminSettingsPath(dir);
       const saved = settingsModule.saveAdminSettings(file, { skipPrinting: true });
-      eq(saved, { skipPrinting: true }, "the saved copy is normalized");
-      eq(settingsModule.loadAdminSettings(file), { skipPrinting: true }, "read back on");
+      eq(saved, { skipPrinting: true, printer: "", scanner: "" }, "the saved copy is normalized");
+      eq(
+        settingsModule.loadAdminSettings(file),
+        { skipPrinting: true, printer: "", scanner: "" },
+        "read back on"
+      );
       settingsModule.saveAdminSettings(file, { skipPrinting: false });
-      eq(settingsModule.loadAdminSettings(file), { skipPrinting: false }, "read back off");
+      eq(
+        settingsModule.loadAdminSettings(file),
+        { skipPrinting: false, printer: "", scanner: "" },
+        "read back off"
+      );
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

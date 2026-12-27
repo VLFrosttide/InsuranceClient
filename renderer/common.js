@@ -1740,6 +1740,23 @@ const I18N = {
     "skipPrinting.off": "Skip printing: off",
     "skipPrinting.savedOn": "Printing is skipped on this computer",
     "skipPrinting.savedOff": "Printing is required again",
+    // The Settings tab's default printer and scanner (admins only): the printer
+    // every silent print goes to and the scanner the kiosk's "Start scanning"
+    // button acquires the document on. Automatic leaves each to Windows.
+    "settings.devices": "Printer & scanner",
+    "settings.devicesHint":
+      "The devices used on this computer. Changing one takes effect with the next print or scan - no restart needed. Admins only.",
+    "settings.defaultPrinter": "Printer",
+    "settings.defaultPrinterHint":
+      "Where every print the app makes goes (the certificate, the kiosk's scan and the downloaded PDFs). Automatic uses the Windows default printer.",
+    "printer.auto": "Automatic (Windows default)",
+    "printer.saved": "Printer saved",
+    "settings.defaultScanner": "Scanner",
+    "settings.defaultScannerHint":
+      "The scanner the kiosk's Start scanning button takes the document from. Automatic uses the first flatbed scanner.",
+    "scanner.auto": "Automatic (first scanner)",
+    "scanner.saved": "Scanner saved",
+    "scanner.none": "No scanner found on this computer",
     // The Settings tab's blanc stack: the pre-numbered blank policy forms loaded
     // in the kiosk's printer. The kiosk's own visit takes the next blanc from it
     // by itself (docs/blanc-stack.md). Admins only.
@@ -3807,6 +3824,23 @@ const I18N = {
     "skipPrinting.off": "Пропускане на печата: изключено",
     "skipPrinting.savedOn": "Печатът е пропуснат на този компютър",
     "skipPrinting.savedOff": "Печатът отново е задължителен",
+    // Принтерът и скенерът по подразбиране (само за админи): принтерът, на
+    // който приложението печата, и скенерът, на който терминалът сканира.
+    // „Автоматично“ оставя избора на Windows.
+    "settings.devices": "Принтер и скенер",
+    "settings.devicesHint":
+      "Устройствата, които се ползват на този компютър. Промяната важи от следващия печат или скан - без рестартиране. Само за админи.",
+    "settings.defaultPrinter": "Принтер",
+    "settings.defaultPrinterHint":
+      "Където отива всеки печат на приложението (свидетелството, сканът на терминала и изтеглените PDF файлове). „Автоматично“ ползва принтера по подразбиране в Windows.",
+    "printer.auto": "Автоматично (в Windows)",
+    "printer.saved": "Принтерът е запазен",
+    "settings.defaultScanner": "Скенер",
+    "settings.defaultScannerHint":
+      "Скенерът, от който бутонът „Започни сканиране“ в терминала взима документа. „Автоматично“ ползва първия скенер с плоско стъкло.",
+    "scanner.auto": "Автоматично (първия скенер)",
+    "scanner.saved": "Скенерът е запазен",
+    "scanner.none": "Не е намерен скенер на този компютър",
     // Бланките в принтера на терминала (табът „Настройки“): предварително
     // номерираните празни бланки, заредени в принтера на терминала. Неговата
     // застраховка взима следващия бланк оттам сама (docs/blanc-stack.md). Само

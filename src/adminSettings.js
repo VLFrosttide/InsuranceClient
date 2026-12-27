@@ -1,17 +1,23 @@
 "use strict";
-// Admin settings: per-computer switches an admin account sets in the Settings
-// tab (renderer/WorkPage/WorkPage.js, skipPrintingSettingsCard).
+// Admin settings: per-computer choices an admin account sets in the Settings
+// tab (renderer/WorkPage/WorkPage.js).
 //
-// Today there is one: "Skip printing". While it is on the app skips the printing
-// steps it normally does by itself:
+//   * "Skip printing" (skipPrintingSettingsCard). While it is on the app skips
+//     the printing steps it normally does by itself:
 //
-//   * the certificate print before Bulins opens (renderer/AddInsurance),
-//   * the kiosk's silent print of the scanned certificate (PrintAutonomousScan),
-//   * the automatic printing of the downloaded policy / invoice PDFs (the
-//     Desktop PDF print queue in main.js),
+//       - the certificate print before Bulins opens (renderer/AddInsurance),
+//       - the kiosk's silent print of the scanned certificate (PrintAutonomousScan),
+//       - the automatic printing of the downloaded policy / invoice PDFs (the
+//         Desktop PDF print queue in main.js),
 //
-// so a computer without a printer (or one the office does not want printing)
-// still runs the whole flow. Manual Print buttons keep working.
+//     so a computer without a printer (or one the office does not want printing)
+//     still runs the whole flow. Manual Print buttons keep working.
+//   * The default printer (`printer`): the OS device name every silent print
+//     goes to (PrintOptionsFor in main.js). Empty means the Windows default
+//     printer.
+//   * The default scanner (`scanner`): the scanner id the kiosk's "Start
+//     scanning" button acquires the document on (scanFlatbedInto in
+//     ./scans.js). Empty means the first flatbed scanner Windows lists.
 //
 // This module holds the Electron-free pieces, like ./autonomous.js: the small
 // settings file (userData/admin-settings.json) the main process owns. The
@@ -23,11 +29,16 @@ import path from "node:path";
 
 export const ADMIN_SETTINGS_FILE = "admin-settings.json";
 
-/** `{ skipPrinting }` with the types the rest of the code expects. */
+/** `{ skipPrinting, printer, scanner }` with the types the rest of the code expects. */
 export function normalizeAdminSettings(raw) {
   const source = raw && typeof raw === "object" ? raw : {};
+  const text = (value, max) =>
+    typeof value === "string" ? value.trim().slice(0, max) : "";
   return {
     skipPrinting: source.skipPrinting === true,
+    // "" = automatic: the Windows default printer / the first flatbed scanner.
+    printer: text(source.printer, 256),
+    scanner: text(source.scanner, 512),
   };
 }
 

@@ -27,6 +27,7 @@
 // module can be tested with plain Node (see test/client/scans.test.cjs).
 
 import fs from "fs";
+import os from "os";
 import path from "path";
 import { spawn } from "child_process";
 import { carNumberFromText } from "./pdfFields.js";
@@ -420,6 +421,221 @@ export async function ensureOcrLanguages({
     );
   }
   return { installed, missing };
+}
+
+// ---------------------------------------------------------------------------
+// Scanning from the scanner (the kiosk's "Start scanning" button)
+// ---------------------------------------------------------------------------
+// The kiosk customer puts the certificate on the scanner and taps "Start
+// scanning": one page is acquired from the flatbed at SCAN_DPI (200) through the
+// scanner API built into Windows (Windows.Devices.Scanners.ImageScanner, the
+// same PowerShell 5.1 + WinRT bridge the OCR uses - no npm dependency) and the
+// finished picture is dropped into the scans folder, so the watcher reads it
+// exactly like a scan the scanner's own button wrote.
+//
+// The scanner writes into a fresh, empty temporary folder first and only the
+// finished picture is MOVED into Scans, never scanned there directly:
+//
+//   * the scan API names its output itself (`Scan.jpg`, `Scan1.jpg`, ...), so
+//     writing into Scans can overwrite an earlier scan or collide with a name
+//     already there - and the scan identities (name + size + time), the
+//     dismissal markers and the issued-policy records all hang on the name;
+//   * a failed, aborted or half-written scan must never appear in Scans, where
+//     the watcher would read a truncated picture (and refuse to read the next
+//     real one);
+//   * the move gives the page the kiosk's own name (`kiosk-<time>.<ext>`), so
+//     the watcher sees one complete picture arrive once, and a scan a customer
+//     cancelled can be recognised by its identity and dropped unread.
+//
+// `scanner` is the device id chosen in the Settings tab (userData/admin-
+// settings.json, `scanner`); "" scans on the first flatbed scanner.
+
+export const SCAN_DPI = 200;
+const SCAN_TIMEOUT_MS = 3 * 60 * 1000;
+
+// No backticks in here: it is a JS template literal.
+const SCAN_SCRIPT = String.raw`
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+function Emit($obj) { [Console]::Out.WriteLine((ConvertTo-Json -InputObject $obj -Depth 10 -Compress)) }
+try {
+  Add-Type -AssemblyName System.Runtime.WindowsRuntime
+  $null = [Windows.Devices.Scanners.ImageScanner, Windows.Devices.Scanners, ContentType = WindowsRuntime]
+  $null = [Windows.Devices.Scanners.ImageScannerResolution, Windows.Devices.Scanners, ContentType = WindowsRuntime]
+  $null = [Windows.Devices.Scanners.ImageScannerScanSource, Windows.Devices.Scanners, ContentType = WindowsRuntime]
+  $null = [Windows.Devices.Scanners.ImageScannerFormat, Windows.Devices.Scanners, ContentType = WindowsRuntime]
+  $null = [Windows.Devices.Scanners.ImageScannerColorMode, Windows.Devices.Scanners, ContentType = WindowsRuntime]
+  $null = [Windows.Devices.Scanners.ImageScannerScanResult, Windows.Devices.Scanners, ContentType = WindowsRuntime]
+  $null = [Windows.Devices.Enumeration.DeviceInformation, Windows.Devices.Enumeration, ContentType = WindowsRuntime]
+  $null = [Windows.Devices.Enumeration.DeviceInformationCollection, Windows.Devices.Enumeration, ContentType = WindowsRuntime]
+  $null = [Windows.Storage.StorageFolder, Windows.Storage, ContentType = WindowsRuntime]
+
+  $ext = [System.WindowsRuntimeSystemExtensions].GetMethods()
+  $asOp = ($ext | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq ('IAsyncOperation' + [char]96 + '1') })[0]
+  $asProgress = ($ext | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq ('IAsyncOperationWithProgress' + [char]96 + '2') })[0]
+  function Await($op, $type) { $t = $asOp.MakeGenericMethod($type).Invoke($null, @($op)); $t.Wait(-1) | Out-Null; $t.Result }
+  # A scan reports its progress (0-100), so its operation has two type arguments.
+  function AwaitProgress($op, $type) { $t = $asProgress.MakeGenericMethod($type, [uint32]).Invoke($null, @($op)); $t.Wait(-1) | Out-Null; $t.Result }
+
+  # Every scanner Windows knows - the list the Scan app shows. The id is what
+  # the Settings tab stores; the name is what it shows.
+  $selector = [Windows.Devices.Scanners.ImageScanner]::GetDeviceSelector()
+  $devices = Await ([Windows.Devices.Enumeration.DeviceInformation]::FindAllAsync($selector)) ([Windows.Devices.Enumeration.DeviceInformationCollection])
+  $found = @()
+  foreach ($d in $devices) { $found += @{ id = [string]$d.Id; name = [string]$d.Name } }
+  if ($env:SCAN_DEVICE_MODE -eq 'list') { Emit @{ ok = $true; scanners = $found }; exit 0 }
+  if ($devices.Count -eq 0) { throw 'No scanner was found on this computer.' }
+
+  # The scanner chosen in the Settings tab (its device id) wins. With none
+  # chosen - or a scanner that is not attached any more - the first flatbed
+  # scanner answers, and its name travels back with the answer so the log says
+  # which one scanned.
+  $wanted = [string]$env:SCAN_SCANNER_ID
+  $scanner = $null
+  $scannerName = ''
+  foreach ($d in $devices) {
+    if ($wanted -and ([string]$d.Id) -ne $wanted) { continue }
+    $candidate = Await ([Windows.Devices.Scanners.ImageScanner]::FromIdAsync([string]$d.Id)) ([Windows.Devices.Scanners.ImageScanner])
+    if ($candidate -and $candidate.IsScanSourceSupported([Windows.Devices.Scanners.ImageScannerScanSource]::Flatbed)) { $scanner = $candidate; $scannerName = [string]$d.Name; break }
+  }
+  if (-not $scanner -and $wanted) {
+    foreach ($d in $devices) {
+      $candidate = Await ([Windows.Devices.Scanners.ImageScanner]::FromIdAsync([string]$d.Id)) ([Windows.Devices.Scanners.ImageScanner])
+      if ($candidate -and $candidate.IsScanSourceSupported([Windows.Devices.Scanners.ImageScannerScanSource]::Flatbed)) { $scanner = $candidate; $scannerName = [string]$d.Name; break }
+    }
+  }
+  if (-not $scanner) { throw 'No flatbed scanner was found on this computer.' }
+
+  # One page from the flatbed at the asked resolution, in colour JPEG. A
+  # scanner only takes the resolutions it knows (and reports its own limits),
+  # so the asked dpi is clamped to the scanner's own range.
+  $flatbed = $scanner.FlatbedConfiguration
+  $dpi = [single]$env:SCAN_DPI
+  $min = [single]$flatbed.MinResolution.DpiX
+  $max = [single]$flatbed.MaxResolution.DpiX
+  if ($min -gt 0 -and $dpi -lt $min) { $dpi = $min }
+  if ($max -gt 0 -and $dpi -gt $max) { $dpi = $max }
+  $resolution = New-Object Windows.Devices.Scanners.ImageScannerResolution
+  $resolution.DpiX = $dpi
+  $resolution.DpiY = $dpi
+  $flatbed.DesiredResolution = $resolution
+  if ($flatbed.IsFormatSupported([Windows.Devices.Scanners.ImageScannerFormat]::Jpeg)) { $flatbed.Format = [Windows.Devices.Scanners.ImageScannerFormat]::Jpeg }
+  if ($flatbed.IsColorModeSupported([Windows.Devices.Scanners.ImageScannerColorMode]::Color)) { $flatbed.ColorMode = [Windows.Devices.Scanners.ImageScannerColorMode]::Color }
+
+  $folder = Await ([Windows.Storage.StorageFolder]::GetFolderFromPathAsync([string]$env:SCAN_OUT_DIR)) ([Windows.Storage.StorageFolder])
+  $result = AwaitProgress ($scanner.ScanFilesToFolderAsync([Windows.Devices.Scanners.ImageScannerScanSource]::Flatbed, $folder)) ([Windows.Devices.Scanners.ImageScannerScanResult])
+  $files = @()
+  foreach ($f in $result.ScannedFiles) { $files += [string]$f.Path }
+  if ($files.Count -eq 0) { throw 'The scanner returned no picture.' }
+  Emit @{ ok = $true; files = $files; dpi = [Math]::Round($dpi, 0); scanner = $scannerName }
+} catch {
+  $inner = $_.Exception
+  while ($inner.InnerException) { $inner = $inner.InnerException }
+  Emit @{ ok = $false; error = [string]$inner.Message }
+}
+`;
+
+// Runs the scanner script: the scanner writes its picture into the folder
+// SCAN_OUT_DIR and the answer lists the files it wrote.
+async function runScanScript(env, timeoutMs = SCAN_TIMEOUT_MS) {
+  const { code, stdout, stderr } = await runPowerShell(SCAN_SCRIPT, env, timeoutMs);
+  const line = stdout.trim().split(/\r?\n/).pop() || "";
+  let answer;
+  try {
+    answer = JSON.parse(line);
+  } catch {
+    throw new Error(`The scanner gave no answer (exit ${code}): ${stderr.trim() || line}`);
+  }
+  if (!answer.ok) throw new Error(answer.error || "The scan failed.");
+  return answer;
+}
+
+// The scanners Windows knows: [{ id, name }]. The id is what the Settings tab
+// stores as the default scanner; the name is what it shows.
+export async function listScanners({ run = runScanScript } = {}) {
+  const answer = await run({ SCAN_DEVICE_MODE: "list" });
+  return [].concat(answer.scanners || []).map((entry) =>
+    entry && typeof entry === "object"
+      ? { id: String(entry.id || ""), name: String(entry.name || entry.id || "") }
+      : { id: String(entry || ""), name: String(entry || "") }
+  );
+}
+
+// One page from the flatbed scanner at `dpi` (200), dropped into `dir` as a new
+// scan file (`kiosk-<time>.<ext>`, the extension the scanner delivered). The
+// scanner writes into a fresh temporary folder, so a half-written or abandoned
+// scan never appears in the scans folder: the watcher sees only the finished
+// picture arrive. `scanner` is the device id chosen in the Settings tab ("" =
+// the first flatbed scanner); `run` is the PowerShell bridge (for tests).
+export async function scanFlatbedInto(
+  dir,
+  {
+    dpi = SCAN_DPI,
+    scanner = "",
+    run = runScanScript,
+    timeoutMs = SCAN_TIMEOUT_MS,
+    log = console,
+  } = {}
+) {
+  if (!dir) return { ok: false, error: "No scans folder." };
+  const scansDir = path.resolve(String(dir));
+  let temp = "";
+  try {
+    fs.mkdirSync(scansDir, { recursive: true });
+    temp = fs.mkdtempSync(path.join(os.tmpdir(), "insurance-scan-"));
+    const asked = Math.max(1, Math.round(Number(dpi) || SCAN_DPI));
+    const answer = await run(
+      {
+        SCAN_DEVICE_MODE: "scan",
+        SCAN_OUT_DIR: temp,
+        SCAN_DPI: String(asked),
+        SCAN_SCANNER_ID: String(scanner || ""),
+      },
+      timeoutMs
+    );
+    const produced = [].concat(answer && answer.files ? answer.files : [])
+      .map((file) => path.resolve(String(file || "")))
+      .filter((file) => {
+        // Only what the scanner put inside the temporary folder is moved: a
+        // stray path in the answer must never move a file from elsewhere.
+        const relative = path.relative(temp, file);
+        return Boolean(relative) && !relative.startsWith("..") && !path.isAbsolute(relative);
+      });
+    if (produced.length === 0) {
+      return { ok: false, error: "The scanner returned no picture." };
+    }
+    const source = produced[0];
+    if (!fs.existsSync(source)) return { ok: false, error: "The scanner's picture is missing." };
+    const ext = (path.extname(source) || ".jpg").toLowerCase();
+    const name = `kiosk-${Date.now()}${ext}`;
+    const target = path.join(scansDir, name);
+    try {
+      fs.renameSync(source, target);
+    } catch (err) {
+      // A temp folder on another volume: a copy, then.
+      fs.copyFileSync(source, target);
+    }
+    const used = Math.round(Number(answer.dpi) || asked);
+    const usedScanner = String((answer && answer.scanner) || "");
+    log.log(
+      `[Scans] Scanned one page from the flatbed at ${used} dpi: ${name}` +
+        `${usedScanner ? ` (${usedScanner})` : ""}`
+    );
+    return { ok: true, file: target, name, dpi: used, scanner: usedScanner };
+  } catch (err) {
+    const message = String((err && err.message) || err);
+    log.error(`[Scans] The flatbed scan failed: ${message}`);
+    return { ok: false, error: message };
+  } finally {
+    if (temp) {
+      try {
+        fs.rmSync(temp, { recursive: true, force: true });
+      } catch (err) {
+        // A leftover temp folder is harmless; the next scan makes its own.
+      }
+    }
+  }
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

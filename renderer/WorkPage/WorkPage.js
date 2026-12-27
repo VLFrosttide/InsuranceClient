@@ -436,7 +436,19 @@ function requestStatusLabel(request) {
 }
 
 function createRequestCard(request) {
-  const card = el("div", null, { class: "email-card email-card-request" });
+  // How the broker sent it: Express carries the vehicle facts the office needs,
+  // Standard asks only for the policy and the files. ONLY an express request
+  // wears the violet request mark (see WorkPage.css); a standard one is a plain
+  // email card, so the purple border alone tells an employee which cards still
+  // need the vehicle work. The broker API and the BrokerClient both write the
+  // same `Mode:` line into the body.
+  const requestMode = parseBrokerInfo(request.body).mode;
+  const express = requestMode === "express";
+  const card = el("div", null, {
+    class: express
+      ? "email-card email-card-request email-card-request-express"
+      : "email-card email-card-request",
+  });
   // The id lets the dashboard find a card it has to update, and lets the lease
   // state be tested without reading the whole node.
   card.dataset.requestId = String(request.id);
@@ -444,10 +456,11 @@ function createRequestCard(request) {
 
   // A request is an email card in EVERY respect, so it carries exactly the same
   // pieces as one: one badge, the broker code, the title and the time row. The
-  // badge says what the card is - and what just happened on it. The card keeps
-  // its own violet mark (see WorkPage.css) instead of borrowing the amber reply
-  // edge, so a request that came through the server is never mistaken for an
-  // email at a glance. A decided one wears the answered card's green badge.
+  // badge says what the card is - and what just happened on it. An express card
+  // keeps its own violet mark (see WorkPage.css) instead of borrowing the amber
+  // reply edge, so a request that came through the server is never mistaken for
+  // an email at a glance; a standard card is left a plain email card. A decided
+  // one wears the answered card's green badge.
   //
   // "New message from the broker" is ONLY for a message written after the
   // request: on the day the request lands, its own opening body is already in,
@@ -463,10 +476,8 @@ function createRequestCard(request) {
   else if (unread) badgeText = t("requests.unreadBrokerMessage");
   openBtn.appendChild(el("span", badgeText, { class: "email-card-badge" }));
 
-  // How the broker sent it: Express carries the vehicle facts the office needs,
-  // Standard asks only for the policy and the files. The chip explains why two
-  // requests with the same subject can need very different work.
-  const requestMode = parseBrokerInfo(request.body).mode;
+  // The mode chip explains why two requests with the same subject can need very
+  // different work (the mode itself was read at the top of the card).
   if (requestMode === "express" || requestMode === "standard") {
     openBtn.appendChild(
       el(
@@ -488,12 +499,12 @@ function createRequestCard(request) {
     );
   }
 
-  // The violet mark lives on the card from the start (the email-card-request
-  // class above); it is deliberately NOT the amber reply edge, which belongs to
-  // an email. A broker's follow-up (a reply or a new message, after the request
-  // itself) adds that amber edge as well, so the message is visible without the
-  // card stopping to look like a request. A decided request adds the handled
-  // card's green dress below instead.
+  // An express request's violet mark lives on the card from the start (the
+  // email-card-request-express class above); it is deliberately NOT the amber
+  // reply edge, which belongs to an email. A broker's follow-up (a reply or a
+  // new message, after the request itself) adds that amber edge as well, so the
+  // message is visible without the card stopping to look like a request. A
+  // decided request adds the handled card's green dress below instead.
   if (!decided && requestHasBrokerReply(request)) {
     card.classList.add("email-card-reply");
   }
@@ -21689,6 +21700,9 @@ function settingsView() {
   // second monitor by itself (see docs/autonomous-mode.md).
   const cards = [card, passwordCard];
   if (userRole === "1") cards.push(skipPrintingSettingsCard());
+  // The printer every silent print goes to and the scanner the kiosk's "Start
+  // scanning" button scans on: per-computer defaults, admins only.
+  if (userRole === "1") cards.push(printerScannerSettingsCard());
   if (userRole === "1") cards.push(autonomousSettingsCard());
   // The blancs in the kiosk's printer (docs/blanc-stack.md): the kiosk's own
   // numbering, set up with the kiosk - admins only, like the card above.
@@ -21971,6 +21985,138 @@ function skipPrintingSettingsCard() {
   row.append(toggle, state);
   card.appendChild(row);
   card.appendChild(el("p", t("settings.skipPrintingHint"), { class: "muted" }));
+  return card;
+}
+
+// ---------------------------------------------------------------------------
+// Default printer and scanner (admin only, Settings tab)
+// ---------------------------------------------------------------------------
+// The printer every silent print goes to and the scanner the kiosk's "Start
+// scanning" button takes the document from. Both are per computer and owned by
+// the main process (userData/admin-settings.json: { printer, scanner }); main
+// reads them the moment a print or a scan starts, so a change here needs no
+// restart. "" is automatic - the Windows default printer / the first flatbed
+// scanner. A printer is stored under its OS device name (what print() is
+// given); a scanner under its device id.
+function printerScannerSettingsCard() {
+  const card = el("section", null, { class: "settings-card" });
+  card.appendChild(el("h3", t("settings.devices")));
+  card.appendChild(el("p", t("settings.devicesHint"), { class: "muted" }));
+
+  const makePicker = (labelKey, autoKey) => {
+    const row = el("div", null, { class: "settings-row settings-device-row" });
+    const pick = el("select", null, { class: "settings-select" });
+    pick.setAttribute("aria-label", t(labelKey));
+    pick.appendChild(el("option", t(autoKey), { value: "" }));
+    row.appendChild(el("label", t(labelKey), { class: "settings-label" }));
+    row.appendChild(pick);
+    card.appendChild(row);
+    return pick;
+  };
+
+  const printerPick = makePicker("settings.defaultPrinter", "printer.auto");
+  card.appendChild(el("p", t("settings.defaultPrinterHint"), { class: "muted" }));
+  const scannerPick = makePicker("settings.defaultScanner", "scanner.auto");
+  card.appendChild(el("p", t("settings.defaultScannerHint"), { class: "muted" }));
+
+  // The choices as main has them. A chosen device that is no longer on this
+  // computer shows as Automatic, which is what main falls back to as well.
+  const chosen = { printer: "", scanner: "" };
+  const showChosen = () => {
+    const hasPrinter = Array.from(printerPick.options || []).some(
+      (option) => option.value === chosen.printer
+    );
+    printerPick.value = chosen.printer && hasPrinter ? chosen.printer : "";
+    const hasScanner = Array.from(scannerPick.options || []).some(
+      (option) => option.value === chosen.scanner
+    );
+    scannerPick.value = chosen.scanner && hasScanner ? chosen.scanner : "";
+  };
+
+  // One picker's change: main stores it, the answer is what the card shows (a
+  // refusal - a worker's session - puts the picker back), and a toast confirms.
+  const saveChoice = async (pick, key, setter, savedKey) => {
+    const wanted = String(pick.value || "");
+    if (!window.bridge || typeof window.bridge[setter] !== "function") {
+      toast(t("serverError"), "error");
+      showChosen();
+      return;
+    }
+    let result = null;
+    try {
+      result = await window.bridge[setter](wanted);
+    } catch (err) {
+      console.warn(`[Devices] Could not save the ${key}:`, err);
+      toast(t("serverError"), "error");
+      showChosen();
+      return;
+    }
+    if (!result || result.ok === false) {
+      toast(String((result && result.error) || "") || t("serverError"), "error");
+      showChosen();
+      return;
+    }
+    chosen[key] = String(result[key] || "");
+    showChosen();
+    toast(t(savedKey), "success");
+  };
+
+  printerPick.addEventListener("change", () => {
+    void saveChoice(printerPick, "printer", "AdminSettingsSetPrinter", "printer.saved");
+  });
+  scannerPick.addEventListener("change", () => {
+    void saveChoice(scannerPick, "scanner", "AdminSettingsSetScanner", "scanner.saved");
+  });
+
+  if (window.bridge && typeof window.bridge.AdminSettingsGet === "function") {
+    window.bridge
+      .AdminSettingsGet()
+      .then((state) => {
+        if (!state || typeof state !== "object") return;
+        chosen.printer = String(state.printer || "");
+        chosen.scanner = String(state.scanner || "");
+        showChosen();
+      })
+      .catch(() => {});
+  }
+  if (window.bridge && typeof window.bridge.PrintersList === "function") {
+    window.bridge
+      .PrintersList()
+      .then((printers) => {
+        if (!Array.isArray(printers)) return;
+        for (const printer of printers) {
+          if (!printer || !printer.name) continue;
+          printerPick.appendChild(
+            el("option", String(printer.displayName || printer.name), {
+              value: String(printer.name),
+            })
+          );
+        }
+        showChosen();
+      })
+      .catch((err) => console.warn("[Devices] Could not list the printers:", err));
+  }
+  if (window.bridge && typeof window.bridge.ScannersList === "function") {
+    window.bridge
+      .ScannersList()
+      .then((answer) => {
+        const scanners =
+          answer && Array.isArray(answer.scanners) ? answer.scanners : [];
+        for (const scanner of scanners) {
+          const id = String((scanner && scanner.id) || "");
+          if (!id) continue;
+          scannerPick.appendChild(
+            el("option", String((scanner && scanner.name) || id), { value: id })
+          );
+        }
+        // Nothing to pick from: say so under the picker (Automatic stays).
+        if (scanners.length === 0) {
+          card.appendChild(el("p", t("scanner.none"), { class: "muted" }));
+        }
+        showChosen();
+      })
+      .catch((err) => console.warn("[Devices] Could not list the scanners:", err));
+  }
   return card;
 }
 

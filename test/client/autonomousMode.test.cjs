@@ -850,6 +850,78 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     ok(KIOSK_JS.includes("handleBulinsClosed("), "the portal's close is handled");
   });
 
+  await check("the scan screen's Start scanning button scans the flatbed at 200 dpi", () => {
+    const idle = KIOSK_HTML.slice(
+      KIOSK_HTML.indexOf('id="IdleScreen"'),
+      KIOSK_HTML.indexOf('id="ProcessingScreen"')
+    );
+    ok(
+      idle.includes('id="ScanStartButton"') && idle.includes("kiosk-scan-button"),
+      "the scan screen carries the button"
+    );
+    ok(KIOSK_JS.includes('document.getElementById("ScanStartButton")'), "the page holds the button");
+    ok(KIOSK_JS.includes('scanStart: "Start scanning"'), "its English words");
+    ok(
+      KIOSK_JS.includes('scanStart: "Taramayı başlat"') &&
+        KIOSK_JS.includes('scanStart: "Започни сканиране"'),
+      "in all three languages"
+    );
+    ok(
+      KIOSK_JS.includes('ScanStartButton.addEventListener("click", () => void startScanning())'),
+      "the button starts the scan"
+    );
+    ok(KIOSK_JS.includes("async function startScanning()"), "the scan request exists");
+    ok(KIOSK_JS.includes("window.bridge.AutonomousScanNow"), "it asks main for the scan");
+    const start = KIOSK_JS.slice(
+      KIOSK_JS.indexOf("async function startScanning()"),
+      KIOSK_JS.indexOf("function applyScanActivity(info)")
+    );
+    ok(start.includes('Kiosk.dataset.state !== "idle"'), "only on the scan screen");
+    ok(start.includes("if (scanRequestAt) return;"), "one request at a time");
+    ok(start.includes("scannerBusy = true;"), "the scanning screen shows as soon as the scan is in");
+    ok(start.includes("scanRequestError = String("), "a failure is shown, not thrown");
+    ok(KIOSK_JS.includes('scanFailed: "The document could not be scanned.'), "the failure words");
+    ok(/\.kiosk-scan-button\s*\{[\s\S]*min-height/.test(KIOSK_CSS), "the button is styled for the touch screen");
+    ok(PRELOAD.includes('AutonomousScanNow: () => ipcRenderer.invoke("AutonomousScanNow")'), "the bridge exposes it");
+    ok(MAIN.includes('ipcMain.handle("AutonomousScanNow"'), "main answers it");
+    const handler = MAIN.slice(
+      MAIN.indexOf('ipcMain.handle("AutonomousScanNow"'),
+      MAIN.indexOf('ipcMain.handle("AutonomousPrintState"')
+    );
+    ok(handler.length > 0, "the handler is in the autonomous setup");
+    ok(handler.includes("event.sender !== kiosk.webContents"), "only the kiosk's own page may scan");
+    ok(handler.includes("if (!autonomousAdmin)"), "and only an admin session");
+    ok(handler.includes("autonomousScanRunning"), "one scan job at a time");
+    ok(
+      handler.includes('path.join(app.getPath("desktop"), "Scans")') &&
+        handler.includes("scanFlatbedInto(dir, {") &&
+        handler.includes("dpi: SCAN_DPI,") &&
+        handler.includes("scanner: adminSettings.scanner,"),
+      "the page goes into Desktop\\Scans at 200 dpi, on the scanner picked in Settings"
+    );
+    ok(MAIN.includes("scanFlatbedInto,") && MAIN.includes("SCAN_DPI,"), "main imports the scan helper");
+    ok(SCANS.includes("export const SCAN_DPI = 200;"), "200 dpi is the asked resolution");
+    ok(
+      SCANS.includes("Windows.Devices.Scanners.ImageScanner") &&
+        SCANS.includes("ScanFilesToFolderAsync"),
+      "the Windows scanner API acquires the page"
+    );
+    ok(SCANS.includes("Flatbed"), "from the flatbed");
+    ok(SCANS.includes("export async function scanFlatbedInto("), "the scan helper exists");
+    // A cancel while the scanner works: the picture that lands afterwards
+    // belongs to nobody and is not read (the next customer never sees it).
+    ok(MAIN.includes("DropLandedKioskScan(result.file, result.name)"), "a scan landing after a cancel is dropped");
+    ok(
+      MAIN.includes("if (autonomousScanRunning) autonomousScanCancelled = true;"),
+      "the cancel flags a running scan request"
+    );
+    const ignore = MAIN.slice(
+      MAIN.indexOf("ignore: (file, signature, options = {}) => {"),
+      MAIN.indexOf("startupGraceMs: 2 * 60 * 1000")
+    );
+    ok(ignore.includes("autonomousDroppedScans.has(id)"), "the watcher drops it, never reads it");
+  });
+
   await check("the kiosk thanks the customer once the policy is printed, then shows the landing page", () => {
     // The Done screen no longer says "being printed" and disappears: it waits
     // for the policy's two paper copies (main reports them), turns into the

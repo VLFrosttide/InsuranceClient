@@ -132,16 +132,40 @@ check("an unread broker message is on the card", () => {
     "and its badge turns amber with the reply"
   );
   ok(
-    /\.email-card\.email-card-request \{[\s\S]{0,200}rgba\(163, 113, 247/.test(CSS),
-    "the stylesheet marks a broker request violet"
+    /\.email-card\.email-card-request-express \{[\s\S]{0,200}rgba\(163, 113, 247/.test(CSS),
+    "the stylesheet marks an express request violet"
   );
   ok(
-    /\.email-card\.email-card-request \.email-card-badge \{[\s\S]{0,200}rgba\(163, 113, 247/.test(
+    /\.email-card\.email-card-request-express \.email-card-badge \{[\s\S]{0,200}rgba\(163, 113, 247/.test(
       CSS
     ),
     "and its badge is violet too"
   );
+  ok(
+    !/\.email-card\.email-card-request\s*\{[\s\S]{0,200}rgba\(163, 113, 247/.test(CSS),
+    "a standard request has no violet rule of its own"
+  );
   ok(!/request-card-note/.test(CSS), "and no note styles left behind");
+});
+
+check("only an express request wears the violet mark", () => {
+  const body = functionBody("createRequestCard");
+  // Both the broker API and the BrokerClient write the same `Mode:` line, so
+  // the card reads it back from the body for either source.
+  ok(
+    body.includes("const requestMode = parseBrokerInfo(request.body).mode;"),
+    "the card reads the mode from the request body"
+  );
+  ok(
+    /const express = requestMode === "express";[\s\S]{0,200}\? "email-card email-card-request email-card-request-express"[\s\S]{0,80}: "email-card email-card-request",/.test(
+      body
+    ),
+    "only an express card gets the violet class; a standard one is a plain email card"
+  );
+  ok(
+    body.includes('class: "email-card-badge"'),
+    "both keep the one email card badge"
+  );
 });
 
 check("a new message never animates the card", () => {

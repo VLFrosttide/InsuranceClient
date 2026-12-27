@@ -32,7 +32,10 @@ import {
   ScanWatcher,
   ensureOcrLanguages,
   SCAN_EXTENSIONS,
+  SCAN_DPI,
+  listScanners,
   recognizeFile,
+  scanFlatbedInto,
   scanWordHits,
 } from "./scans.js";
 import { analyzeScan, orientScan, flipPlan } from "./scanOrient.js";
@@ -1544,6 +1547,13 @@ const PrintSilentHandoffMs = 10 * 1000;
 
 // The options for one print. An empty object means "show the native dialog",
 // which is the fallback when the system has no printer the app can use.
+//
+// The printer chosen in the Settings tab (admin-settings.json, `printer`, the
+// OS device name) wins over the Windows default, so a computer with several
+// printers always prints on the office's own one. A chosen printer that is no
+// longer on this computer (removed, another driver) falls back to the Windows
+// default and says so in the print log; with no choice at all the default one
+// is used exactly as before.
 async function PrintOptionsFor(webContents, logTag) {
   if (!PrintSilent) return {};
   if (typeof webContents.getPrintersAsync !== "function") return {};
@@ -1558,7 +1568,21 @@ async function PrintOptionsFor(webContents, logTag) {
     return {};
   }
 
-  const defaultPrinter = printers.find((printer) => printer.isDefault);
+  const chosenName = String(adminSettings.printer || "");
+  const chosen = chosenName
+    ? printers.find((printer) =>
+        [printer.name, printer.displayName].some(
+          (name) => String(name || "").toLowerCase() === chosenName.toLowerCase()
+        )
+      )
+    : null;
+  if (chosenName && !chosen) {
+    LogPrint(
+      logTag,
+      `The chosen printer "${chosenName}" is not on this computer; using the Windows default.`
+    );
+  }
+  const defaultPrinter = chosen || printers.find((printer) => printer.isDefault);
   // Without a default printer Windows has no opinion, so only a single printer
   // is unambiguous; with several, let the worker pick one in the dialog.
   const target = defaultPrinter || (printers.length === 1 ? printers[0] : null);
@@ -1598,6 +1622,27 @@ async function PrintOptionsFor(webContents, logTag) {
     return {};
   }
   return { silent: true, deviceName };
+}
+
+// The printers this computer offers, for the Settings tab's default-printer
+// picker: the OS device name (what print() is given), the printable name and
+// whether Windows calls it the default one.
+async function ListPrinters() {
+  try {
+    const source = win && !win.isDestroyed() ? win.webContents : null;
+    if (!source || typeof source.getPrintersAsync !== "function") return [];
+    const listed = await source.getPrintersAsync();
+    return (Array.isArray(listed) ? listed : [])
+      .map((printer) => ({
+        name: String(printer.name || printer.displayName || ""),
+        displayName: String(printer.displayName || printer.name || ""),
+        isDefault: printer.isDefault === true,
+      }))
+      .filter((printer) => printer.name);
+  } catch (err) {
+    console.error("[Printers] Could not list the printers:", err);
+    return [];
+  }
 }
 
 // How one print ended, in words, for the log: "sent to the printer" - or "sent
@@ -2788,6 +2833,14 @@ let autonomousCredentials = null;
 // True when the portal refused the saved kiosk login: the kiosk shows its login
 // screen again until a new pair is saved (or the saved one deleted).
 let autonomousLoginRejected = false;
+// True while the kiosk's "Start scanning" button is acquiring a page: a second
+// tap while the scanner works is refused instead of opening a second scan job.
+let autonomousScanRunning = false;
+// A cancel that arrived while the scanner was still working on the button's
+// scan: the picture lands after the cancel and belongs to nobody, so its read
+// is dropped (its identity waits in autonomousDroppedScans).
+let autonomousScanCancelled = false;
+const autonomousDroppedScans = new Set();
 
 const AutonomousSettingsFile = () =>
   path.join(app.getPath("userData"), AUTONOMOUS_SETTINGS_FILE);
@@ -3076,8 +3129,32 @@ function CancelAutonomousFlow() {
     if (entry.issued || entry.saving) continue;
     DismissAutonomousScan(entry.id);
   }
+  // A scan the kiosk's button is still acquiring lands after this cancel: the
+  // paper belongs to the customer who just left, so its read is dropped (see
+  // AutonomousScanNow / DropLandedKioskScan). The scanner itself cannot be
+  // stopped from here.
+  if (autonomousScanRunning) autonomousScanCancelled = true;
   LogScan("kiosk process cancelled; portal closed and scans dismissed.");
   return { ok: true };
+}
+
+// The picture the kiosk's "Start scanning" button asked for landed after the
+// customer cancelled: remember its scan identity so the watcher's next pass
+// drops it instead of reading it (see the drop check in SetupScans' ignore).
+function DropLandedKioskScan(file, name = "") {
+  try {
+    const stat = fs.statSync(file);
+    const signature = scanSignature(stat);
+    const id = scanIdentity(file, signature);
+    autonomousDroppedScans.add(id);
+    LogScan(
+      `"${name || path.basename(file)}" landed after the customer cancelled; its read is dropped.`
+    );
+    return id;
+  } catch (err) {
+    LogScan(`could not drop the cancelled scan: ${String((err && err.message) || err)}`);
+    return "";
+  }
 }
 
 // Open the kiosk window when the mode is on, the signed-in account is an admin
@@ -3342,6 +3419,52 @@ const SetupAutonomous = () => {
     if (!fromKiosk && !fromView) return { ok: false };
     return CancelAutonomousFlow();
   });
+  // The kiosk's "Start scanning" button: the document on the scanner is
+  // acquired from the flatbed at 200 dpi and dropped into Desktop\Scans as a
+  // new scan. The scan watcher then reads it exactly like a scan the scanner's
+  // own button wrote (ScanActivity -> ScanProcessing -> ScanCaptured), so the
+  // kiosk's own screens and the visit follow it with nothing else to do here.
+  ipcMain.handle("AutonomousScanNow", async (event) => {
+    const kiosk = ActiveAutonomousWindow();
+    if (!kiosk || event.sender !== kiosk.webContents) {
+      return { ok: false, error: "Not the kiosk." };
+    }
+    if (!autonomousAdmin) return { ok: false, error: "Admins only." };
+    if (autonomousScanRunning) return { ok: false, error: "A scan is already running." };
+    autonomousScanRunning = true;
+    autonomousScanCancelled = false;
+    try {
+      const dir = path.join(app.getPath("desktop"), "Scans");
+      LogScan(`kiosk scan button: scanning the flatbed at ${SCAN_DPI} dpi.`);
+      const result = await scanFlatbedInto(dir, {
+        dpi: SCAN_DPI,
+        // The scanner picked in the Settings tab ("" = the first flatbed one).
+        scanner: adminSettings.scanner,
+      });
+      if (result && result.ok && autonomousScanCancelled) {
+        // The customer cancelled while the scanner was working: the picture is
+        // in Scans now but belongs to nobody, so its read is dropped.
+        DropLandedKioskScan(result.file, result.name);
+        return { ok: false, error: "Cancelled." };
+      }
+      if (result && result.ok) {
+        LogScan(
+          `kiosk scan button: scanned "${result.name}" at ${result.dpi} dpi` +
+            `${result.scanner ? ` (${result.scanner})` : ""}.`
+        );
+      } else {
+        LogScan(`kiosk scan button: the scanner failed: ${(result && result.error) || "unknown"}.`);
+      }
+      return result;
+    } catch (err) {
+      const message = String((err && err.message) || err);
+      LogScan(`kiosk scan button: the scanner failed: ${message}.`);
+      return { ok: false, error: message };
+    } finally {
+      autonomousScanRunning = false;
+      autonomousScanCancelled = false;
+    }
+  });
   // Has this kiosk visit's paper come out yet? The kiosk's Done screen is the
   // thank-you one only once both copies have settled: it asks once when the
   // screen opens (the printing usually finishes before the visit closes, and
@@ -3381,23 +3504,31 @@ const SetupAutonomous = () => {
 // ---------------------------------------------------------------------------
 // Admin settings (Settings tab, admins only)
 // ---------------------------------------------------------------------------
-// Per-computer switches the signed-in admin sets in the Settings tab. The file
-// lives in userData/admin-settings.json (see ./adminSettings.js).
+// Per-computer choices the signed-in admin sets in the Settings tab. The file
+// lives in userData/admin-settings.json (see ./adminSettings.js): { skipPrinting,
+// printer, scanner }.
 //
-// "Skip printing" is the one switch so far: while it is on, every printing step
-// the app does by itself is skipped - the certificate print before Bulins opens
-// (renderer/AddInsurance), the kiosk's silent print of the scanned certificate
-// (PrintAutonomousScan below) and the automatic printing of the downloaded
-// policy / invoice PDFs (the Desktop PDF print queue below) - so a computer
-// with no printer (or one the office does not want printing) still runs the
-// whole flow. The manual Print buttons keep working: the switch only drops the
-// prints the flow itself requires.
-let adminSettings = { skipPrinting: false };
+// "Skip printing": while it is on, every printing step the app does by itself
+// is skipped - the certificate print before Bulins opens (renderer/AddInsurance),
+// the kiosk's silent print of the scanned certificate (PrintAutonomousScan
+// below) and the automatic printing of the downloaded policy / invoice PDFs
+// (the Desktop PDF print queue below) - so a computer with no printer (or one
+// the office does not want printing) still runs the whole flow. The manual
+// Print buttons keep working: the switch only drops the prints the flow itself
+// requires.
+//
+// "printer" and "scanner": the default printer every silent print goes to
+// (PrintOptionsFor above) and the scanner the kiosk's "Start scanning" button
+// acquires the document on (scanFlatbedInto in ./scans.js). "" is automatic -
+// the Windows default printer / the first flatbed scanner.
+let adminSettings = { skipPrinting: false, printer: "", scanner: "" };
 
 const AdminSettingsFile = () => adminSettingsPath(app.getPath("userData"));
 
 const AdminSettingsSnapshot = () => ({
   skipPrinting: adminSettings.skipPrinting === true,
+  printer: adminSettings.printer || "",
+  scanner: adminSettings.scanner || "",
 });
 
 // Read at the moment a print would happen, so flipping the switch in Settings
@@ -3432,6 +3563,61 @@ const SetupAdminSettings = () => {
       `[AdminSettings] skip printing: ${adminSettings.skipPrinting ? "on" : "off"}.`
     );
     return { ok: true, ...state };
+  });
+  // The Settings tab's default printer: the OS device name every silent print
+  // goes to (PrintOptionsFor above); "" is automatic (the Windows default).
+  // Choosing a printer is an admin's decision - a non-admin session may only
+  // go back to automatic, the same rule the Skip printing switch follows.
+  ipcMain.handle("AdminSettingsSetPrinter", (event, name) => {
+    if (!win || win.isDestroyed() || event.sender !== win.webContents) {
+      return { ok: false, error: "Unauthorized.", ...AdminSettingsSnapshot() };
+    }
+    const wanted = String(name == null ? "" : name).trim().slice(0, 256);
+    if (wanted && !autonomousAdmin) {
+      return { ok: false, error: "Admins only.", ...AdminSettingsSnapshot() };
+    }
+    adminSettings.printer = wanted;
+    PersistAdminSettings();
+    const state = AdminSettingsSnapshot();
+    BroadcastToWindows("AdminSettingsChanged", state);
+    console.log(`[AdminSettings] default printer: ${adminSettings.printer || "automatic"}.`);
+    return { ok: true, ...state };
+  });
+  // The Settings tab's default scanner: the scanner id the kiosk's "Start
+  // scanning" button scans on (scanFlatbedInto in ./scans.js); "" is automatic
+  // (the first flatbed scanner).
+  ipcMain.handle("AdminSettingsSetScanner", (event, id) => {
+    if (!win || win.isDestroyed() || event.sender !== win.webContents) {
+      return { ok: false, error: "Unauthorized.", ...AdminSettingsSnapshot() };
+    }
+    const wanted = String(id == null ? "" : id).trim().slice(0, 512);
+    if (wanted && !autonomousAdmin) {
+      return { ok: false, error: "Admins only.", ...AdminSettingsSnapshot() };
+    }
+    adminSettings.scanner = wanted;
+    PersistAdminSettings();
+    const state = AdminSettingsSnapshot();
+    BroadcastToWindows("AdminSettingsChanged", state);
+    LogScan(`default scanner: ${adminSettings.scanner || "automatic"}.`);
+    return { ok: true, ...state };
+  });
+  // The devices the Settings tab's pickers offer: the app window only.
+  ipcMain.handle("PrintersList", (event) => {
+    if (!win || win.isDestroyed() || event.sender !== win.webContents) return [];
+    return ListPrinters();
+  });
+  ipcMain.handle("ScannersList", async (event) => {
+    if (!win || win.isDestroyed() || event.sender !== win.webContents) {
+      return { ok: false, error: "Unauthorized.", scanners: [] };
+    }
+    try {
+      const scanners = await listScanners();
+      return { ok: true, scanners };
+    } catch (err) {
+      const message = String((err && err.message) || err);
+      LogScan(`could not list the scanners: ${message}`);
+      return { ok: false, error: message, scanners: [] };
+    }
   });
 };
 
@@ -4295,6 +4481,14 @@ const SetupScans = () => {
       // the paper is read.
       ignore: (file, signature, options = {}) => {
         const id = scanIdentity(file, signature);
+        // A picture the kiosk's scan button acquired while the customer
+        // cancelled belongs to nobody: it is not read at all (see
+        // DropLandedKioskScan and CancelAutonomousFlow).
+        if (autonomousDroppedScans.has(id)) {
+          autonomousDroppedScans.delete(id);
+          LogScan(`"${path.basename(file)}" landed after a kiosk cancel; dropped.`);
+          return true;
+        }
         const row = scanLifecycle.items.get(id);
         if (!row) return false;
         const name = path.basename(file);
