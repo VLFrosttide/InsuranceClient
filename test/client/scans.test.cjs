@@ -748,6 +748,7 @@ setTimeout(() => {
           ],
         };
       },
+      runWia: async () => ({ ok: true, scanners: [] }),
     });
     eq(
       scanners,
@@ -756,6 +757,52 @@ setTimeout(() => {
         { id: "scan-2", name: "Brother ADS-1700W" },
       ],
       "the picker needs the id to store and the name to show"
+    );
+  });
+
+  await check("scanners only the WIA fallback sees are listed after the Windows ones", async () => {
+    const asked = [];
+    const scanners = await listScanners({
+      run: async () => ({
+        ok: true,
+        scanners: [{ id: "scan-1", name: "Epson Perfection V39" }],
+      }),
+      runWia: async (env) => {
+        asked.push(env);
+        return {
+          ok: true,
+          scanners: [
+            { id: "SWD\\EsclUsb\\{canon}", name: "Canon MF410 Series" },
+            { id: "scan-1", name: "Epson Perfection V39" },
+          ],
+        };
+      },
+    });
+    eq(asked[0].SCAN_DEVICE_MODE, "list", "the WIA fallback was asked for its list");
+    eq(
+      scanners,
+      [
+        { id: "scan-1", name: "Epson Perfection V39" },
+        { id: "wia:SWD\\EsclUsb\\{canon}", name: "Canon MF410 Series" },
+      ],
+      "the fallback scanner is prefixed and a scanner both paths see is listed once"
+    );
+  });
+
+  await check("a missing WIA fallback still leaves the Windows scanners listed", async () => {
+    const scanners = await listScanners({
+      run: async () => ({
+        ok: true,
+        scanners: [{ id: "scan-1", name: "Epson Perfection V39" }],
+      }),
+      runWia: async () => {
+        throw new Error("The WIA script failed.");
+      },
+    });
+    eq(
+      scanners,
+      [{ id: "scan-1", name: "Epson Perfection V39" }],
+      "the WIA fallback is optional"
     );
   });
 
@@ -782,10 +829,97 @@ setTimeout(() => {
       run: async () => {
         throw new Error("No scanner was found on this computer.");
       },
+      runWia: async () => {
+        throw new Error("No scanner was found on this computer.");
+      },
     });
     eq(result.ok, false, "a failure must not look like a scan");
     ok(result.error.includes("No scanner"), "the scanner's reason travels: " + result.error);
     eq(fs.readdirSync(scansDir).length, 0, "nothing landed in the scans folder");
+  });
+
+  await check("a scan falls back to WIA when the Windows scanner API has no scanner", async () => {
+    const scansDir = path.join(tmpDir(), "Scans");
+    const wiaAsked = [];
+    const result = await scanFlatbedInto(scansDir, {
+      log: recorder(),
+      run: async () => {
+        throw new Error("No scanner was found on this computer.");
+      },
+      runWia: async (env) => {
+        wiaAsked.push(env);
+        const written = path.join(env.SCAN_OUT_DIR, "wia-scan.jpg");
+        fs.writeFileSync(written, "wia-jpeg");
+        return { ok: true, files: [written], dpi: 300, scanner: "Canon MF410 Series" };
+      },
+    });
+    ok(result.ok, "the WIA scan failed: " + (result && result.error));
+    eq(wiaAsked.length, 1, "the WIA fallback ran once");
+    eq(wiaAsked[0].SCAN_SCANNER_ID, "", "no scanner chosen in Settings means automatic");
+    eq(wiaAsked[0].SCAN_DPI, "200", "the asked resolution still travels");
+    ok(/^kiosk-\d+\.jpg$/.test(result.name), "the fallback scan is named for the kiosk: " + result.name);
+    eq(result.dpi, 300, "the resolution the scanner used is reported");
+    eq(result.scanner, "Canon MF410 Series", "the fallback scanner is named");
+    eq(fs.readFileSync(result.file, "utf8"), "wia-jpeg", "the picture landed in the scans folder");
+  });
+
+  await check("a wia: scanner id asks the WIA fallback directly", async () => {
+    const scansDir = path.join(tmpDir(), "Scans");
+    const wiaAsked = [];
+    let wsdAsked = 0;
+    const result = await scanFlatbedInto(scansDir, {
+      scanner: "wia:SWD\\EsclUsb\\{885cc387-ecf2-5902-875d-368ab57de000}",
+      log: recorder(),
+      run: async () => {
+        wsdAsked++;
+        return { ok: true, files: [], dpi: 200 };
+      },
+      runWia: async (env) => {
+        wiaAsked.push(env);
+        const written = path.join(env.SCAN_OUT_DIR, "wia-scan.jpg");
+        fs.writeFileSync(written, "wia-jpeg");
+        return { ok: true, files: [written], dpi: 300, scanner: "Canon MF410 Series" };
+      },
+    });
+    ok(result.ok, "the WIA scan failed: " + (result && result.error));
+    eq(wsdAsked, 0, "the Windows scanner API is not asked for a wia: scanner");
+    eq(
+      wiaAsked[0].SCAN_SCANNER_ID,
+      "SWD\\EsclUsb\\{885cc387-ecf2-5902-875d-368ab57de000}",
+      "the wia: prefix is stripped before the id reaches the WIA script"
+    );
+  });
+
+  await check("a scanner that is present but failed is not retried through WIA", async () => {
+    const scansDir = path.join(tmpDir(), "Scans");
+    let wiaAsked = 0;
+    const result = await scanFlatbedInto(scansDir, {
+      log: recorder(),
+      run: async () => {
+        throw new Error("The scanner is busy. Wait a moment and try again.");
+      },
+      runWia: async () => {
+        wiaAsked++;
+        return { ok: true, files: [] };
+      },
+    });
+    eq(result.ok, false, "the failure stays a failure");
+    eq(wiaAsked, 0, "only a missing flatbed scanner falls through to WIA");
+  });
+
+  await check("the WIA fallback script uses the stream-based transfer", () => {
+    const source = fs.readFileSync(path.join(ROOT, "src", "scans.js"), "utf8");
+    ok(source.includes('export const WIA_SCANNER_PREFIX = "wia:";'), "the wia: prefix is exported");
+    ok(
+      source.includes("IWiaDataTransfer") && source.includes("idtGetBandedData"),
+      "the banded transfer is the one used"
+    );
+    ok(
+      source.includes("IWiaDataCallback") && source.includes("BandCallback"),
+      "the callback collects the bands"
+    );
+    ok(source.includes("AppliesValue") || source.includes("AllowsValue"), "capabilities are respected");
+    ok(source.includes("runPowerShellScript"), "the big script runs from a temp file");
   });
 
   await check("a scan with no picture (or a path outside the scanner's folder) is not moved in", async () => {

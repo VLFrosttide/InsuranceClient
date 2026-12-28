@@ -209,7 +209,12 @@ main acquires **one page from the flatbed scanner at 200 dpi**
 (`scanFlatbedInto` / `SCAN_DPI` in `src/scans.js`, through the scanner API
 built into Windows - `Windows.Devices.Scanners.ImageScanner` - over the same
 PowerShell 5.1 + WinRT bridge the OCR uses, with no npm dependency) and drops the
-finished picture into `Desktop\Scans` as a new file (`kiosk-<time>.jpg`). The
+finished picture into `Desktop\Scans` as a new file (`kiosk-<time>.jpg`). When
+that API reports no flatbed scanner (a printer's built-in eSCL scanner is not a
+WIA "scanner" device - see "The WIA fallback" in `docs/bulins-flow.md`), the WIA
+fallback in the same file scans the page instead: a stream-based WIA transfer
+of an A4 area at the scanner's nearest supported resolution, converted to a
+JPEG. The
 scanner used is the one picked in the Settings tab's **Printer & scanner** card
 (`admin-settings.json`, `scanner`; `""` = the first flatbed scanner - see
 "Default printer and scanner" in `docs/bulins-flow.md`). The
@@ -743,7 +748,7 @@ spinner:
 | `src/autonomous.js` | Electron-free helpers: display picking, kiosk bounds, the settings file |
 | `src/autonomousCredentials.js` | the kiosk's own Bulins login (safeStorage-encrypted, no expiry) |
 | `src/main.js` | the settings and login IPC, the admin-session gate (`AutonomousSetAdmin`, `autonomousAdmin`), the kiosk window (+ F12, display changes, close = mode off), scan routing, `BulinsHostWindow`, the auto-save hand-off |
-| `src/scans.js` | the `onActivity` hook (the scanner is writing a file) and the `onBegin` hook (the read is starting); `scanFlatbedInto` / `SCAN_DPI` - the kiosk's "Start scanning" button (one page from the flatbed at 200 dpi through the Windows scanner API) |
+| `src/scans.js` | the `onActivity` hook (the scanner is writing a file) and the `onBegin` hook (the read is starting); `scanFlatbedInto` / `SCAN_DPI` - the kiosk's "Start scanning" button (one page from the flatbed at 200 dpi through the Windows scanner API, or the WIA fallback `WIA_SCAN_SCRIPT` for a printer's built-in eSCL scanner the Windows API does not list) and `listScanners` (the Windows scanners plus the fallback's `wia:` ones) |
 | `src/bulins.js` | the host window per visit, the F12 callback, `maybeAutoComplete`, the kiosk's own login for autonomous visits |
 | `src/bulinsFields.js` | `autonomous` in the payload and the injected touch wizard (shell, language and country screens, proxied fields, nav, saved screen) |
 | `renderer/Autonomous/` | the kiosk page (login / start landing / idle / scanning / processing / done / error) and its walk-in start + hand-off |

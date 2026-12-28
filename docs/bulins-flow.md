@@ -227,7 +227,28 @@ Skip printing. It stores two per-computer choices in the same
   scanner's name comes back in the answer and in `scans.log`. Automatic (`""`)
   is the first flatbed scanner. The scanners are listed with
   `Windows.Devices.Scanners.ImageScanner` (`ScannersList` -> `listScanners` in
-  `src/scans.js`: `[{ id, name }]`).
+  `src/scans.js`: `[{ id, name }]`), and next to them the built-in scanners that
+  API does not list (see below).
+* **The WIA fallback** (`WIA_SCAN_SCRIPT` in `src/scans.js`). `ImageScanner`
+  only lists WIA devices whose device type is "scanner" (1): its selector
+  carries `System.Devices.WiaDeviceType:=1`. A printer's built-in eSCL scanner
+  (the in-box "Microsoft eSCL Class Driver", e.g. a Canon MF410 over USB) is a
+  WIA device of type 65535, so the Windows scanner API sees nothing and the scan
+  button says "No scanner was found on this computer." - although WIA itself
+  has the device's `Scan` item. The fallback reaches it through WIA directly:
+  the WIA device manager, the item's properties (nearest supported dpi, A4
+  area, colour) and the stream-based banded transfer
+  (`IWiaDataTransfer.idtGetBandedData`), with the interop C# compiled in memory
+  by PowerShell 5.1 (no npm dependency). The picture comes back as a BMP (or
+  the scanner's own JPEG/PNG/TIFF) and is turned into a JPEG in the temporary
+  folder before it is moved into `Scans`. These scanners carry a `wia:` id
+  prefix (`WIA_SCANNER_PREFIX`), so the Settings picker tells them apart and
+  `scanFlatbedInto` asks the fallback script directly; when the chosen scanner
+  is automatic (or a Windows scanner that is no longer attached) and the Windows
+  scanner API answers "no flatbed scanner", the fallback answers instead. A
+  scanner both paths see is listed once, under the Windows scanner API; when
+  both a vendor WIA driver (type 1) and an eSCL class-driver device carry the
+  same name, the vendor driver is preferred.
 
 Both are read at the moment a print or a scan starts, so a change in Settings
 takes effect on the next job - no restart. The setters

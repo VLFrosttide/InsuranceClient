@@ -280,6 +280,59 @@ function runPowerShell(script, env, timeoutMs, stdin = null) {
   });
 }
 
+// The WIA script is too big for a Windows command line (-EncodedCommand is
+// capped at 32,767 characters), so it is written to a temporary .ps1 file and
+// run with -File instead.
+function runPowerShellScript(script, env, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let dir = "";
+    let file = "";
+    try {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "insurance-scan-ps-"));
+      file = path.join(dir, "scan.ps1");
+      fs.writeFileSync(file, String(script), "ascii");
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    const cleanup = () => {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch (err) {
+        // A leftover temp folder is harmless.
+      }
+    };
+    const child = spawn(
+      powershellPath(),
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file],
+      { env: { ...process.env, ...env }, windowsHide: true }
+    );
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => {
+      child.kill();
+      cleanup();
+      reject(new Error("PowerShell timed out"));
+    }, timeoutMs);
+    child.stdout.setEncoding("utf8").on("data", (c) => (stdout += c));
+    child.stderr.setEncoding("utf8").on("data", (c) => (stderr += c));
+    child.stdin.on("error", () => {
+      // The child stops reading or exits early; its answer/exit code says why.
+    });
+    child.stdin.end();
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      cleanup();
+      reject(err);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      cleanup();
+      resolve({ code, stdout, stderr });
+    });
+  });
+}
+
 // The script answers with one JSON line; anything else is a failure.
 async function runOcrScript(env, stdin = null) {
   const { code, stdout, stderr } = await runPowerShell(OCR_SCRIPT, env, OCR_TIMEOUT_MS, stdin);
@@ -536,10 +589,785 @@ try {
 }
 `;
 
-// Runs the scanner script: the scanner writes its picture into the folder
-// SCAN_OUT_DIR and the answer lists the files it wrote.
-async function runScanScript(env, timeoutMs = SCAN_TIMEOUT_MS) {
-  const { code, stdout, stderr } = await runPowerShell(SCAN_SCRIPT, env, timeoutMs);
+// ---------------------------------------------------------------------------
+// Scanning through WIA directly (scanners the Windows scanner API misses)
+// ---------------------------------------------------------------------------
+// The Windows scanner API (Windows.Devices.Scanners.ImageScanner, SCAN_SCRIPT
+// above) only offers devices whose WIA device type is "scanner" (1): its
+// selector requires System.Devices.WiaDeviceType:=1. A printer's built-in eSCL
+// scanner (the in-box "Microsoft eSCL Class Driver", e.g. a Canon MF410 over
+// USB) is a WIA device of type 65535, so the API lists nothing and the kiosk's
+// scan button fails with "No scanner was found on this computer." - although
+// WIA itself sees the device's "Scan" item.
+//
+// This script reaches such a device through WIA directly: the WIA device
+// manager enumerates the devices (every type), the item's properties set the
+// resolution and area, and the stream-based (banded) transfer brings the page
+// back. The picture is saved into SCAN_OUT_DIR as a JPEG (the scanner's
+// BMP/PNG/TIFF converted) and the answer lists it like SCAN_SCRIPT's answer
+// does. The scanners this script finds are listed with a `wia:` id prefix (see
+// listScanners), so the Settings picker can tell the two paths apart and
+// scanFlatbedInto knows to use this script.
+//
+// No npm dependency: the WIA interop is a small C# class compiled in memory by
+// PowerShell 5.1 (Add-Type), the same bridge the OCR and SCAN_SCRIPT use.
+const WIA_SCAN_SCRIPT = String.raw`
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+function Emit($obj) { [Console]::Out.WriteLine((ConvertTo-Json -InputObject $obj -Depth 10 -Compress)) }
+try {
+  Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+
+public static class InsuranceWiaScanner
+{
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PROPSPEC { public uint ulKind; public IntPtr unionmember; }
+    [StructLayout(LayoutKind.Sequential, Pack = 0)]
+    public struct PROPARRAY { public uint cElems; public IntPtr pElems; }
+    [StructLayout(LayoutKind.Explicit, Pack = 1)]
+    public struct PROPVARIANT
+    {
+        [FieldOffset(0)] public ushort varType;
+        [FieldOffset(2)] public ushort r1;
+        [FieldOffset(4)] public ushort r2;
+        [FieldOffset(6)] public ushort r3;
+        [FieldOffset(8)] public int intVal;
+        [FieldOffset(8)] public IntPtr ptr;
+        [FieldOffset(8)] public PROPARRAY ca;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct WIA_DATA_TRANSFER_INFO
+    {
+        public uint ulSize; public uint ulSection; public uint ulBufferSize;
+        [MarshalAs(UnmanagedType.Bool)] public bool bDoubleBuffer;
+        public uint ulReserved1; public uint ulReserved2; public uint ulReserved3;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct STGMEDIUM { public int tymed; public IntPtr unionmember; public IntPtr pUnkForRelease; }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct WIA_FORMAT_INFO { public Guid guidFormatID; public int lTymed; }
+
+    [ComImport, Guid("98B5E8A0-29CC-491a-AAC0-E6DB4FDCCEB6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IWiaPropertyStorage
+    {
+        void ReadMultiple(uint cpspec, [MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] PROPSPEC[] rgpspec,
+            [Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] PROPVARIANT[] rgpropvar);
+        void WriteMultiple(uint cpspec, [MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] PROPSPEC[] rgpspec,
+            [MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] PROPVARIANT[] rgpropvar, uint propidNameFirst);
+        void DeleteMultiple(uint cpspec, [MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] PROPSPEC[] rgpspec);
+        void ReadPropertyNames(uint cpropid, [MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] uint[] rgpropid,
+            [Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0, ArraySubType = UnmanagedType.LPWStr)] string[] rglpwstrName);
+        void WritePropertyNames(uint cpropid, [MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] uint[] rgpropid,
+            [MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0, ArraySubType = UnmanagedType.LPWStr)] string[] rglpwstrName);
+        void DeletePropertyNames(uint cpropid, [MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] uint[] rgpropid);
+        void Commit(uint grfCommitFlags);
+        void Revert();
+        IntPtr Enum();
+        void SetTimes(ref System.Runtime.InteropServices.ComTypes.FILETIME pctime, ref System.Runtime.InteropServices.ComTypes.FILETIME patime, ref System.Runtime.InteropServices.ComTypes.FILETIME pmtime);
+        void SetClass(ref Guid clsid);
+        void Stat(IntPtr pstatpsstg);
+        void GetPropertyAttributes(uint cpspec, [MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] PROPSPEC[] rgpspec,
+            [Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] uint[] rgflags,
+            [Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] PROPVARIANT[] rgpropvar);
+        uint GetCount();
+        void GetPropertyStream(out Guid pCompatibilityId, out IStream ppIStream);
+        void SetPropertyStream(ref Guid pCompatibilityId, IStream pIStream);
+    }
+    [ComImport, Guid("5eb2502a-8cf1-11d1-bf92-0060081ed811"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IWiaDevMgr10
+    {
+        IEnumWIA_DEV_INFO EnumDeviceInfo(int lFlag);
+        [return: MarshalAs(UnmanagedType.IUnknown)]
+        object CreateDevice([MarshalAs(UnmanagedType.BStr)] string bstrDeviceID);
+    }
+    [ComImport, Guid("a1f4e726-8cf1-11d1-bf92-0060081ed811")]
+    public class WiaDevMgr10 { }
+
+    [ComImport, Guid("5e38b83c-8cf1-11d1-bf92-0060081ed811"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IEnumWIA_DEV_INFO
+    {
+        [PreserveSig] int Next(uint celt, [Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] IWiaPropertyStorage[] rgelt, out uint pceltFetched);
+        void Skip(uint celt);
+        void Reset();
+        IEnumWIA_DEV_INFO Clone();
+        uint GetCount();
+    }
+
+    [ComImport, Guid("4db1ad10-3391-11d2-9a33-00c04fa36145"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IWiaItem
+    {
+        int GetItemType();
+        void AnalyzeItem(int lFlags);
+        IEnumWiaItem EnumChildItems();
+        void DeleteItem(int lFlags);
+        IWiaItem CreateChildItem(int lFlags, [MarshalAs(UnmanagedType.BStr)] string bstrItemName, [MarshalAs(UnmanagedType.BStr)] string bstrFullItemName);
+        IntPtr EnumRegisterEventInfo(int lFlags, ref Guid pEventGUID);
+        IWiaItem FindItemByName(int lFlags, [MarshalAs(UnmanagedType.BStr)] string bstrFullItemName);
+        [PreserveSig] int DeviceDlg(IntPtr hwndParent, int lFlags, int lIntent, out int plItemCount, out IntPtr ppIWiaItem);
+        IWiaItem DeviceCommand(int lFlags, ref Guid pCmdGUID);
+        IWiaItem GetRootItem();
+        IntPtr EnumDeviceCapabilities(int lFlags);
+        string DumpItemData();
+        string DumpDrvItemData();
+        string DumpTreeItemData();
+        void Diagnostic(uint ulSize, [MarshalAs(UnmanagedType.LPArray)] byte[] pBuffer);
+    }
+
+    [ComImport, Guid("5e8383fc-3391-11d2-9a33-00c04fa36145"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IEnumWiaItem
+    {
+        [PreserveSig] int Next(uint celt, [Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] IWiaItem[] ppIWiaItem, out uint pceltFetched);
+        void Skip(uint celt);
+        void Reset();
+        IEnumWiaItem Clone();
+        uint GetCount();
+    }
+
+    [ComImport, Guid("a558a866-a5b0-11d2-a08f-00c04f72dc3c"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IWiaDataCallback
+    {
+        [PreserveSig] int BandedDataCallback(int lMessage, int lStatus, int lPercentComplete, int lOffset, int lLength, int lReserved, int lResLength, [MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 4)] byte[] pbBuffer);
+    }
+
+    [ComImport, Guid("a6cef998-a5b0-11d2-a08f-00c04f72dc3c"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IWiaDataTransfer
+    {
+        [PreserveSig] int idtGetData(ref STGMEDIUM pMedium, IWiaDataCallback pIWiaDataCallback);
+        [PreserveSig] int idtGetBandedData(ref WIA_DATA_TRANSFER_INFO pWiaDataTransInfo, IWiaDataCallback pIWiaDataCallback);
+        void idtQueryGetData(ref WIA_FORMAT_INFO pfe);
+        IntPtr idtEnumWIA_FORMAT_INFO();
+        void idtGetExtendedTransferInfo(IntPtr pExtendedTransferInfo);
+    }
+
+    [DllImport("propsys.dll", PreserveSig = false)]
+    static extern void PropVariantToBSTR(ref PROPVARIANT propvar, [MarshalAs(UnmanagedType.BStr)] out string pbstrOut);
+    [DllImport("propsys.dll", PreserveSig = false)]
+    static extern void PropVariantToInt32(ref PROPVARIANT propvarIn, out int plRet);
+    [DllImport("ole32.dll", PreserveSig = false)]
+    static extern void PropVariantClear(ref PROPVARIANT pvar);
+    public class ScannerInfo { public string id; public string name; }
+    public class ScanResult { public bool ok; public string file; public string format; public string error; public int dpi; public string scanner; }
+    class DevInfo { public string id; public string name; public int type; }
+
+    [ComVisible(true)]
+    [ClassInterface(ClassInterfaceType.None)]
+    public class BandCallback : IWiaDataCallback
+    {
+        public bool BmpMode = true;
+        public List<byte[]> Pages = new List<byte[]>();
+        public List<int> Messages = new List<int>();
+        public int LastStatus = 0;
+        private MemoryStream current;
+        private bool bmpHeader;
+
+        public int BandedDataCallback(int lMessage, int lStatus, int lPercentComplete, int lOffset, int lLength, int lReserved, int lResLength, byte[] pbBuffer)
+        {
+            Messages.Add(lMessage);
+            if (lMessage == 2) // IT_MSG_DATA
+            {
+                if (current == null)
+                {
+                    current = new MemoryStream();
+                    bmpHeader = false;
+                    if (BmpMode)
+                    {
+                        bool hasHeader = pbBuffer != null && pbBuffer.Length >= 2 && pbBuffer[0] == 0x42 && pbBuffer[1] == 0x4D;
+                        if (hasHeader) { bmpHeader = true; }
+                        else
+                        {
+                            byte[] emptyHeader = new byte[] { 0x42, 0x4D, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+                            current.Write(emptyHeader, 0, emptyHeader.Length);
+                        }
+                    }
+                }
+                if (pbBuffer != null && lLength > 0)
+                {
+                    current.Write(pbBuffer, 0, Math.Min(lLength, pbBuffer.Length));
+                }
+            }
+            else if (lMessage == 3) { LastStatus = lStatus; }
+            else if (lMessage == 4 || lMessage == 5) { Finish(); }
+            return 0;
+        }
+
+        private void Finish()
+        {
+            if (current == null) return;
+            byte[] data = current.ToArray();
+            current = null;
+            if (BmpMode && !bmpHeader && data.Length >= 18)
+            {
+                int headerBytes = BitConverter.ToInt32(data, 14) + 14;
+                Array.Copy(BitConverter.GetBytes(data.Length), 0, data, 2, 4);
+                Array.Copy(BitConverter.GetBytes(headerBytes), 0, data, 10, 4);
+            }
+            Pages.Add(data);
+        }
+    }
+
+    static object ReadProp(IWiaPropertyStorage ps, int id)
+    {
+        PROPSPEC[] spec = new PROPSPEC[1];
+        spec[0].ulKind = 1;
+        spec[0].unionmember = new IntPtr(id);
+        PROPVARIANT[] pv = new PROPVARIANT[1];
+        ps.ReadMultiple(1, spec, pv);
+        try
+        {
+            ushort vt = pv[0].varType;
+            if (vt == 8 || vt == 31 || vt == 30)
+            {
+                string s;
+                PropVariantToBSTR(ref pv[0], out s);
+                return s;
+            }
+            if (vt == 2 || vt == 3 || vt == 18 || vt == 19)
+            {
+                int i;
+                PropVariantToInt32(ref pv[0], out i);
+                return i;
+            }
+            if (vt == 72)
+            {
+                byte[] g = new byte[16];
+                Marshal.Copy(pv[0].ptr, g, 0, 16);
+                return new Guid(g);
+            }
+            return null;
+        }
+        finally { PropVariantClear(ref pv[0]); }
+    }
+
+    static string ReadStr(IWiaPropertyStorage ps, int id)
+    {
+        try { object v = ReadProp(ps, id); return v == null ? "" : v.ToString(); }
+        catch { return ""; }
+    }
+    static int ReadInt(IWiaPropertyStorage ps, int id)
+    {
+        try { object v = ReadProp(ps, id); return v is int ? (int)v : 0; }
+        catch { return 0; }
+    }
+    static Guid ReadGuid(IWiaPropertyStorage ps, int id)
+    {
+        try { object v = ReadProp(ps, id); return v is Guid ? (Guid)v : Guid.Empty; }
+        catch { return Guid.Empty; }
+    }
+
+    static void WriteInt(IWiaPropertyStorage ps, int id, int value)
+    {
+        PROPSPEC[] spec = new PROPSPEC[1];
+        spec[0].ulKind = 1;
+        spec[0].unionmember = new IntPtr(id);
+        PROPVARIANT[] pv = new PROPVARIANT[1];
+        pv[0].varType = 3;
+        pv[0].intVal = value;
+        ps.WriteMultiple(1, spec, pv, 4098);
+    }
+    static void TryWriteInt(IWiaPropertyStorage ps, int id, int value)
+    {
+        try { WriteInt(ps, id, value); } catch { }
+    }
+    static void WriteGuid(IWiaPropertyStorage ps, int id, Guid value)
+    {
+        PROPSPEC[] spec = new PROPSPEC[1];
+        spec[0].ulKind = 1;
+        spec[0].unionmember = new IntPtr(id);
+        PROPVARIANT[] pv = new PROPVARIANT[1];
+        byte[] bytes = value.ToByteArray();
+        IntPtr pGuid = Marshal.AllocCoTaskMem(16);
+        Marshal.Copy(bytes, 0, pGuid, 16);
+        try
+        {
+            pv[0].varType = 72;
+            pv[0].ptr = pGuid;
+            ps.WriteMultiple(1, spec, pv, 4098);
+        }
+        finally { Marshal.FreeCoTaskMem(pGuid); }
+    }
+    static bool ReadAttr(IWiaPropertyStorage ps, int id, out uint flags, out int[] vals)
+    {
+        flags = 0;
+        vals = new int[0];
+        PROPSPEC[] spec = new PROPSPEC[1];
+        spec[0].ulKind = 1;
+        spec[0].unionmember = new IntPtr(id);
+        uint[] pf = new uint[1];
+        PROPVARIANT[] pv = new PROPVARIANT[1];
+        ps.GetPropertyAttributes(1, spec, pf, pv);
+        flags = pf[0];
+        try
+        {
+            ushort vt = pv[0].varType;
+            if ((vt & 0x1000) == 0) return false;
+            ushort elem = (ushort)(vt & ~0x1000);
+            if (elem != 2 && elem != 3 && elem != 18 && elem != 19) return false;
+            int count = (int)pv[0].ca.cElems;
+            if (count <= 0 || count > 4096) return false;
+            vals = new int[count];
+            int stride = (elem == 3 || elem == 19) ? 4 : 2;
+            for (int i = 0; i < count; i++)
+            {
+                if (stride == 4) vals[i] = Marshal.ReadInt32(pv[0].ca.pElems, i * 4);
+                else vals[i] = Marshal.ReadInt16(pv[0].ca.pElems, i * 2);
+            }
+            return true;
+        }
+        catch { return false; }
+        finally { try { PropVariantClear(ref pv[0]); } catch { } }
+    }
+
+    static int NextNearest(int[] vals, int start, int wanted)
+    {
+        int best = vals[start];
+        int bestDiff = Math.Abs(best - wanted);
+        for (int i = start + 1; i < vals.Length; i++)
+        {
+            int diff = Math.Abs(vals[i] - wanted);
+            if (diff < bestDiff) { bestDiff = diff; best = vals[i]; }
+        }
+        return best;
+    }
+
+    static int ChooseNearest(IWiaPropertyStorage ps, int id, int wanted, int fallback)
+    {
+        try
+        {
+            uint flags;
+            int[] vals;
+            if (ReadAttr(ps, id, out flags, out vals))
+            {
+                if ((flags & 0x20) != 0 && vals.Length >= 3) return NextNearest(vals, 2, wanted);
+                if ((flags & 0x10) != 0 && vals.Length >= 4)
+                {
+                    int min = vals[0], max = vals[2], step = vals[3];
+                    int v = wanted;
+                    if (min > 0 && v < min) v = min;
+                    if (max > 0 && v > max) v = max;
+                    if (step > 1 && min >= 0) v = min + ((v - min) / step) * step;
+                    return v;
+                }
+            }
+        }
+        catch { }
+        return fallback;
+    }
+
+    static int ClampToAllowed(IWiaPropertyStorage ps, int id, int value)
+    {
+        try
+        {
+            uint flags;
+            int[] vals;
+            if (ReadAttr(ps, id, out flags, out vals))
+            {
+                if ((flags & 0x10) != 0 && vals.Length >= 4)
+                {
+                    int min = vals[0], max = vals[2];
+                    if (min > 0 && value < min) value = min;
+                    if (max > 0 && value > max) value = max;
+                    return value;
+                }
+                if ((flags & 0x20) != 0 && vals.Length >= 3) return NextNearest(vals, 2, value);
+            }
+        }
+        catch { }
+        return value;
+    }
+
+    static bool AllowsValue(IWiaPropertyStorage ps, int id, int value)
+    {
+        try
+        {
+            uint flags;
+            int[] vals;
+            if (!ReadAttr(ps, id, out flags, out vals)) return true;
+            if ((flags & 0x20) != 0 && vals.Length >= 3)
+            {
+                for (int i = 2; i < vals.Length; i++) { if (vals[i] == value) return true; }
+                return false;
+            }
+            if ((flags & 0x10) != 0 && vals.Length >= 4)
+            {
+                int min = vals[0], max = vals[2];
+                return value >= min && (max <= 0 || value <= max);
+            }
+        }
+        catch { }
+        return true;
+    }
+    static List<DevInfo> EnumerateDevices(out IWiaDevMgr10 mgr)
+    {
+        mgr = (IWiaDevMgr10)new WiaDevMgr10();
+        List<DevInfo> list = new List<DevInfo>();
+        IEnumWIA_DEV_INFO en = mgr.EnumDeviceInfo(0x10);
+        IWiaPropertyStorage[] devs = new IWiaPropertyStorage[1];
+        uint fetched;
+        while (en.Next(1, devs, out fetched) == 0 && fetched == 1)
+        {
+            IWiaPropertyStorage d = devs[0];
+            string id = ReadStr(d, 2);
+            string name = ReadStr(d, 7);
+            if (name.Length == 0) name = ReadStr(d, 4);
+            int dtype = ReadInt(d, 5);
+            if (id.Length > 0)
+            {
+                DevInfo dev = new DevInfo();
+                dev.id = id;
+                dev.name = name.Length > 0 ? name : id;
+                dev.type = dtype;
+                list.Add(dev);
+            }
+        }
+        return list;
+    }
+
+    static IWiaItem OpenScanItem(IWiaDevMgr10 mgr, string deviceId, out IWiaPropertyStorage storage, out string itemName)
+    {
+        storage = null;
+        itemName = "";
+        object rootObj = mgr.CreateDevice(deviceId);
+        if (rootObj == null) return null;
+        IWiaItem root = (IWiaItem)rootObj;
+        List<IWiaItem> items = new List<IWiaItem>();
+        try
+        {
+            IEnumWiaItem ien = root.EnumChildItems();
+            if (ien != null)
+            {
+                IWiaItem[] arr = new IWiaItem[1];
+                uint fetched;
+                while (ien.Next(1, arr, out fetched) == 0 && fetched == 1) items.Add(arr[0]);
+            }
+        }
+        catch { }
+        if (items.Count == 0) items.Add(root);
+        IWiaItem best = null;
+        IWiaPropertyStorage bestPs = null;
+        string bestName = "";
+        int bestScore = 0;
+        foreach (IWiaItem it in items)
+        {
+            IWiaPropertyStorage ps = null;
+            string nm = "";
+            int xres = 0;
+            try
+            {
+                ps = (IWiaPropertyStorage)it;
+                nm = ReadStr(ps, 4098);
+                xres = ReadInt(ps, 6147);
+            }
+            catch { continue; }
+            if (xres <= 0) continue;
+            string low = nm.ToLowerInvariant();
+            int score = 1;
+            if (low.IndexOf("flatbed") >= 0) score = 3;
+            else if (low.IndexOf("scan") >= 0) score = 2;
+            if (best == null || score > bestScore) { best = it; bestPs = ps; bestName = nm; bestScore = score; }
+        }
+        storage = bestPs;
+        itemName = bestName;
+        return best;
+    }
+
+    public static ScannerInfo[] List()
+    {
+        List<ScannerInfo> result = new List<ScannerInfo>();
+        try
+        {
+            IWiaDevMgr10 mgr;
+            List<DevInfo> devs = EnumerateDevices(out mgr);
+            List<DevInfo> usable = new List<DevInfo>();
+            List<string> vendorNames = new List<string>();
+            // Vendor WIA drivers (type 1) first: opening an eSCL device that
+            // shares the name can switch the printer into eSCL mode and make
+            // the vendor scanner interface disappear.
+            foreach (DevInfo dev in devs)
+            {
+                if (dev.type != 1) continue;
+                IWiaPropertyStorage storage;
+                string itemName;
+                IWiaItem item = null;
+                try { item = OpenScanItem(mgr, dev.id, out storage, out itemName); }
+                catch { item = null; }
+                if (item != null)
+                {
+                    usable.Add(dev);
+                    vendorNames.Add(dev.name.ToLowerInvariant());
+                }
+            }
+            foreach (DevInfo dev in devs)
+            {
+                if (dev.type == 1) continue;
+                if (vendorNames.Contains(dev.name.ToLowerInvariant())) continue;
+                IWiaPropertyStorage storage;
+                string itemName;
+                IWiaItem item = null;
+                try { item = OpenScanItem(mgr, dev.id, out storage, out itemName); }
+                catch { item = null; }
+                if (item != null) usable.Add(dev);
+            }
+            foreach (DevInfo dev in usable)
+            {
+                ScannerInfo info = new ScannerInfo();
+                info.id = dev.id;
+                info.name = dev.name;
+                result.Add(info);
+            }
+        }
+        catch { }
+        return result.ToArray();
+    }
+    public static ScanResult Scan(string wantedId, string outDir, int dpi)
+    {
+        ScanResult res = new ScanResult();
+        res.ok = false;
+        res.file = "";
+        res.format = "";
+        res.error = "";
+        res.dpi = dpi;
+        res.scanner = "";
+        try
+        {
+            if (String.IsNullOrEmpty(outDir)) { res.error = "No scans folder."; return res; }
+            IWiaDevMgr10 mgr;
+            List<DevInfo> devs = EnumerateDevices(out mgr);
+            DevInfo chosen = null;
+            string want = String.IsNullOrEmpty(wantedId) ? "" : wantedId.Trim().ToLowerInvariant();
+            if (want.Length > 0)
+            {
+                foreach (DevInfo d in devs)
+                {
+                    if (d.id.ToLowerInvariant() == want) { chosen = d; break; }
+                }
+            }
+            if (chosen == null)
+            {
+                // A vendor WIA driver (type 1) wins over an eSCL device with
+                // the same name; otherwise the first usable scanner answers.
+                foreach (DevInfo d in devs)
+                {
+                    if (d.type != 1) continue;
+                    IWiaPropertyStorage st;
+                    string nm;
+                    IWiaItem it = null;
+                    try { it = OpenScanItem(mgr, d.id, out st, out nm); }
+                    catch { it = null; }
+                    if (it != null) { chosen = d; break; }
+                }
+            }
+            if (chosen == null)
+            {
+                foreach (DevInfo d in devs)
+                {
+                    IWiaPropertyStorage st;
+                    string nm;
+                    IWiaItem it = null;
+                    try { it = OpenScanItem(mgr, d.id, out st, out nm); }
+                    catch { it = null; }
+                    if (it != null) { chosen = d; break; }
+                }
+            }
+            if (chosen == null)
+            {
+                res.error = "No scanner was found on this computer.";
+                return res;
+            }
+            IWiaPropertyStorage ps;
+            string itemName;
+            IWiaItem item = OpenScanItem(mgr, chosen.id, out ps, out itemName);
+            if (item == null || ps == null)
+            {
+                res.error = "The scanner \"" + chosen.name + "\" has no scanning item.";
+                return res;
+            }
+            res.scanner = chosen.name;
+
+            int origXRes = ReadInt(ps, 6147);
+            int origYRes = ReadInt(ps, 6148);
+            int origXExt = ReadInt(ps, 6151);
+            int origYExt = ReadInt(ps, 6152);
+            if (origXRes <= 0) origXRes = dpi > 0 ? dpi : 200;
+            if (origYRes <= 0) origYRes = origXRes;
+
+            int wantX = ChooseNearest(ps, 6147, dpi > 0 ? dpi : 200, origXRes);
+            int wantY = ChooseNearest(ps, 6148, wantX, origYRes);
+            TryWriteInt(ps, 6147, wantX);
+            TryWriteInt(ps, 6148, wantY);
+            int usedX = ReadInt(ps, 6147);
+            int usedY = ReadInt(ps, 6148);
+            if (usedX <= 0) usedX = wantX;
+            if (usedY <= 0) usedY = wantY;
+            res.dpi = usedX;
+
+            // A4 scan area at the actual resolution (210 x 297 mm), never larger
+            // than the scanner's own default area: the full 8.5 x 14 in platen
+            // some drivers report makes the eSCL firmware refuse the job.
+            int a4X = (int)Math.Round(210.0 / 25.4 * usedX);
+            int a4Y = (int)Math.Round(297.0 / 25.4 * usedY);
+            int origXScaled = origXExt > 0 && origXRes > 0 ? (int)Math.Round((double)origXExt * usedX / origXRes) : 0;
+            int origYScaled = origYExt > 0 && origYRes > 0 ? (int)Math.Round((double)origYExt * usedY / origYRes) : 0;
+            int xext = origXScaled > 0 ? Math.Min(a4X, origXScaled) : a4X;
+            int yext = origYScaled > 0 ? Math.Min(a4Y, origYScaled) : a4Y;
+            TryWriteInt(ps, 6149, 0);
+            TryWriteInt(ps, 6150, 0);
+            TryWriteInt(ps, 6151, ClampToAllowed(ps, 6151, xext));
+            TryWriteInt(ps, 6152, ClampToAllowed(ps, 6152, yext));
+
+            if (AllowsValue(ps, 4103, 3)) TryWriteInt(ps, 4103, 3);
+            Guid bmp = new Guid("b96b3cab-0728-11d3-9d7b-0000f81ef32e");
+            Guid memoryBmp = new Guid("b96b3caa-0728-11d3-9d7b-0000f81ef32e");
+            bool bmpMode = false;
+            try
+            {
+                WriteGuid(ps, 4106, bmp);
+                Guid got = ReadGuid(ps, 4106);
+                bmpMode = got == bmp || got == memoryBmp;
+            }
+            catch { }
+            if (!bmpMode)
+            {
+                try
+                {
+                    WriteGuid(ps, 4106, memoryBmp);
+                    Guid got = ReadGuid(ps, 4106);
+                    bmpMode = got == bmp || got == memoryBmp;
+                }
+                catch { }
+            }
+            if (!AllowsValue(ps, 4108, 128))
+            {
+                res.error = "The scanner \"" + chosen.name + "\" does not support stream scanning.";
+                return res;
+            }
+            TryWriteInt(ps, 4108, 128);
+            BandCallback cb = new BandCallback();
+            cb.BmpMode = bmpMode;
+            IWiaDataTransfer transfer = (IWiaDataTransfer)item;
+            WIA_DATA_TRANSFER_INFO info = new WIA_DATA_TRANSFER_INFO();
+            info.ulSize = (uint)Marshal.SizeOf(typeof(WIA_DATA_TRANSFER_INFO));
+            info.ulBufferSize = (uint)Math.Max(131072 * 2, ReadInt(ps, 4118));
+            info.bDoubleBuffer = true;
+            int hr = transfer.idtGetBandedData(ref info, cb);
+            if (cb.Pages.Count == 0)
+            {
+                res.error = WiaError(hr, cb);
+                return res;
+            }
+            byte[] data = cb.Pages[0];
+            if (data == null || data.Length < 16)
+            {
+                res.error = "The scanner returned an empty picture.";
+                return res;
+            }
+            string format = DetectFormat(data, bmpMode);
+            string ext = format == "jpeg" ? ".jpg" : format == "png" ? ".png" : format == "tiff" ? ".tif" : ".bmp";
+            Directory.CreateDirectory(outDir);
+            string target = Path.Combine(outDir, "wia-scan" + ext);
+            File.WriteAllBytes(target, data);
+            res.ok = true;
+            res.file = target;
+            res.format = format;
+            return res;
+        }
+        catch (Exception e)
+        {
+            res.error = "The scanner failed: " + e.Message;
+            return res;
+        }
+    }
+
+    static string DetectFormat(byte[] data, bool bmpMode)
+    {
+        if (data.Length >= 2 && data[0] == 0xFF && data[1] == 0xD8) return "jpeg";
+        if (data.Length >= 8 && data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47) return "png";
+        if (data.Length >= 4 && ((data[0] == 0x49 && data[1] == 0x49 && data[2] == 0x2A && data[3] == 0x00) || (data[0] == 0x4D && data[1] == 0x4D && data[2] == 0x00 && data[3] == 0x2A))) return "tiff";
+        if (data.Length >= 2 && data[0] == 0x42 && data[1] == 0x4D) return "bmp";
+        return bmpMode ? "bmp" : "bin";
+    }
+
+    static string WiaError(int hr, BandCallback cb)
+    {
+        uint code = (uint)hr;
+        if (code == 0x8019019Cu) return "The scanner did not accept the scan settings or is busy (HTTP 412). Wait a moment and try again.";
+        if (code == 0x80210006u) return "The scanner is busy. Wait a moment and try again.";
+        if (code == 0x80210005u) return "The scanner is offline.";
+        if (code == 0x80210002u) return "Paper jam in the scanner.";
+        if (code == 0x80210003u) return "The scanner has no paper to scan.";
+        if (code == 0x80210016u) return "The scanner cover is open.";
+        if (code == 0x80210017u) return "The scanner lamp is off.";
+        if (code == 0x80210007u) return "The scanner is warming up. Try again in a moment.";
+        if (code == 0x8021000Au) return "The scanner could not be reached.";
+        if (code == 0x8021000Cu) return "The scanner does not accept the scan settings.";
+        if (code == 0x8021000Du) return "The scanner is locked.";
+        if (code == 0x8021000Eu) return "The scanner driver failed. Reconnect the scanner and try again.";
+        if (code == 0x80210015u) return "The scanner is not connected.";
+        if ((code & 0xFFFF0000u) == 0x80190000u)
+        {
+            return "The scanner refused the scan (HTTP " + (code & 0xFFFFu) + ").";
+        }
+        if (code == 0) return "The scanner returned no picture.";
+        return "The scanner failed (0x" + code.ToString("X8") + ").";
+    }
+}
+'@
+  $mode = [string]$env:SCAN_DEVICE_MODE
+  if ($mode -eq 'list') {
+    $found = @()
+    foreach ($s in [InsuranceWiaScanner]::List()) { $found += @{ id = [string]$s.id; name = [string]$s.name } }
+    Emit @{ ok = $true; scanners = $found }
+    exit 0
+  }
+  $dpi = 200
+  if ($env:SCAN_DPI) { try { $dpi = [int]$env:SCAN_DPI } catch { $dpi = 200 } }
+  $result = [InsuranceWiaScanner]::Scan([string]$env:SCAN_SCANNER_ID, [string]$env:SCAN_OUT_DIR, $dpi)
+  if (-not $result.ok) { Emit @{ ok = $false; error = [string]$result.error }; exit 0 }
+  $raw = [string]$result.file
+  $format = [string]$result.format
+  if ($format -eq 'bin') { Emit @{ ok = $false; error = 'The scanner returned an unknown picture format.' }; exit 0 }
+  $final = $raw
+  if ($format -ne 'jpeg') {
+    try {
+      Add-Type -AssemblyName System.Drawing
+      $converted = Join-Path ([string]$env:SCAN_OUT_DIR) 'wia-scan.jpg'
+      $image = [System.Drawing.Image]::FromFile($raw)
+      try {
+        $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
+        $params = New-Object System.Drawing.Imaging.EncoderParameters 1
+        $params.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality, [long]90)
+        $image.Save($converted, $codec, $params)
+      } finally {
+        $image.Dispose()
+      }
+      $final = $converted
+      Remove-Item -LiteralPath $raw -Force -ErrorAction SilentlyContinue
+    } catch {
+      # The scans pipeline reads BMP, PNG and TIFF too; keep the scanner's picture.
+      $final = $raw
+    }
+  }
+  Emit @{ ok = $true; files = @($final); dpi = [int]$result.dpi; scanner = [string]$result.scanner }
+} catch {
+  Emit @{ ok = $false; error = [string]$_.Exception.Message }
+}
+`;
+
+// The scanners the WIA script finds carry this prefix on their id: it tells
+// the Settings picker it is a fallback device and tells scanFlatbedInto which
+// script to ask.
+export const WIA_SCANNER_PREFIX = "wia:";
+
+// Runs one of the two scanner scripts: the scanner writes its picture into the
+// folder SCAN_OUT_DIR and the answer lists the files it wrote.
+async function runScanAnswer(script, env, timeoutMs, viaStdin = false) {
+  const runner = viaStdin ? runPowerShellScript : runPowerShell;
+  const { code, stdout, stderr } = await runner(script, env, timeoutMs);
   const line = stdout.trim().split(/\r?\n/).pop() || "";
   let answer;
   try {
@@ -551,14 +1379,50 @@ async function runScanScript(env, timeoutMs = SCAN_TIMEOUT_MS) {
   return answer;
 }
 
+async function runScanScript(env, timeoutMs = SCAN_TIMEOUT_MS) {
+  return runScanAnswer(SCAN_SCRIPT, env, timeoutMs);
+}
+
+async function runWiaScanScript(env, timeoutMs = SCAN_TIMEOUT_MS) {
+  return runScanAnswer(WIA_SCAN_SCRIPT, env, timeoutMs, true);
+}
+
 // The scanners Windows knows: [{ id, name }]. The id is what the Settings tab
-// stores as the default scanner; the name is what it shows.
-export async function listScanners({ run = runScanScript } = {}) {
+// stores as the default scanner; the name is what it shows. The Windows
+// scanner API's devices come first; scanners only the WIA fallback sees (a
+// printer's built-in eSCL scanner) follow with a WIA_SCANNER_PREFIX id. A
+// scanner both paths see is listed once, under the Windows scanner API.
+export async function listScanners({ run = runScanScript, runWia = runWiaScanScript } = {}) {
   const answer = await run({ SCAN_DEVICE_MODE: "list" });
-  return [].concat(answer.scanners || []).map((entry) =>
+  const listed = [].concat(answer.scanners || []).map((entry) =>
     entry && typeof entry === "object"
       ? { id: String(entry.id || ""), name: String(entry.name || entry.id || "") }
       : { id: String(entry || ""), name: String(entry || "") }
+  );
+  let extra = [];
+  try {
+    const wiaAnswer = await runWia({ SCAN_DEVICE_MODE: "list" });
+    extra = [].concat(wiaAnswer.scanners || []).map((entry) => {
+      const id = String((entry && entry.id) || "");
+      const name = String((entry && entry.name) || id);
+      return {
+        id: id.startsWith(WIA_SCANNER_PREFIX) ? id : WIA_SCANNER_PREFIX + id,
+        name,
+      };
+    });
+  } catch (err) {
+    // The WIA path is a fallback for scanners the Windows scanner API misses;
+    // a machine without it still lists the scanners above.
+  }
+  const seen = new Set(
+    listed.map((scanner) => scanner.name.trim().toLowerCase()).filter(Boolean)
+  );
+  return listed.concat(
+    extra.filter(
+      (scanner) =>
+        scanner.id.length > WIA_SCANNER_PREFIX.length &&
+        !seen.has(scanner.name.trim().toLowerCase())
+    )
   );
 }
 
@@ -567,13 +1431,20 @@ export async function listScanners({ run = runScanScript } = {}) {
 // scanner writes into a fresh temporary folder, so a half-written or abandoned
 // scan never appears in the scans folder: the watcher sees only the finished
 // picture arrive. `scanner` is the device id chosen in the Settings tab ("" =
-// the first flatbed scanner); `run` is the PowerShell bridge (for tests).
+// the first flatbed scanner); a `wia:` id asks the WIA fallback script
+// directly. When the Windows scanner API reports no flatbed scanner (a
+// printer's built-in eSCL scanner is not a WIA "scanner" device), the WIA
+// fallback answers instead. `run` / `runWia` are the PowerShell bridges (for
+// tests).
+const WIA_FALLBACK_ERROR = /no (?:flatbed |compatible )?scanner was found/i;
+
 export async function scanFlatbedInto(
   dir,
   {
     dpi = SCAN_DPI,
     scanner = "",
     run = runScanScript,
+    runWia = runWiaScanScript,
     timeoutMs = SCAN_TIMEOUT_MS,
     log = console,
   } = {}
@@ -585,15 +1456,37 @@ export async function scanFlatbedInto(
     fs.mkdirSync(scansDir, { recursive: true });
     temp = fs.mkdtempSync(path.join(os.tmpdir(), "insurance-scan-"));
     const asked = Math.max(1, Math.round(Number(dpi) || SCAN_DPI));
-    const answer = await run(
-      {
-        SCAN_DEVICE_MODE: "scan",
-        SCAN_OUT_DIR: temp,
-        SCAN_DPI: String(asked),
-        SCAN_SCANNER_ID: String(scanner || ""),
-      },
-      timeoutMs
-    );
+    const wanted = String(scanner || "");
+    const viaWia = wanted.startsWith(WIA_SCANNER_PREFIX);
+    const env = {
+      SCAN_DEVICE_MODE: "scan",
+      SCAN_OUT_DIR: temp,
+      SCAN_DPI: String(asked),
+      SCAN_SCANNER_ID: viaWia ? wanted.slice(WIA_SCANNER_PREFIX.length) : wanted,
+    };
+    let answer = null;
+    let wsdError = null;
+    if (!viaWia) {
+      try {
+        answer = await run(env, timeoutMs);
+      } catch (err) {
+        const message = String((err && err.message) || err);
+        // Only a "no flatbed scanner here" answer falls through to WIA: a
+        // scanner that is there but failed (paper jam, busy) says its own
+        // error and is not asked a second time.
+        if (!WIA_FALLBACK_ERROR.test(message)) throw err;
+        wsdError = err;
+      }
+    }
+    if (!answer) {
+      try {
+        answer = await runWia(env, timeoutMs);
+      } catch (err) {
+        const message = String((err && err.message) || err);
+        if (!message && wsdError) throw wsdError;
+        throw new Error(message || String((wsdError && wsdError.message) || "The scan failed."));
+      }
+    }
     const produced = [].concat(answer && answer.files ? answer.files : [])
       .map((file) => path.resolve(String(file || "")))
       .filter((file) => {
