@@ -45,11 +45,14 @@ const DoneHint = document.getElementById("DoneHint");
 const ErrorTitle = document.getElementById("ErrorTitle");
 const ErrorHint = document.getElementById("ErrorHint");
 const LoginHint = document.getElementById("LoginHint");
+const LoginAccounts = document.getElementById("LoginAccounts");
 const LoginUsername = document.getElementById("LoginUsername");
 const LoginPassword = document.getElementById("LoginPassword");
 const LoginError = document.getElementById("LoginError");
 const LoginSubmit = document.getElementById("LoginSubmit");
+const LoginDone = document.getElementById("LoginDone");
 const LoginKeyboard = document.getElementById("LoginKeyboard");
+const StartLogins = document.getElementById("StartLogins");
 const StartTitle = document.getElementById("StartTitle");
 const StartHint = document.getElementById("StartHint");
 const StartLangLabel = document.getElementById("StartLangLabel");
@@ -88,6 +91,7 @@ const START_TEXT = {
     noCountry: "Ülke bulunamadı",
     start: "Devam",
     brand: "Sınır Sigortası · Self Servis",
+    logins: "Bulins girişleri",
   },
   en: {
     title: "Language & country",
@@ -100,6 +104,7 @@ const START_TEXT = {
     noCountry: "No country found",
     start: "Continue",
     brand: "Border insurance · Self-service",
+    logins: "Bulins logins",
   },
   bg: {
     title: "Избор на език и държава",
@@ -112,6 +117,7 @@ const START_TEXT = {
     noCountry: "Няма намерена държава",
     start: "Продължи",
     brand: "Гранична застраховка · Самообслужване",
+    logins: "Входове за Bulins",
   },
 };
 
@@ -136,6 +142,8 @@ const SCREEN_TEXT = {
     errorHint: "Belge otomatik olarak işlenemedi.",
     unreadableTitle: "Belge okunamadı",
     unreadableHint: "Lütfen bir görevliye başvurun.",
+    warningTitle: "Belge için görevli kontrolü gerekli",
+    warningHint: "Lütfen bir görevliye başvurun.",
     cancel: "Vazgeç ve baştan başla",
     cancelTitle: "Baştan başlamak istiyor musunuz?",
     cancelHint: "İşlem iptal edilecek ve ilk ekrana dönülecek.",
@@ -162,6 +170,8 @@ const SCREEN_TEXT = {
     errorHint: "The document could not be processed automatically.",
     unreadableTitle: "The document could not be read",
     unreadableHint: "Please ask an employee at the desk.",
+    warningTitle: "This document needs an employee's check",
+    warningHint: "Please ask an employee at the desk.",
     cancel: "Cancel & start over",
     cancelTitle: "Start over?",
     cancelHint:
@@ -189,6 +199,8 @@ const SCREEN_TEXT = {
     errorHint: "Документът не можа да бъде обработен автоматично.",
     unreadableTitle: "Документът не можа да бъде прочетен",
     unreadableHint: "Моля, обърнете се към служител.",
+    warningTitle: "Документът се нуждае от проверка от служител",
+    warningHint: "Моля, обърнете се към служител.",
     cancel: "Отказ и отначало",
     cancelTitle: "Да започнем ли отначало?",
     cancelHint: "Текущият процес ще бъде отменен и ще се върнете към първия екран.",
@@ -197,21 +209,27 @@ const SCREEN_TEXT = {
   },
 };
 
-// The kiosk's own Bulins login screen (first launch, or after the login was
-// deleted in Settings / refused by the portal). Set up once by the admin, so
-// it stays bilingual.
+// The kiosk's own Bulins logins screen (the gate when no login is saved yet, and
+// the place to choose among the saved ones / save a new one). Set up once by
+// the admin, so it stays bilingual.
 const LOGIN_TEXT = {
   loginTitle: "Вход в Bulins / Bulins sign-in",
   loginHint:
     "Въведете потребителското име и паролата за портала Bulins. / Enter the username and password for the Bulins portal.",
+  loginAccountsHint:
+    "Запазени входове - докоснете, за да изберете с кой терминалът влиза. / Saved logins - tap one to choose the login the kiosk signs in with.",
   loginHintRejected:
-    "Bulins отхвърли запазения вход. Въведете данните отново. / Bulins refused the saved login. Please enter it again.",
+    "Bulins отхвърли запазения вход. Изберете друг или запазете нов. / Bulins refused the saved login. Choose another one or save a new login.",
   loginMissing:
     "Въведете потребителско име и парола. / Enter both the username and the password.",
   loginSaveFailed:
     "Входът не можа да бъде запазен. Опитайте отново. / The login could not be saved. Please try again.",
   loginSaving: "Записване… / Saving…",
   loginSubmit: "Вход / Sign in",
+  loginSubmitAdd: "Запази нов вход / Save new login",
+  loginActive: "Използван / In use",
+  loginUse: "Използвай / Use",
+  loginDone: "Готово / Done",
 };
 
 // The landing page: the language and the country are picked BEFORE the scan
@@ -411,6 +429,7 @@ function renderStartScreen() {
   }
   if (StartContinue) StartContinue.textContent = text.start;
   if (StartBrand) StartBrand.textContent = text.brand;
+  if (StartLogins) StartLogins.textContent = text.logins;
   renderStartCountries();
 }
 
@@ -499,6 +518,7 @@ function resetKioskFlow() {
   busy = false;
   handoffDone = false;
   startChoice = null;
+  credentialsState.screenOpen = false;
   // A read still running belongs to the cancelled customer: its answer is
   // dropped in main (see CancelAutonomousFlow), so it is no longer a scan the
   // kiosk is waiting for.
@@ -608,9 +628,18 @@ function clearScanCooldowns() {
 function scanReading() {
   return scanReadingAt > 0 && Date.now() - scanReadingAt < SCAN_READING_TIMEOUT_MS;
 }
-// The kiosk's own Bulins login as main reports it: saved? which username? did
-// the portal refuse it? Nothing starts (and no scan is taken) until it is set.
-let credentialsState = { saved: false, username: "", rejected: false };
+// The kiosk's own Bulins logins as main reports them: the saved usernames, the
+// one the kiosk signs in with, and whether the portal refused it. Nothing starts
+// (and no scan is taken) while the list is empty - the login screen is the gate.
+// `screenOpen` is true while the admin opened the saved logins from the landing
+// page to choose one or save a new one.
+let credentialsState = {
+  saved: false,
+  username: "",
+  accounts: [],
+  rejected: false,
+  screenOpen: false,
+};
 // The login screen's bottom-half on-screen keyboard.
 let loginKbTarget = null;
 let loginKbLayout = "abc";
@@ -860,48 +889,172 @@ function newVisitId() {
 }
 
 // ---------------------------------------------------------------------------
-// The kiosk's own Bulins login
+// The kiosk's own Bulins logins
 // ---------------------------------------------------------------------------
-// Shown the first time the kiosk runs without a saved login (and again after
-// the admin deletes it in Settings, or when Bulins refuses the saved pair).
-// Main keeps the pair encrypted with Windows DPAPI and it never expires; the
-// portal signs in with it on every kiosk visit.
+// The kiosk can keep several Bulins logins (user + password), saved from the
+// Settings tab or on this screen. One of them is the ACTIVE login: the portal
+// signs in with it automatically on every visit - the first visit of the day
+// included - so nobody types a password while a login is saved. This screen is
+// the gate when no login is saved at all, and the admin's login manager (opened
+// from the landing page's corner button) to choose among the saved ones or save
+// a new one. Main keeps the logins encrypted with Windows DPAPI; they never
+// expire.
 function credentialsReady() {
-  return credentialsState.saved === true && credentialsState.rejected !== true;
+  return (
+    credentialsState.saved === true ||
+    (Array.isArray(credentialsState.accounts) &&
+      credentialsState.accounts.length > 0)
+  );
+}
+
+// The saved logins listed on the login screen: tapping one makes it the login
+// the kiosk signs in with.
+function renderLoginAccounts() {
+  if (!LoginAccounts) return;
+  const accounts = Array.isArray(credentialsState.accounts)
+    ? credentialsState.accounts
+    : [];
+  LoginAccounts.textContent = "";
+  LoginAccounts.classList.toggle("hidden", accounts.length === 0);
+  if (!accounts.length) return;
+  const hint = document.createElement("div");
+  hint.className = "kiosk-login-accounts-hint";
+  hint.textContent = LOGIN_TEXT.loginAccountsHint;
+  LoginAccounts.appendChild(hint);
+  for (const name of accounts) {
+    const username = String(name);
+    const active = username === String(credentialsState.username || "");
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "kiosk-login-account" + (active ? " active" : "");
+    row.dataset.username = username;
+    const label = document.createElement("span");
+    label.className = "kiosk-login-account-name";
+    label.textContent = username;
+    row.appendChild(label);
+    const mark = document.createElement("span");
+    mark.className = "kiosk-login-account-mark";
+    mark.textContent = active ? LOGIN_TEXT.loginActive : LOGIN_TEXT.loginUse;
+    row.appendChild(mark);
+    row.addEventListener("click", () => void chooseLoginAccount(username));
+    LoginAccounts.appendChild(row);
+  }
+}
+
+// Tap on a saved login: it becomes the login the kiosk signs in with (main
+// drops the portal's old session, so the next visit really signs in with it).
+async function chooseLoginAccount(username) {
+  if (!username) return;
+  if (LoginError) LoginError.textContent = "";
+  try {
+    const bridge = window.bridge || {};
+    let result = null;
+    if (typeof bridge.AutonomousCredentialsSelect === "function") {
+      result = await bridge.AutonomousCredentialsSelect(username);
+    } else {
+      result = { ok: false };
+    }
+    if (result && result.ok) {
+      applyCredentialsState(result);
+      clearScanCooldowns();
+      klog(`saved Bulins login chosen: ${username}`);
+    } else if (LoginError) {
+      LoginError.textContent = LOGIN_TEXT.loginSaveFailed;
+    }
+  } catch (err) {
+    if (LoginError) LoginError.textContent = LOGIN_TEXT.loginSaveFailed;
+  }
 }
 
 function updateLoginTexts() {
+  const accounts = Array.isArray(credentialsState.accounts)
+    ? credentialsState.accounts
+    : [];
+  const hasAccounts = accounts.length > 0;
   if (LoginHint) {
     LoginHint.textContent = credentialsState.rejected
       ? LOGIN_TEXT.loginHintRejected
-      : LOGIN_TEXT.loginHint;
+      : hasAccounts
+        ? LOGIN_TEXT.loginAccountsHint
+        : LOGIN_TEXT.loginHint;
   }
   if (LoginUsername && !LoginUsername.value && credentialsState.username) {
     LoginUsername.value = credentialsState.username;
   }
+  if (LoginSubmit) {
+    LoginSubmit.textContent = hasAccounts
+      ? LOGIN_TEXT.loginSubmitAdd
+      : LOGIN_TEXT.loginSubmit;
+  }
+  if (LoginDone) {
+    LoginDone.textContent = LOGIN_TEXT.loginDone;
+    LoginDone.classList.toggle(
+      "hidden",
+      !hasAccounts || credentialsState.screenOpen !== true
+    );
+  }
+  renderLoginAccounts();
 }
 
 function applyCredentialsState(status) {
   if (!status || typeof status !== "object") return;
+  const accounts = Array.isArray(status.accounts)
+    ? status.accounts.map((name) => String(name || "")).filter(Boolean)
+    : [];
+  const active = String(status.active || status.username || "");
+  // An older main only knows the single login: treat it as a list of one.
+  if (status.saved === true && !accounts.length && active) accounts.push(active);
   credentialsState = {
-    saved: status.saved === true,
-    username: String(status.username || ""),
+    saved: accounts.length > 0 || status.saved === true,
+    username: accounts.includes(active) ? active : accounts[0] || active,
+    accounts,
     rejected: status.rejected === true,
+    screenOpen: credentialsState.screenOpen === true,
   };
   if (!credentialsReady()) {
-    // The login screen is up: nothing (and no scan) starts until it is done.
+    // No login is saved: the login screen is the gate - nothing (and no scan)
+    // starts until one is saved.
+    credentialsState.screenOpen = false;
     startChoice = null;
     if (Kiosk.dataset.state !== "login") setState("login");
     else updateLoginTexts();
     return;
   }
-  // The kiosk login is usable again (entered anew after a refusal): the scans
-  // that refusal had put on a cooldown may continue (see clearScanCooldowns).
+  // A saved login exists: the kiosk signs in by itself. Whatever a refusal had
+  // put on a cooldown may continue (see clearScanCooldowns).
   clearScanCooldowns();
   if (Kiosk.dataset.state === "login") {
+    if (credentialsState.screenOpen) {
+      // The admin is managing the saved logins on this screen: stay here while
+      // the list follows the changes.
+      updateLoginTexts();
+      return;
+    }
     startChoice = null;
     setState("start");
   }
+}
+
+// The admin opened the saved logins from the landing page: choose one or save a
+// new one. While any login is saved this screen is optional - "Done" returns.
+function openSavedLogins() {
+  credentialsState.screenOpen = true;
+  if (LoginError) LoginError.textContent = "";
+  closeLoginKeyboard();
+  setState("login");
+}
+
+function closeSavedLogins() {
+  credentialsState.screenOpen = false;
+  if (LoginError) LoginError.textContent = "";
+  closeLoginKeyboard();
+  if (!credentialsReady()) {
+    updateLoginTexts();
+    return;
+  }
+  startChoice = null;
+  setState("start");
+  void checkPendingScans();
 }
 
 function loginKbEdit(text, backspace) {
@@ -1036,20 +1189,33 @@ async function submitLogin() {
       result = { ok: false };
     }
     if (result && result.ok) {
-      credentialsState = {
+      // The saved login is added to the list (or its password replaced) and
+      // becomes the one the kiosk signs in with.
+      applyCredentialsState({
         saved: true,
         username: result.username || username,
+        accounts: Array.isArray(result.accounts)
+          ? result.accounts
+          : [result.username || username],
+        active: result.active || result.username || username,
         rejected: false,
-      };
+      });
       LoginPassword.value = "";
       closeLoginKeyboard();
-      // The refused login is replaced by this one: the scan that hit the
+      // The refused login is replaced by a usable one: the scan that hit the
       // refusal may continue (see clearScanCooldowns).
       clearScanCooldowns();
-      // The landing page next: the customer picks the language and country
-      // before the scan screen.
-      startChoice = null;
-      setState("start");
+      if (credentialsState.screenOpen && credentialsReady()) {
+        // The admin is adding logins from the saved-logins screen: the list
+        // follows, the screen stays until "Done".
+        updateLoginTexts();
+      } else {
+        // The landing page next: the customer picks the language and country
+        // before the scan screen.
+        credentialsState.screenOpen = false;
+        startChoice = null;
+        setState(credentialsReady() ? "start" : "login");
+      }
     } else {
       LoginError.textContent = LOGIN_TEXT.loginSaveFailed;
     }
@@ -1057,7 +1223,10 @@ async function submitLogin() {
     LoginError.textContent = LOGIN_TEXT.loginSaveFailed;
   } finally {
     LoginSubmit.disabled = false;
-    LoginSubmit.textContent = LOGIN_TEXT.loginSubmit;
+    LoginSubmit.textContent =
+      credentialsState.accounts && credentialsState.accounts.length
+        ? LOGIN_TEXT.loginSubmitAdd
+        : LOGIN_TEXT.loginSubmit;
   }
 }
 // A different insurance: nothing from an earlier scan or walk-in may leak into
@@ -1169,6 +1338,17 @@ async function handleScan(scan) {
       setState("error", kioskText("unreadableTitle"), kioskText("unreadableHint"));
       return;
     }
+    if (Array.isArray(scan.warnings) && scan.warnings.length > 0) {
+      // A scan the image decoder could not open, or a plate that disagrees
+      // with the certificate's QR code, must not be issued unattended.
+      klog(
+        `scan ${scan.id || scan.name || ""}: employee check needed (${scan.warnings
+          .map((warning) => (warning && warning.code) || String(warning || ""))
+          .join(", ")})`
+      );
+      setState("error", kioskText("warningTitle"), kioskText("warningHint"));
+      return;
+    }
     // The document is read; the portal is opened now and its first page loaded
     // before the view is put over the kiosk window (attachOnReady): the reading
     // screen says "Preparing your form…" until the view takes over with its
@@ -1222,6 +1402,7 @@ async function handleScan(scan) {
         suspicious: scan.suspicious || [],
         translations: scan.translations,
         conflicts: scan.conflicts,
+        warnings: scanWarningList(scan),
         scanFile: scan.file,
         labels: kioskBulinsLabels(),
         autonomous: true,
@@ -1276,17 +1457,25 @@ function handleBulinsClosed(context) {
     return;
   }
   if (context.reason === "login-failed" || context.reason === "login-required") {
-    // Bulins refused the saved login (or there was none): the kiosk asks for it
-    // again (main sends the credentials change too). The saved pair itself is
-    // kept until it is deleted in Settings or replaced here; the scan stays in
-    // the queue (with a cooldown, so it is not retried in a tight loop).
-    credentialsState = {
-      ...credentialsState,
-      saved: context.reason === "login-required" ? false : credentialsState.saved,
-      rejected: context.reason === "login-failed",
-    };
+    // Bulins refused the saved login (or there was none at all). While a login
+    // is saved the kiosk never asks for a manual one: main has already moved on
+    // to the next saved login (it sends the credentials change too), so the next
+    // visit signs in by itself; the scan stays in the queue with a short
+    // cooldown so it is not retried in a tight loop. Only with no saved login at
+    // all does the login screen (the gate) come up.
+    const hadLogin = credentialsReady();
+    if (context.reason === "login-required" && !hadLogin) {
+      credentialsState = { ...credentialsState, saved: false, rejected: false };
+    } else {
+      credentialsState = { ...credentialsState, rejected: context.reason === "login-failed" };
+    }
     if (context.scanId) scanCooldowns.set(String(context.scanId), Date.now());
-    setState("login");
+    if (credentialsReady()) {
+      setState("error");
+    } else {
+      credentialsState.screenOpen = false;
+      setState("login");
+    }
     return;
   }
   if (context.completed === true && !handoffDone) {
@@ -1300,6 +1489,7 @@ function handleBulinsClosed(context) {
         conflicts: context.conflicts,
         translations: context.translations,
         suspicious: Array.isArray(context.suspicious) ? context.suspicious : [],
+        warnings: Array.isArray(context.warnings) ? context.warnings : [],
         nonTurk: context.nonTurk === true,
         paymentType: context.paymentType === "Card" ? "Card" : "Cash",
         errors: Array.isArray(context.errors) ? context.errors : [],
@@ -1544,7 +1734,9 @@ function initKiosk() {
   if (typeof bridge.OnAutonomousPrintSettled === "function") {
     bridge.OnAutonomousPrintSettled((info) => handlePrintSettled(info));
   }
-  // The kiosk's own Bulins login: the login screen first, when none is saved.
+  // The kiosk's own Bulins logins: the login screen first, when none is saved;
+  // the saved-logins screen lists the saved logins (tap one to choose it) and
+  // saves a new user + password.
   if (LoginUsername && LoginPassword && LoginSubmit) {
     const onField = (input) => () => openLoginKeyboard(input);
     LoginUsername.addEventListener("focus", onField(LoginUsername));
@@ -1563,14 +1755,28 @@ function initKiosk() {
     LoginPassword.addEventListener("keydown", onEnter);
     LoginSubmit.addEventListener("click", () => void submitLogin());
   }
+  if (LoginDone) {
+    LoginDone.addEventListener("click", () => closeSavedLogins());
+  }
+  // The landing page's quiet corner button: the admin's way to the saved logins
+  // (choose one or save a new one) without leaving the kiosk screen.
+  if (StartLogins) {
+    StartLogins.addEventListener("click", () => openSavedLogins());
+  }
   if (typeof bridge.AutonomousCredentialsStatus === "function") {
     bridge
       .AutonomousCredentialsStatus()
       .then(applyCredentialsState)
       .catch(() => {});
   } else {
-    // A build without the kiosk login: behave as if it was saved.
-    credentialsState = { saved: true, username: "", rejected: false };
+    // A build without the kiosk login: behave as if one was saved.
+    credentialsState = {
+      saved: true,
+      username: "",
+      accounts: [],
+      rejected: false,
+      screenOpen: false,
+    };
   }
   if (typeof bridge.OnAutonomousCredentialsChanged === "function") {
     bridge.OnAutonomousCredentialsChanged(applyCredentialsState);

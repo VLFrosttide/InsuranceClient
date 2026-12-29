@@ -2101,6 +2101,7 @@ function setupBulinsHandlers() {
       conflicts: context.conflicts,
       translations: context.translations,
       suspicious: Array.isArray(context.suspicious) ? context.suspicious : [],
+      warnings: Array.isArray(context.warnings) ? context.warnings : [],
       // The office's own non-Turk tick from the portal's client page.
       nonTurk: context.nonTurk === true,
       // Cash or Card, chosen on the saved page.
@@ -2453,7 +2454,8 @@ function openScannedFormWithoutBulins(scan) {
       "bulinsPrefill",
       JSON.stringify({ fields: scan.fields || {}, suspicious: scan.suspicious || [], scanId: scan.id,
         translations: scan.translations, conflicts: scan.conflicts, issued: scan.state === "issued",
-        nonTurk: scan.nonTurk, paymentType: scan.paymentType, recovery: scan.state === "issued" })
+        nonTurk: scan.nonTurk, paymentType: scan.paymentType, recovery: scan.state === "issued",
+        warnings: scanWarningList(scan) })
     );
     if (scan.file) localStorage.setItem("pendingScanFile", String(scan.file));
     localStorage.setItem("desktopPdfWatchSinceMs", String(Date.now()));
@@ -2509,6 +2511,7 @@ async function startScannedWalkIn(scan) {
       suspicious: scan.suspicious || [],
       translations: scan.translations,
       conflicts: scan.conflicts,
+      warnings: scanWarningList(scan),
       scanFile: scan.file,
       labels: bulinsLabels(),
     });
@@ -2563,11 +2566,16 @@ async function handleScanCaptured(scan) {
   bulinsScanPromptBusy = true;
   try {
     const plate = scan.fields && scan.fields.CarNumber ? scan.fields.CarNumber : "";
+    const warnings = scanWarningList(scan);
     if (await startScannedWalkIn(scan)) {
-      toast(t(scan.unreadable ? "scans.unreadableOpened" : "scans.opened"), scan.unreadable ? "info" : "success");
+      const opened = t(scan.unreadable ? "scans.unreadableOpened" : "scans.opened");
+      if (warnings.length) toast(`${opened} ${warnings.map((entry) => entry.text).join(" ")}`, "error");
+      else toast(opened, scan.unreadable ? "info" : "success");
       return;
     }
-    toast(`${t("scans.queued")}${plate ? ` (${plate})` : ""}`, "info");
+    const queued = `${t("scans.queued")}${plate ? ` (${plate})` : ""}`;
+    toast(warnings.length ? `${queued} ${warnings.map((entry) => entry.text).join(" ")}` : queued,
+      warnings.length ? "error" : "info");
   } finally {
     bulinsScanPromptBusy = false;
   }
@@ -2594,12 +2602,17 @@ async function askPendingScans() {
 
   const next = scans[0];
   const plate = next.fields && next.fields.CarNumber ? next.fields.CarNumber : "";
+  const warnings = scanWarningList(next);
   bulinsScanPromptBusy = true;
   try {
     if (await startScannedWalkIn(next)) {
-      toast(t(next.unreadable ? "scans.unreadableOpened" : "scans.opened"), next.unreadable ? "info" : "success");
+      const opened = t(next.unreadable ? "scans.unreadableOpened" : "scans.opened");
+      if (warnings.length) toast(`${opened} ${warnings.map((entry) => entry.text).join(" ")}`, "error");
+      else toast(opened, next.unreadable ? "info" : "success");
     } else {
-      toast(`${t("scans.queued")}${plate ? ` (${plate})` : ""}`, "info");
+      const queued = `${t("scans.queued")}${plate ? ` (${plate})` : ""}`;
+      toast(warnings.length ? `${queued} ${warnings.map((entry) => entry.text).join(" ")}` : queued,
+        warnings.length ? "error" : "info");
     }
   } finally {
     bulinsScanPromptBusy = false;
@@ -3333,9 +3346,9 @@ function combinedCashTransactions(data) {
     rows.push(policyTransactionRow(policy, "policy_broker"));
   }
   for (const tx of source.brokerCashTransactions || []) {
-    // A top-up, or a hand-over taken FROM Cash from Brokers (and its return).
-    // The row keeps the server's own Type, so a hand-over is not mistaken for
-    // money in.
+    // A top-up, a hand-over taken FROM Cash from Brokers (and its return), or an
+    // expense paid out of that money (a salary). The row keeps the server's own
+    // Type, so a hand-over or an expense is not mistaken for money in.
     const kind = String((tx && tx.Type) || "increase");
     rows.push({
       ...tx,
@@ -3344,6 +3357,8 @@ function combinedCashTransactions(data) {
           ? "broker_cash_handover"
           : kind === "handover_return"
           ? "broker_cash_handover_return"
+          : kind === "reduce"
+          ? "broker_cash_expense"
           : "broker_increase",
       Source: "broker",
     });
@@ -3371,6 +3386,7 @@ function transactionTypeLabel(row) {
   if (kind === "broker_handover") return t("handOver");
   if (kind === "broker_cash_handover") return t("handOver");
   if (kind === "broker_cash_handover_return") return t("handoverReturn");
+  if (kind === "broker_cash_expense") return t("expense");
   return cashTypeLabel(kind);
 }
 
@@ -3420,6 +3436,14 @@ function transactionRowClass(row) {
   if (kind === "broker_cash_handover_return") {
     return cashLedgerRowClass(
       "handover_return",
+      row && row.Amount,
+      row && row.Currency,
+      row && row.Reason
+    );
+  }
+  if (kind === "broker_cash_expense") {
+    return cashLedgerRowClass(
+      "reduce",
       row && row.Amount,
       row && row.Currency,
       row && row.Reason
@@ -8193,8 +8217,9 @@ async function currentCashView(overrideBranch, overrideDate) {
       {
         key: "Type",
         label: t("type"),
-        // A top-up (increase), a hand-over taken FROM the pool or money
-        // returned to it. The server names the type of each row.
+        // A top-up (increase), a hand-over taken FROM the pool, money returned
+        // to it, or an expense paid out of it (a salary). The server names the
+        // type of each row.
         format: (_v, tx) => cashTypeLabel((tx && tx.Type) || "increase"),
         sortValue: (tx) => cashTypeLabel((tx && tx.Type) || "increase"),
         sortType: "text",
@@ -8233,12 +8258,15 @@ async function currentCashView(overrideBranch, overrideDate) {
       },
     ],
     null,
-    // A top-up is money in (green); a hand-over taken from the pool is money
-    // out and carries the amber hand-over hue, like the drawer's hand-overs.
+    // A top-up is money in (green); a hand-over taken from the pool carries the
+    // amber hand-over hue, like the drawer's hand-overs; an expense paid out of
+    // the pool (a salary) is money out (red).
     (tx) =>
       cashLedgerRowClass(
         String((tx && tx.Type) || "increase") === "handover"
           ? "handover"
+          : String((tx && tx.Type) || "") === "reduce"
+          ? "reduce"
           : "increase",
         tx.Amount,
         tx.Currency,
@@ -16900,7 +16928,10 @@ function employeeStatisticsTableNodes(report, average) {
 // mistake is an amount the salary is reduced by.
 //
 // A salary month is the calendar month (so "2026-11" covers 01.11.2026 -
-// 30.11.2026) and the mistakes start from zero on the 1st.
+// 30.11.2026) and the mistakes start from zero on the 1st. SALARIES ARE PAID A
+// MONTH BACK: in December the November salary is paid, so the tab opens on the
+// month being paid now (salaryPaidPeriodKey) with that month's mistakes. The
+// calendar month running now is the month a base-salary change applies to.
 // The figures live on the server (Requests/Payroll.js): every admin PC shows the
 // same money, and nothing is kept in this window.
 //
@@ -16910,11 +16941,12 @@ function employeeStatisticsTableNodes(report, average) {
 //   * anywhere else       -> record a new mistake
 // ---------------------------------------------------------------------------
 let salaryPeriodState = null; // the salary month on screen ("YYYY-MM")
-// Whether the month on screen was the open one when it was picked: after the 1st
-// a window left open overnight follows the new month instead of leaving the
-// admin on a month that is already over.
+// Whether the month on screen was the one being paid when it was picked: in a
+// new month a window left open overnight follows the new payable month instead
+// of leaving the admin on a month that is already settled.
 let salaryPeriodCurrent = true;
-// The open salary month as the server names it, refreshed with every load.
+// The salary month being paid now, as the server names it, refreshed with every
+// load (one month back: in December the November salary).
 let salaryCurrentPeriod = null;
 
 function salaryCurrency() {
@@ -16967,10 +16999,41 @@ function salaryRemainingOf(employee, net, paid) {
   return Math.max(0, salaryRound((Number(net) || 0) - (Number(paid) || 0)));
 }
 
-// Where a salary payment comes from: the branch's cash drawer or the bank
-// account (the drawer stays untouched, the money is still an expense).
+// Where a salary payment comes from: the branch's office cash drawer, its Cash
+// from Brokers (kept apart from the drawer) or the bank account (no cash pool is
+// touched, the money is still an expense). Mirrors the server's payment method.
 function salaryMethodOf(value) {
-  return String(value || "").trim().toLowerCase() === "bank" ? "bank" : "cash";
+  const s = String(value || "").trim().toLowerCase();
+  if (s === "bank") return "bank";
+  if (s === "broker") return "broker";
+  return "cash";
+}
+
+// The warning under the form that says what the picked source does to the
+// money: the office drawer is the plain one, Cash from Brokers and the bank
+// account each say that no drawer is touched.
+function salaryPayHintKey(method) {
+  const m = salaryMethodOf(method);
+  if (m === "bank") return "salary.payBankHint";
+  if (m === "broker") return "salary.payBrokerHint";
+  return "salary.payExpenseHint";
+}
+
+// The toast after a payment is confirmed, worded for where the money came from.
+function salaryRecordedKey(method) {
+  const m = salaryMethodOf(method);
+  if (m === "bank") return "salary.paymentRecordedBank";
+  if (m === "broker") return "salary.paymentRecordedBroker";
+  return "salary.paymentRecorded";
+}
+
+// The line one paid part of the month reads as on the card: the office drawer is
+// the plain one, Cash from Brokers and the bank say where the money came from.
+function salaryPaidSummaryKey(method) {
+  const m = salaryMethodOf(method);
+  if (m === "bank") return "salary.paidSummaryBank";
+  if (m === "broker") return "salary.paidSummaryBroker";
+  return "salary.paidSummary";
 }
 
 function refreshEmployeesView() {
@@ -16991,7 +17054,7 @@ function salaryGo(periodKey) {
   if (!periodKey) return;
   salaryPeriodState = periodKey;
   salaryPeriodCurrent =
-    periodKey === (salaryCurrentPeriod || salaryPeriodKey(localDateString()));
+    periodKey === (salaryCurrentPeriod || salaryPaidPeriodKey(localDateString()));
   refreshEmployeesView();
 }
 
@@ -17242,11 +17305,12 @@ function salaryCardNode(employee, periodKey, handlers, index) {
   card.appendChild(bar);
 
   // ---- the payments: every part of the month that was paid, in the order it
-  // was paid - out of the branch's cash drawer or from the bank account (the
-  // drawer stays untouched then, the money is still an expense; see
-  // salaryPaymentForm). Its own buttons, so a click never reaches the card's
-  // mistake handler. A month may be paid in parts, so the card can still have
-  // something left to pay while it already shows what was paid.
+  // was paid - out of the branch's office cash drawer, out of its Cash from
+  // Brokers or from the bank account (no drawer is touched then, the money is
+  // still an expense; see salaryPaymentForm). Its own buttons, so a click never
+  // reaches the card's mistake handler. A month may be paid in parts, so the
+  // card can still have something left to pay while it already shows what was
+  // paid.
   const paymentBox = el("div", null, { class: "salary-payment" });
   if (payments.length) {
     card.classList.add(monthRemaining > 0 ? "salary-card-partly" : "salary-card-paid");
@@ -17259,11 +17323,7 @@ function salaryCardNode(employee, periodKey, handlers, index) {
         el(
           "span",
           fmt(
-            t(
-              salaryMethodOf(payment && payment.method) === "bank"
-                ? "salary.paidSummaryBank"
-                : "salary.paidSummary"
-            ),
+            t(salaryPaidSummaryKey(payment && payment.method)),
             {
               amount: salaryAmount(payment && payment.amount),
               d: formatDateOnly(payment && payment.paidAt),
@@ -17406,8 +17466,10 @@ function salaryBaseForm(employee) {
   openModal(`${t("salary.baseSalary")} · ${name}`, form);
 }
 
-// Record a mistake in the salary month on screen. The day defaults to today
-// (kept inside the month) and the reason is free text.
+// Record a mistake in the salary month on screen. The day defaults to today,
+// kept inside that month: on the month being paid (a month back - November while
+// it is December) today falls outside it, so the mistake lands on the month's
+// last day and is docked from that month's salary. The reason is free text.
 function salaryMistakeForm(employee, periodKey) {
   const name = salaryName(employee);
   const range = salaryPeriodRange(periodKey);
@@ -17687,13 +17749,13 @@ async function salaryEmployeeRemoveAsk(employee) {
 }
 
 // The body of a salary payment confirmation. The period and the branch say
-// which salary month and which drawer; `method` says where the money comes from
-// (the drawer, or the bank account) and `amount` is only sent when the admin
-// pays LESS than the whole rest of the month - without it the server pays
-// everything that is still owed. The month's own figure stays the server's, so a
-// tampered request can never book a different expense. An admin's picked day and
-// time travel as `date` and `time` next to CreatedAt, so the expense is booked
-// at the moment the money really changed hands.
+// which salary month and which branch; `method` says where the money comes from
+// (the office drawer, Cash from Brokers, or the bank account) and `amount` is
+// only sent when the admin pays LESS than the whole rest of the month - without
+// it the server pays everything that is still owed. The month's own figure stays
+// the server's, so a tampered request can never book a different expense. An
+// admin's picked day and time travel as `date` and `time` next to CreatedAt, so
+// the expense is booked at the moment the money really changed hands.
 function salaryPaymentPayload(options) {
   const o = options || {};
   const payload = {
@@ -17720,11 +17782,13 @@ function salaryPaymentPayload(options) {
 }
 
 // Confirm that a salary month was PAID - in full or in part, from the branch's
-// cash drawer or from the bank account. Either way the money is counted as an
-// expense: from the drawer the money leaves it (and the Total cash ledger), from
-// the bank account no drawer is touched but the expense of the day still grows.
-// A month may be paid in parts, so the form starts at what is still owed and the
-// admin can lower it. The currency and the moment are picked here too.
+// office cash drawer, from its Cash from Brokers or from the bank account. Either
+// way the money is counted as an expense: from the office drawer the money
+// leaves it (and the Total cash ledger), from Cash from Brokers the money leaves
+// that pool (no drawer is touched), from the bank account no drawer is touched
+// either but the expense of the day still grows. A month may be paid in parts,
+// so the form starts at what is still owed and the admin can lower it. The
+// currency and the moment are picked here too.
 function salaryPaymentForm(employee, periodKey) {
   const name = salaryName(employee);
   const branch = typeof getBranch === "function" ? getBranch() : "";
@@ -17746,21 +17810,17 @@ function salaryPaymentForm(employee, periodKey) {
   );
   // What the payment does to the money, said for the source that is picked.
   const hintFor = (method) =>
-    fmt(
-      t(
-        salaryMethodOf(method) === "bank"
-          ? "salary.payBankHint"
-          : "salary.payExpenseHint"
-      ),
-      { branch: branch || "—" }
-    );
+    fmt(t(salaryPayHintKey(method)), { branch: branch || "—" });
   const hint = el("p", hintFor("cash"), {
     class: "muted salary-pay-hint",
   });
   body.appendChild(hint);
-  // The two places a salary can be paid from, named in the office's language.
+  // The three places a salary can be paid from, named in the office's
+  // language: the office drawer, the branch's Cash from Brokers (kept apart from
+  // the drawer) and the bank account.
   const methodOptions = [
     { label: t("salary.methodCash"), value: "cash" },
+    { label: t("salary.methodBroker"), value: "broker" },
     { label: t("salary.methodBank"), value: "bank" },
   ];
   const form = buildForm(
@@ -17781,8 +17841,9 @@ function salaryPaymentForm(employee, periodKey) {
         options: methodOptions,
         value: "cash",
         onChange: (values) => {
-          // The hint follows the picked source: the drawer, or the bank
-          // account (no drawer is touched, the money is still an expense).
+          // The hint follows the picked source: the office drawer, Cash from
+          // Brokers, or the bank account (no drawer is touched by the last two,
+          // the money is still an expense).
           hint.textContent = hintFor(
             values && values.method ? values.method.value : "cash"
           );
@@ -17829,17 +17890,10 @@ function salaryPaymentForm(employee, periodKey) {
       });
       const paidNow = whole ? remaining : typed;
       toast(
-        fmt(
-          t(
-            salaryMethodOf(payload.method) === "bank"
-              ? "salary.paymentRecordedBank"
-              : "salary.paymentRecorded"
-          ),
-          {
-            name,
-            amount: salaryAmount(paidNow),
-          }
-        ),
+        fmt(t(salaryRecordedKey(payload.method)), {
+          name,
+          amount: salaryAmount(paidNow),
+        }),
         "success"
       );
       closeModal();
@@ -17886,7 +17940,8 @@ async function employeesView() {
 
   const today = localDateString();
   if (!salaryPeriodState) {
-    salaryPeriodState = salaryPeriodKey(today);
+    // Salaries are paid a month back: the tab opens on the month being paid now.
+    salaryPeriodState = salaryPaidPeriodKey(today);
     salaryPeriodCurrent = true;
   }
   const periodKey = salaryPeriodState;
@@ -17899,10 +17954,10 @@ async function employeesView() {
     loadError = err;
   }
 
-  // The server owns the clock: its open month decides whether the month on
-  // screen has just ended.
+  // The server owns the clock: the month it says is being paid decides whether
+  // the month on screen has just ended and a new one took over.
   const serverCurrent = String(
-    (data && data.currentPeriod) || salaryPeriodKey(today)
+    (data && data.currentPeriod) || salaryPaidPeriodKey(today)
   );
   salaryCurrentPeriod = serverCurrent;
   if (!loadError && salaryPeriodCurrent && periodKey !== serverCurrent) {
@@ -17981,7 +18036,7 @@ async function workerSalaryView() {
   const data = await api("/payroll/me");
   const employee = data && data.employee;
   const periodKey = String(
-    (data && data.period) || salaryPeriodKey(localDateString())
+    (data && data.period) || salaryPaidPeriodKey(localDateString())
   );
   const currentPeriod = String((data && data.currentPeriod) || periodKey);
 
@@ -21798,53 +21853,186 @@ function autonomousSettingsCard() {
       .catch((err) => console.warn("[Autonomous] Could not list the screens:", err));
   }
 
-  // The kiosk's own Bulins login: shown here, deleted here. The login itself is
-  // entered on the kiosk's screen the first time the kiosk needs it (or after
-  // this delete); deleting it makes the kiosk ask again.
+  // The kiosk's own Bulins logins: several can be saved here (user + password),
+  // one of them is chosen as the login the kiosk signs in with, and any of them
+  // can be deleted. While one is saved the kiosk signs in by itself - nobody
+  // types a login at the kiosk, the first visit of the day included. The kiosk's
+  // own screen also saves and chooses logins on the touch screen.
   card.appendChild(el("h3", t("settings.autonomousCredentials")));
   const credRow = el("div", null, { class: "settings-row settings-autonomous-creds" });
   const credState = el("span", "settings-state", "");
+  credRow.appendChild(credState);
+  card.appendChild(credRow);
+
+  // Which saved login the kiosk signs in with (plus the delete button for it).
+  const credPickRow = el("div", null, {
+    class: "settings-row settings-autonomous-login",
+  });
+  const credPickLabel = el("label", t("settings.autonomousLogin"), {
+    class: "settings-label",
+  });
+  const credPick = el("select", null, { class: "settings-select" });
+  credPick.setAttribute("aria-label", t("settings.autonomousLogin"));
+  credPick.id = "AutonomousLoginSelect";
+  credPickLabel.setAttribute("for", credPick.id);
   const deleteCred = el("button", t("autonomous.credentialsDelete"), {
     class: "secondary small",
     type: "button",
   });
-  credRow.append(credState, deleteCred);
-  card.appendChild(credRow);
+  credPickRow.append(credPickLabel, credPick, deleteCred);
+  card.appendChild(credPickRow);
+
+  // Save a new login: a username and a password; a username already saved has
+  // its password replaced and stays one account.
+  const addRow = el("div", null, {
+    class: "settings-row settings-autonomous-login-add",
+  });
+  const addUser = input("text", "", t("autonomous.credentialsUser"));
+  addUser.classList.add("settings-input");
+  addUser.id = "AutonomousLoginUser";
+  addUser.autocomplete = "off";
+  addUser.spellcheck = false;
+  const addPass = input("password", "", t("autonomous.credentialsPass"));
+  addPass.classList.add("settings-input");
+  addPass.id = "AutonomousLoginPass";
+  addPass.autocomplete = "off";
+  const addCred = el("button", t("autonomous.credentialsAdd"), {
+    class: "secondary small",
+    type: "button",
+  });
+  addRow.append(addUser, addPass, addCred);
+  card.appendChild(addRow);
   card.appendChild(
     el("p", t("settings.autonomousCredentialsHint"), { class: "muted" })
   );
+
+  const applyCredStatus = (status) => {
+    const source = status && typeof status === "object" ? status : {};
+    const accounts = Array.isArray(source.accounts)
+      ? source.accounts.map((name) => String(name || "")).filter(Boolean)
+      : [];
+    const active = String(source.active || source.username || "");
+    const saved = accounts.length > 0 || source.saved === true;
+    if (saved && !accounts.length && active) accounts.push(active);
+    const shown = accounts.includes(active) ? active : accounts[0] || "";
+    credState.textContent = saved
+      ? t("autonomous.credentialsSaved").replace("{user}", shown)
+      : t("autonomous.credentialsNone");
+    credState.classList.toggle("is-off", !saved);
+    credPick.replaceChildren();
+    for (const name of accounts) {
+      const option = el("option", name, { value: name });
+      if (name === shown) option.selected = true;
+      credPick.appendChild(option);
+    }
+    credPick.value = shown;
+    credPick.disabled = !accounts.length;
+    deleteCred.hidden = !saved;
+    deleteCred.disabled = !saved;
+  };
   const refreshCredState = async () => {
     if (
       !window.bridge ||
       typeof window.bridge.AutonomousCredentialsStatus !== "function"
     ) {
-      credState.textContent = t("autonomous.credentialsNone");
-      credState.classList.add("is-off");
-      deleteCred.hidden = true;
-      deleteCred.disabled = true;
+      applyCredStatus({ saved: false });
+      addCred.disabled = true;
       return;
     }
     try {
       const status = await window.bridge.AutonomousCredentialsStatus();
-      const saved = Boolean(status && status.saved);
-      credState.textContent = saved
-        ? t("autonomous.credentialsSaved").replace("{user}", status.username || "")
-        : t("autonomous.credentialsNone");
-      credState.classList.toggle("is-off", !saved);
-      deleteCred.hidden = !saved;
-      deleteCred.disabled = !saved;
+      applyCredStatus(status);
     } catch (err) {
       console.warn("[Autonomous] Could not read the kiosk login:", err);
     }
   };
   void refreshCredState();
+
+  // Choosing a saved login makes it the one the kiosk signs in with.
+  credPick.addEventListener("change", async () => {
+    const value = credPick.value || "";
+    if (!value) return;
+    try {
+      let result = { ok: true };
+      if (
+        window.bridge &&
+        typeof window.bridge.AutonomousCredentialsSelect === "function"
+      ) {
+        result = await window.bridge.AutonomousCredentialsSelect(value);
+      }
+      if (!result || result.ok !== false) {
+        toast(
+          t("autonomous.credentialsSwitched").replace("{user}", value),
+          "success"
+        );
+      }
+    } catch (err) {
+      console.warn("[Autonomous] Could not choose the kiosk login:", err);
+    }
+    await refreshCredState();
+  });
+
+  const saveNewCred = async () => {
+    const username = String(addUser.value || "").trim();
+    const password = String(addPass.value || "");
+    if (!username || !password) {
+      toast(t("autonomous.credentialsAddMissing"), "error");
+      return;
+    }
+    addCred.disabled = true;
+    try {
+      if (
+        !window.bridge ||
+        typeof window.bridge.AutonomousCredentialsSave !== "function"
+      ) {
+        throw new Error("unavailable");
+      }
+      const result = await window.bridge.AutonomousCredentialsSave(
+        username,
+        password
+      );
+      if (result && result.ok) {
+        addUser.value = "";
+        addPass.value = "";
+        toast(
+          t("autonomous.credentialsAdded").replace("{user}", username),
+          "success"
+        );
+      } else {
+        toast(
+          String((result && result.error) || "") ||
+            t("autonomous.credentialsAddFailed"),
+          "error"
+        );
+      }
+    } catch (err) {
+      console.warn("[Autonomous] Could not save the kiosk login:", err);
+      toast(t("autonomous.credentialsAddFailed"), "error");
+    } finally {
+      addCred.disabled = false;
+    }
+    await refreshCredState();
+  };
+  addCred.addEventListener("click", () => void saveNewCred());
+  const onAddKey = (event) => {
+    if (event && (event.key === "Enter" || event.keyCode === 13)) {
+      event.preventDefault();
+      void saveNewCred();
+    }
+  };
+  addUser.addEventListener("keydown", onAddKey);
+  addPass.addEventListener("keydown", onAddKey);
+
+  // Delete the chosen saved login (the kiosk only asks for a login again when
+  // the last one is gone).
   deleteCred.addEventListener("click", async () => {
+    const wanted = credPick.value || "";
     try {
       if (
         window.bridge &&
         typeof window.bridge.AutonomousCredentialsDelete === "function"
       ) {
-        await window.bridge.AutonomousCredentialsDelete();
+        await window.bridge.AutonomousCredentialsDelete(wanted);
       }
       toast(t("autonomous.credentialsDeleted"), "success");
     } catch (err) {

@@ -109,6 +109,18 @@ check("the salary month is the calendar month", () => {
   eq(run(ctx, "salaryRound(1699.995)"), 1700);
 });
 
+check("salaries are paid a month back", () => {
+  const ctx = context();
+  const paid = (day) => run(ctx, `salaryPaidPeriodKey('${day}')`);
+  eq(paid("2026-12-28"), "2026-11", "December pays the November salary");
+  eq(paid("2026-12-01"), "2026-11", "the whole month, from the 1st");
+  eq(paid("2026-12-31"), "2026-11", "to its last day");
+  eq(paid("2027-01-01"), "2026-12", "the year rolls over");
+  eq(paid("2026-01-15"), "2025-12", "January pays the December before");
+  eq(paid("2026-02-31"), "", "an impossible day has no pay month");
+  eq(paid(""), "", "nor has an empty day");
+});
+
 check("the card colour follows the name", () => {
   const ctx = context();
   const hue = (name) => run(ctx, `salaryHue('${name}')`);
@@ -615,8 +627,9 @@ check("the payment confirmation is wired to the card and the server", () => {
   );
   ok(
     flatSalary.includes('"salary.paidSummary"') &&
-      flatSalary.includes('"salary.paidSummaryBank"'),
-    "a paid card names the payment (and says so when the bank paid it)"
+      flatSalary.includes('"salary.paidSummaryBank"') &&
+      flatSalary.includes('"salary.paidSummaryBroker"'),
+    "a paid card names the payment (and says so when the bank or Cash from Brokers paid it)"
   );
   ok(flatSalary.includes('t("salary.undoPayment")'), "and offers the undo");
   ok(
@@ -738,6 +751,19 @@ check("the payment payload carries the month, the branch and the picked moment",
   eq(part.method, "bank", "the bank can be named");
   eq(part.amount, 500, "a part travels as its own amount");
 
+  // A part, out of Cash from Brokers.
+  const fromBroker = json(ctx, "salaryPaymentPayload(__o)", {
+    __o: {
+      period: "2026-11",
+      branch: "Varna",
+      currency: "EUR",
+      method: " BROKER ",
+      amount: 200,
+    },
+  });
+  eq(fromBroker.method, "broker", "Cash from Brokers can be named");
+  eq(fromBroker.amount, 200, "and carries its own amount");
+
   const blank = json(ctx, "salaryPaymentPayload(__o)", {
     __o: { period: "2026-11", branch: "Varna", currency: "EUR", amount: "" },
   });
@@ -765,10 +791,11 @@ const renderView = async (ctx, today, payroll) => {
 };
 
 (async () => {
-  await checkAsync("the view asks for the salary month and shows the people", async () => {
+  await checkAsync("the view asks for the salary month being paid and shows the people", async () => {
     const ctx = renderContext();
-    const requested = await renderView(ctx, "2026-11-20", PAYROLL);
-    eq(requested, ["/admin/payroll?period=2026-11"], "the open month is read");
+    // In December the November salary is paid: the tab opens on 2026-11.
+    const requested = await renderView(ctx, "2026-12-20", PAYROLL);
+    eq(requested, ["/admin/payroll?period=2026-11"], "the month being paid is read");
     const host = { tag: "main", text: "", children: run(ctx, "Content.children") };
     const text = renderText(host);
     ok(text.includes("salary.employeesCount"), "the people card");
@@ -786,7 +813,7 @@ const renderView = async (ctx, today, payroll) => {
 
   await checkAsync("an empty payroll says so instead of drawing a grid", async () => {
     const ctx = renderContext();
-    await renderView(ctx, "2026-11-20", EMPTY_PAYROLL);
+    await renderView(ctx, "2026-12-20", EMPTY_PAYROLL);
     const host = { tag: "main", text: "", children: run(ctx, "Content.children") };
     ok(renderText(host).includes("salary.noEmployees"), "the empty message");
     eq(collect(host, "article").length, 0, "no cards");
@@ -794,7 +821,7 @@ const renderView = async (ctx, today, payroll) => {
 
   await checkAsync("a failing read says what happened and keeps the month", async () => {
     const ctx = renderContext();
-    await renderView(ctx, "2026-11-20", () => {
+    await renderView(ctx, "2026-12-20", () => {
       throw new Error("nope");
     });
     const host = { tag: "main", text: "", children: run(ctx, "Content.children") };
@@ -802,11 +829,12 @@ const renderView = async (ctx, today, payroll) => {
     eq(run(ctx, "salaryPeriodState"), "2026-11", "the month is unchanged");
   });
 
-  await checkAsync("an open month follows the server across the 1st", async () => {
+  await checkAsync("the month being paid follows the server into the next one", async () => {
     const ctx = renderContext();
-    // The window is still on November, the server has already opened December.
+    // The window is still on November, the server has already moved on to
+    // December (in January the December salary is paid).
     run(ctx, "salaryPeriodState = '2026-11'; salaryPeriodCurrent = true;");
-    const requested = await renderView(ctx, "2026-12-01", {
+    const requested = await renderView(ctx, "2027-01-01", {
       ...PAYROLL,
       period: "2026-12",
       currentPeriod: "2026-12",
@@ -820,7 +848,7 @@ const renderView = async (ctx, today, payroll) => {
 
   await checkAsync("a month the admin picked stays until he moves it", async () => {
     const ctx = renderContext();
-    await renderView(ctx, "2026-11-20", PAYROLL);
+    await renderView(ctx, "2026-12-20", PAYROLL);
     run(ctx, "salaryGo('2026-09')");
     // salaryGo repaints in the background; wait for it, then read the state.
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1061,11 +1089,21 @@ const renderView = async (ctx, today, payroll) => {
     eq(amount.step, "0.01", "cents are allowed");
     const method = form.spec.find((s) => s.key === "method");
     ok(method, "the source is asked for");
-    eq(method.value, "cash", "the drawer is the default");
+    eq(method.value, "cash", "the office drawer is the default");
     eq(
       method.options.map((option) => option.value),
-      ["cash", "bank"],
-      "the drawer or the bank account"
+      ["cash", "broker", "bank"],
+      "the office drawer, Cash from Brokers or the bank account"
+    );
+    eq(
+      run(ctx, "salaryPayHintKey('broker')"),
+      "salary.payBrokerHint",
+      "Cash from Brokers has its own explanation"
+    );
+    eq(
+      run(ctx, "salaryRecordedKey('broker')"),
+      "salary.paymentRecordedBroker",
+      "and its own confirmation"
     );
     ok(typeof method.onChange === "function", "the hint follows the pick");
     ok(
@@ -1085,6 +1123,19 @@ const renderView = async (ctx, today, payroll) => {
     const body = JSON.parse(posted[0].options.body);
     eq(body.amount, 500, "the part that is paid now");
     eq(body.method, "bank", "and where it comes from");
+
+    // A part out of Cash from Brokers: the source travels as "broker".
+    await form.submit({
+      amount: 300,
+      method: "broker",
+      currency: "EUR",
+      date: "2026-11-19T18:30",
+    });
+    const posts = calls.filter((call) => call.options && call.options.method === "POST");
+    eq(posts.length, 2, "a second confirmation");
+    const brokerBody = JSON.parse(posts[1].options.body);
+    eq(brokerBody.amount, 300, "its own part");
+    eq(brokerBody.method, "broker", "and Cash from Brokers as its source");
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
 

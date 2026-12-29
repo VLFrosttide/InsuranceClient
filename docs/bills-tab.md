@@ -70,6 +70,21 @@ the server sends an employee the final sum only (no charges, no credit and no
 balance history), so they see Period, **Left to pay** (the bill's outstanding
 amount), Status and the actions.
 
+## Annulled policies on a bill
+
+An annulled policy is charged its **annulment tax** (`AnnulFee`) only when the
+**broker** was the one at fault (`AnnulReason = 'broker'`) - the case where the
+refund kept the tax back. An **employee-fault** or **no-fault** annulment refunded
+the broker the WHOLE price (the tax is docked from the employee's payroll, or is
+not charged at all), so its bill line, `byType`/`byDuration` sum and the attached
+Excel/email show **0**, exactly like the broker's balance
+(`Requests/Brokers.js recalculateBrokerBalance`). The policy is still counted as
+annulled (`AnnulledCount`, the breakdown's `annulled` count). A policy annulled
+after its period was already billed is corrected the same way: the bill (or the
+next one, as a credit) is lowered by the whole price for an employee-fault /
+no-fault annulment, by `price - tax` for a broker-fault one
+(`db/brokerBills.js reconcileAnnulments`).
+
 The table has no Bill-count, 72-hour-window, Handover-credit or
 Quick-breakdown column (the admin quick breakdown and the handover-credit
 payment method remain in the Pay dialog). Handover credit shows in **Payments

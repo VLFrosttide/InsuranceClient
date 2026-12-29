@@ -296,8 +296,8 @@ contextBridge.exposeInMainWorld("bridge", {
     ipcRenderer.on("AutonomousSettingsChanged", listener);
     return () => ipcRenderer.removeListener("AutonomousSettingsChanged", listener);
   },
-  // The kiosk's own Bulins login (never expires): the kiosk's login screen
-  // saves it; the Settings tab shows it and can delete it.
+  // The kiosk's own Bulins logins (never expire): the kiosk's login screen and
+  // the Settings tab save, choose and delete them.
   AutonomousCredentialsStatus: () =>
     ipcRenderer.invoke("AutonomousCredentialsStatus"),
   AutonomousCredentialsSave: (username, password) =>
@@ -306,8 +306,13 @@ contextBridge.exposeInMainWorld("bridge", {
       String(username || ""),
       String(password || "")
     ),
-  AutonomousCredentialsDelete: () =>
-    ipcRenderer.invoke("AutonomousCredentialsDelete"),
+  AutonomousCredentialsSelect: (username) =>
+    ipcRenderer.invoke("AutonomousCredentialsSelect", String(username || "")),
+  AutonomousCredentialsDelete: (username) =>
+    ipcRenderer.invoke(
+      "AutonomousCredentialsDelete",
+      username == null ? "" : String(username)
+    ),
   OnAutonomousCredentialsChanged: (callback) => {
     const listener = (event, state) => callback(state);
     ipcRenderer.on("AutonomousCredentialsChanged", listener);

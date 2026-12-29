@@ -481,6 +481,93 @@ body.kiosk-body {
   border-color: var(--accent);
   color: #fff;
 }
+/* The saved Bulins logins on the login screen: one row per saved login, the
+   login the kiosk signs in with marked; tapping a row chooses it. */
+.kiosk-login-accounts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.kiosk-login-accounts.hidden {
+  display: none;
+}
+.kiosk-login-accounts-hint {
+  font-size: 15px;
+  color: var(--muted);
+}
+.kiosk-login-account {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 58px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--panel-border);
+  background: var(--bg-soft);
+  color: var(--text);
+  font-size: 20px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+  text-align: left;
+}
+.kiosk-login-account:active {
+  background: var(--panel-border);
+}
+.kiosk-login-account.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(79, 140, 255, 0.25);
+}
+.kiosk-login-account-mark {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+}
+.kiosk-login-account.active .kiosk-login-account-mark {
+  color: var(--accent);
+}
+.kiosk-login-done {
+  min-height: 58px;
+  font-size: 20px;
+  font-weight: 700;
+  border-radius: 14px;
+  border: 1px solid var(--panel-border);
+  background: var(--bg-soft);
+  color: var(--text);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.kiosk-login-done.hidden {
+  display: none;
+}
+.kiosk-login-done:active {
+  background: var(--panel-border);
+}
+/* The quiet corner button on the landing page that opens the saved Bulins
+   logins (the admin's login manager on the kiosk itself). */
+.kiosk-logins-btn {
+  position: absolute;
+  left: 22px;
+  bottom: 20px;
+  min-height: 46px;
+  padding: 8px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--panel-border);
+  background: transparent;
+  color: var(--muted);
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+  opacity: 0.8;
+}
+.kiosk-logins-btn:active {
+  background: var(--bg-soft);
+  color: var(--text);
+}
 
 
 /* The landing page: language + country chosen before the scan screen. The

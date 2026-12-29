@@ -299,6 +299,28 @@ body {
 .settings-autonomous-display .settings-select {
   max-width: 340px;
 }
+/* The kiosk's saved Bulins logins (admins only): the login the kiosk signs in
+   with, the Delete button beside it, and the username + password row that saves
+   a new one. */
+.settings-autonomous-login,
+.settings-autonomous-login-add {
+  margin-top: 12px;
+  gap: 8px 10px;
+}
+.settings-autonomous-login .settings-label {
+  flex: 0 0 auto;
+  min-width: 92px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.settings-autonomous-login .settings-select {
+  flex: 1 1 auto;
+  max-width: 240px;
+}
+.settings-autonomous-login-add .settings-input {
+  flex: 1 1 160px;
+  min-width: 140px;
+}
 /* The default printer and scanner pickers (admins only): one labelled select
    per device, the same layout as the monitor picker above. */
 .settings-device-row {

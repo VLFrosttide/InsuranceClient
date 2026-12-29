@@ -202,8 +202,9 @@ function makeDb() {
       ];
     }
 
-    // Hand-overs taken FROM Cash from Brokers (and their returns): drawer rows
-    // tagged Pool = 'broker'. Signed: a hand-over is money out.
+    // Hand-overs taken FROM Cash from Brokers (and their returns) and the
+    // expenses paid out of it (a salary): drawer rows tagged Pool = 'broker'.
+    // Signed: a hand-over or an expense is money out, a return is money back.
     if (
       s.startsWith(
         "SELECT ct.Currency, ROUND(SUM(CASE WHEN ct.Type = 'handover'"
@@ -216,7 +217,7 @@ function makeDb() {
         if (row.Branch !== branch || Number(row.Deleted) !== 0) continue;
         if (String(row.Pool || "").trim().toLowerCase() !== "broker") continue;
         if (!(row.CreatedAt >= from && row.CreatedAt < to)) continue;
-        const sign = String(row.Type) === "handover" ? -1 : 1;
+        const sign = String(row.Type) === "handover_return" ? 1 : -1;
         totals[row.Currency] =
           (totals[row.Currency] || 0) + sign * Number(row.Amount);
       }

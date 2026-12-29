@@ -628,6 +628,36 @@ setTimeout(() => {
     eq(seen[0].picture, "", "no picture must travel");
     eq(seen[0].oriented, null, "no plan must travel");
     ok(log.lines.some((l) => l.includes("no decoder")), "the failure was not logged");
+    eq(seen[0].warnings && seen[0].warnings[0] && seen[0].warnings[0].code,
+      "scan-preprocess-failed", "the failed preparation must travel as a warning");
+    watcher.stop();
+  });
+
+  await check("a warning from the image preparation travels with the scan", async () => {
+    const dir = tmpDir();
+    const seen = [];
+    const log = recorder();
+    const watcher = new ScanWatcher({
+      dir,
+      log,
+      settleMs: 60,
+      prepare: async () => ({
+        warnings: [
+          {
+            code: "image-decode",
+            message: "The scan image could not be decoded: no decoder",
+          },
+        ],
+      }),
+      recognize: async () => [{ texts: [{ language: "tr-TR", text: "HELLO 123" }] }],
+      onScan: (scan) => seen.push(scan),
+    });
+    watcher.start();
+    fs.writeFileSync(path.join(dir, "scan.bmp"), "new scan");
+    await until(() => seen.length === 1, 4000, "the scan");
+    eq(seen[0].warnings.length, 1, "the warning reached the scan");
+    eq(seen[0].warnings[0].code, "image-decode", "the warning keeps its code");
+    ok(log.lines.some((l) => l.includes("image could not be decoded")), "the warning is logged");
     watcher.stop();
   });
 
@@ -713,6 +743,50 @@ setTimeout(() => {
     eq(fs.readFileSync(result.file, "utf8"), "fake-jpeg", "the scanner's picture is what landed");
     ok(!fs.existsSync(asked[0].SCAN_OUT_DIR), "the temporary folder is removed");
     ok(log.lines.some((l) => l.includes("200 dpi")), "the scan is logged at its dpi");
+  });
+
+  await check("a scanner BMP is converted to a supported PNG before it lands", async () => {
+    const scansDir = path.join(tmpDir(), "Scans");
+    const log = recorder();
+    let asked = "";
+    const result = await scanFlatbedInto(scansDir, {
+      log,
+      run: async (env) => {
+        const written = path.join(env.SCAN_OUT_DIR, "wia-scan.bmp");
+        fs.writeFileSync(written, Buffer.concat([Buffer.from("BM"), Buffer.alloc(64)]));
+        return { ok: true, files: [written], dpi: 200, scanner: "Epson Perfection V39" };
+      },
+      convert: async (file) => {
+        asked = file;
+        return { png: Buffer.from("png-converted-bytes"), width: 12, height: 8, frames: 1 };
+      },
+    });
+    ok(result.ok, "the scan failed: " + (result && result.error));
+    ok(asked.endsWith("wia-scan.bmp"), "the BMP picture was the conversion input");
+    ok(/^kiosk-\d+\.png$/.test(result.name), "the scan lands as PNG: " + result.name);
+    eq(fs.readFileSync(result.file), Buffer.from("png-converted-bytes"), "the converted picture landed");
+    ok(log.lines.some((l) => l.includes("BMP") && l.includes("PNG")), "the conversion is logged");
+  });
+
+  await check("a scanner picture that cannot be converted is a visible failure", async () => {
+    const scansDir = path.join(tmpDir(), "Scans");
+    const log = recorder();
+    const result = await scanFlatbedInto(scansDir, {
+      log,
+      run: async (env) => {
+        const written = path.join(env.SCAN_OUT_DIR, "wia-scan.bmp");
+        fs.writeFileSync(written, Buffer.concat([Buffer.from("BM"), Buffer.alloc(64)]));
+        return { ok: true, files: [written], dpi: 200, scanner: "Epson Perfection V39" };
+      },
+      convert: async () => {
+        throw new Error("the decoder is not available");
+      },
+    });
+    eq(result.ok, false, "an unconvertible scan must not look successful");
+    ok(result.error.includes("cannot open"), "the kiosk gets a user-readable reason: " + result.error);
+    ok(result.error.includes("decoder is not available"), "the decoder reason travels");
+    eq(fs.readdirSync(scansDir).length, 0, "nothing unsupported landed in the scans folder");
+    ok(log.lines.some((l) => l.includes("could not be converted")), "the failure is logged");
   });
 
   await check("the scanner chosen in Settings is asked of the scanner", async () => {

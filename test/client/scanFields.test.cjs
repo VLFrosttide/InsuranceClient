@@ -82,7 +82,7 @@ const fakeRecognize = async () => [
 ];
 
 (async () => {
-  const { ScanWatcher, scanRecord, scanFieldLooksOff, vehicleClassFromText } =
+  const { ScanWatcher, scanRecord, scanFieldLooksOff, vehicleClassFromText, plateFromQrText } =
     await import(pathToFileURL(path.join(ROOT, "src", "scans.js")).href);
   await check("a registration certificate is read into the form's fields", async () => {
     const page = certificatePage([
@@ -148,6 +148,33 @@ const fakeRecognize = async () => [
     eq(scanFieldLooksOff("ModelYear", String(new Date().getFullYear())), false, "this year");
     eq(scanFieldLooksOff("OwnerName", "AHMET YILMAZ"), false, "a name is never wrong");
     eq(scanFieldLooksOff("Colour", "BEYAZ"), false, "a colour is never wrong");
+  });
+
+  await check("the certificate's QR plate validates the OCR plate and flags a disagreement", async () => {
+    eq(
+      plateFromQrText("EF333099-22DT215-30244852110"),
+      "22DT215",
+      "the middle segment is the plate"
+    );
+    eq(
+      plateFromQrText("GF773550-16JEY54-38767017986"),
+      "16JEY54",
+      "a short plate is still a plate"
+    );
+    eq(plateFromQrText("not a certificate reference"), "", "arbitrary QR text is not a plate");
+
+    const page = certificatePage([["(A) PLAKA", "22DT21S"]]);
+    const mismatch = scanRecord([page], { qrText: "EF333099-22DT215-30244852110" });
+    eq(mismatch.fields.CarNumber, "22DT21S", "the OCR value is kept for the worker to check");
+    ok(mismatch.suspicious.includes("CarNumber"), "the disagreeing plate is outlined");
+    eq(mismatch.warnings && mismatch.warnings[0] && mismatch.warnings[0].code,
+      "plate-mismatch", "the disagreement travels with the scan");
+    eq(mismatch.warnings[0].ocrPlate, "22DT21S", "the OCR plate is shown");
+    eq(mismatch.warnings[0].qrPlate, "22DT215", "the QR plate is shown");
+
+    const agree = scanRecord([page], { qrText: "EF333099-22DT21S-30244852110" });
+    eq(agree.suspicious, [], "an agreeing plate is not flagged");
+    ok(!agree.warnings || agree.warnings.length === 0, "an agreeing plate has no warning");
   });
 
   await check("the vehicle class is only picked on clear words", async () => {

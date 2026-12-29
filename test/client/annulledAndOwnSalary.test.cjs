@@ -802,11 +802,12 @@ const PENDING = {
     const requested = [];
     ctx.__api = (url) => {
       requested.push(url);
-      return { period: "2026-11", currentPeriod: "2026-11", employees: [] };
+      // The context's day is 2026-11-20, so the month being paid is October.
+      return { period: "2026-10", currentPeriod: "2026-10", employees: [] };
     };
     run(ctx, 'userRole = "1";');
     await run(ctx, "employeesView()");
-    eq(requested, ["/admin/payroll?period=2026-11"], "the admin payroll is read");
+    eq(requested, ["/admin/payroll?period=2026-10"], "the admin payroll is read");
   });
 
   await check("a worker without a payroll row is told so", async () => {

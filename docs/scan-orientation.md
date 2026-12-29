@@ -131,6 +131,15 @@ no-spine case and the rejected bands on synthetic pages.
   the viewer gets the whole trimmed colour certificate, spine included. If trim
   cuts too much, it gets the upright crop. The viewer uses a temporary file
   cleaned on close or the next startup. OCR panel bytes stay in memory.
+- Electron's `nativeImage` only opens PNG and JPEG. `src/scanImage.js` reads the
+  picture's magic number; a BMP, TIFF or other picture the native decoder does
+  not open is first converted losslessly to PNG in memory through the Windows
+  imaging stack (`System.Drawing`/GDI+), then decoded with `nativeImage`. The
+  same normalisation is applied to the scanner's output before it is moved into
+  the scans folder, so a scanner-saved BMP lands as `kiosk-*.png`. A scan that
+  still cannot be decoded is logged and read by the old full-page route, and a
+  visible warning travels with it to the worker (the dashboard, the in-app form
+  and the Bulins page) and to the kiosk error screen - never just a silent log.
 - `PrepareScanPicture` cuts the upright crop into its two clean panels with
   `panelCrops(fixed)` (`src/scanSplit.js`): the outer blue border is measured
   and cut (margin -3) and the **whole** spine band is dropped - the panels the
@@ -153,9 +162,15 @@ no-spine case and the rejected bands on synthetic pages.
   hook read when it made them itself (`prepared.pages`). A `prepare` that throws
   or returns null leaves the scan read as it always was; main logs the
   straightening and the panel grids to `logs/scans.log`.
-- PDFs and TIFFs are skipped: they are flatbed scans and copies, already upright.
+- PDFs are skipped: they are flatbed scans and copies, already upright. A
+  single-frame TIFF is normalised like a BMP; a multi-page TIFF is left to the
+  OCR reader (all frames) with a visible warning that it was not straightened.
 - The QR payload (`qrText` in the plan, e.g. `HE826925-59AJB847-50170510830`)
-  is free to use later as the certificate's own reference.
+  is `certificateSerial-plate-registrationNumber`. Its middle segment is used
+  to validate the OCR plate: when both exist and disagree, `CarNumber` is
+  marked suspicious and a `plate-mismatch` warning (with both plates) travels
+  with the scan. A matching plate changes nothing; the OCR value is never
+  silently replaced.
 
 ## Reading the panels
 

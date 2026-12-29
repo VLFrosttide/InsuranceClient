@@ -33,6 +33,7 @@ import { spawn } from "child_process";
 import { carNumberFromText } from "./pdfFields.js";
 import { OPTION_FIELDS, panelReadText, validCalendarDate } from "./scanPanels.js";
 import { scanSignature } from "./scanLifecycle.js";
+import { scanImageFormat, convertScanImageToPng } from "./scanImage.js";
 
 // File types a scanner produces that Windows can decode.
 export const SCAN_EXTENSIONS = new Set([
@@ -1445,6 +1446,7 @@ export async function scanFlatbedInto(
     scanner = "",
     run = runScanScript,
     runWia = runWiaScanScript,
+    convert = convertScanImageToPng,
     timeoutMs = SCAN_TIMEOUT_MS,
     log = console,
   } = {}
@@ -1498,8 +1500,40 @@ export async function scanFlatbedInto(
     if (produced.length === 0) {
       return { ok: false, error: "The scanner returned no picture." };
     }
-    const source = produced[0];
+    let source = produced[0];
     if (!fs.existsSync(source)) return { ok: false, error: "The scanner's picture is missing." };
+    // Electron's nativeImage only decodes PNG and JPEG. Keep every picture the
+    // scanner delivers in one of those formats: a BMP or TIFF is converted
+    // (losslessly) before it is moved into the scans folder, so the preview,
+    // straightening and OCR never see a picture the image decoder cannot open.
+    const sourceExt = path.extname(source).toLowerCase();
+    if (sourceExt !== ".jpg" && sourceExt !== ".jpeg" && sourceExt !== ".png") {
+      let format = "unknown";
+      try {
+        format = scanImageFormat(await fs.promises.readFile(source));
+      } catch {
+        // The conversion error below carries the useful reason.
+      }
+      try {
+        const converted = await convert(source);
+        if (!converted || !Buffer.isBuffer(converted.png) || converted.png.length === 0) {
+          throw new Error("The converter returned no picture.");
+        }
+        const picture = path.join(temp, `scan-${Date.now()}-converted.png`);
+        fs.writeFileSync(picture, converted.png);
+        source = picture;
+        log.log(
+          `[Scans] Converted the scanner's ${format === "unknown" ? "unsupported" : format.toUpperCase()} picture to PNG.`
+        );
+      } catch (err) {
+        const message = String((err && err.message) || err);
+        log.error(`[Scans] The scanner's picture could not be converted: ${message}`);
+        return {
+          ok: false,
+          error: `The scanner saved the picture in a format the app cannot open, and it could not be converted: ${message}`,
+        };
+      }
+    }
     const ext = (path.extname(source) || ".jpg").toLowerCase();
     const name = `kiosk-${Date.now()}${ext}`;
     const target = path.join(scansDir, name);
@@ -1913,6 +1947,45 @@ export function scanFieldLooksOff(key, value) {
   }
 }
 
+// The certificate's QR payload is "certificateSerial-plate-registrationNumber"
+// (e.g. "EF333099-22DT215-30244852110"). The middle part is the registration
+// plate printed on the certificate. Only a well-formed three-part payload is
+// treated as carrying a plate: arbitrary QR text must never become a value.
+export function plateFromQrText(qrText) {
+  const text = String(qrText || "").trim();
+  if (!text) return "";
+  const parts = text.split("-").map((part) => part.trim()).filter(Boolean);
+  if (parts.length !== 3) return "";
+  const plate = parts[1].toUpperCase();
+  return PLATE_SHAPE.test(plate) ? plate : "";
+}
+
+function normalizePlateText(value) {
+  return String(value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+// The QR code is printed on the certificate by the issuing authority, the OCR
+// value is only a reading of it. A disagreement is not silently corrected: the
+// OCR plate stays in the form, outlined in orange, with a visible warning that
+// shows both values so the worker can check the paper.
+function withQrPlateCheck(result, qrText) {
+  if (!result) return result;
+  const qrPlate = plateFromQrText(qrText);
+  if (!qrPlate) return result;
+  const ocrPlate = normalizePlateText(result.fields && result.fields.CarNumber);
+  if (!ocrPlate || ocrPlate === qrPlate) return result;
+  if (!Array.isArray(result.suspicious)) result.suspicious = [];
+  if (!result.suspicious.includes("CarNumber")) result.suspicious.push("CarNumber");
+  if (!Array.isArray(result.warnings)) result.warnings = [];
+  result.warnings.push({
+    code: "plate-mismatch",
+    ocrPlate,
+    qrPlate,
+    message: `The certificate QR code shows plate ${qrPlate}, but OCR read ${ocrPlate}. Check the plate.`,
+  });
+  return result;
+}
+
 // The vehicle class our form (and the portal) understands, from the words the
 // certificate prints. Anything else is left for the worker to pick.
 const VEHICLE_CLASSES = [
@@ -2146,7 +2219,8 @@ export function scanRecord(pages, options = {}) {
   const panel = options && options.panel ? options.panel : null;
   const leftOk = Boolean(panel && panel.left && panel.left.ok);
   const rightOk = Boolean(panel && panel.right && panel.right.ok);
-  if (!leftOk && !rightOk) return legacyScanRecord(pages);
+  const qrText = options && typeof options.qrText === "string" ? options.qrText : "";
+  if (!leftOk && !rightOk) return withQrPlateCheck(legacyScanRecord(pages), qrText);
 
   const result = panelScanRecord(pages, panel);
   const missingSide = (section) => {
@@ -2174,7 +2248,7 @@ export function scanRecord(pages, options = {}) {
     );
     if (vehicle) result.fields.Otomobil = vehicle;
   }
-  return result;
+  return withQrPlateCheck(result, qrText);
 }
 
 function pageFieldRows(page) {
@@ -2594,6 +2668,11 @@ export class ScanWatcher {
       }
     }
     let prepared = null;
+    // Everything the user must know about this read: a scan the image
+    // decoder could not open (it was read as it is), a failed preparation or
+    // a plate that disagrees with the certificate's QR code. These travel with
+    // the scan to the form instead of ending in a log nobody reads.
+    const warnings = [];
     try {
       // Straighten and crop the picture first: the OCR engine then reads the
       // upright crop the caller made in memory instead of the photograph, so
@@ -2604,7 +2683,15 @@ export class ScanWatcher {
         } catch (err) {
           this.log.error(`[Scans] Could not straighten "${name}"; reading it as it is:`, err);
           prepared = null;
+          warnings.push({
+            code: "scan-preprocess-failed",
+            message: `The scan could not be prepared for reading: ${String((err && err.message) || err)}`,
+            detail: String((err && err.message) || err),
+          });
         }
+      }
+      if (prepared && Array.isArray(prepared.warnings)) {
+        for (const warning of prepared.warnings) if (warning) warnings.push(warning);
       }
       if (prepared && prepared.plan) {
         const plan = prepared.plan;
@@ -2642,12 +2729,24 @@ export class ScanWatcher {
       // What the scan gives the form. Even a page with no readable text opens a
       // walk-in form (blank, with the scan file): the worker scanned it to start
       // the flow, so the paper must not be silently dropped.
-      const scan = scanRecord(pages, panel ? { panel } : {});
+      const scan = scanRecord(pages, {
+        ...(panel ? { panel } : {}),
+        qrText: prepared && prepared.plan ? prepared.plan.qrText || "" : "",
+      });
+      if (Array.isArray(scan.warnings)) warnings.push(...scan.warnings);
+      for (const warning of warnings) {
+        const text =
+          warning && typeof warning === "object"
+            ? warning.message || warning.code
+            : String(warning || "");
+        if (text) this.log.error(`[Scans] "${name}" warning: ${text}`);
+      }
       const payload = {
         file,
         signature,
         name,
         ...scan,
+        warnings: [...warnings],
         // What the straightening did, for the scan window and the log: the
         // upright crop kept in memory and a short note of the plan.
         oriented: prepared && prepared.plan ? prepared.plan : null,
@@ -2680,6 +2779,7 @@ export class ScanWatcher {
             previewPlan: prepared?.previewPlan,
             oriented: prepared && prepared.plan ? prepared.plan : null,
             picture: prepared && prepared.base64 ? prepared.base64 : "",
+            warnings: [...warnings],
           });
         } catch (handlerError) {
           this.log.error("[Scans] The scan error handler failed:", handlerError);
@@ -2707,6 +2807,3 @@ export class ScanWatcher {
     }
   }
 }
-
-
-

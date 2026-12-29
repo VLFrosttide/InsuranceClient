@@ -538,6 +538,66 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+  await check("several kiosk logins: save, choose, delete, and the chosen one signs the kiosk in", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "autonomous-creds-"));
+    try {
+      const file = path.join(dir, "autonomous-credentials.json");
+      const seal = (text) => Buffer.from("sealed:" + text, "utf8").toString("base64");
+      const unseal = (payload) =>
+        Buffer.from(String(payload), "base64")
+          .toString("utf8")
+          .replace(/^sealed:/, "");
+      const store = new credentialModule.AutonomousCredentialStore({ file, seal, unseal });
+      eq(store.list(), [], "nothing saved yet");
+      ok(store.save("kiosk-a", "pass-a") === true, "the first login is saved");
+      ok(store.save("kiosk-b", "pass-b") === true, "a second login is saved");
+      eq(store.list(), ["kiosk-a", "kiosk-b"], "both are kept");
+      eq(store.activeUsername(), "kiosk-b", "the newly saved login is the one used");
+      eq(store.get(), { username: "kiosk-b", password: "pass-b" }, "the portal signs in with it");
+      // Choose which saved login the kiosk signs in with.
+      ok(store.select("kiosk-a") === true, "the chosen login is selected");
+      eq(store.activeUsername(), "kiosk-a", "the choice is kept");
+      eq(store.get(), { username: "kiosk-a", password: "pass-a" }, "the portal signs in with the chosen one");
+      ok(store.select("nope") === false, "an unknown login is refused");
+      eq(store.activeUsername(), "kiosk-a", "and the choice is untouched");
+      // The next app / machine start (the first session of the day) keeps the
+      // list and the chosen login: nothing has to be typed again.
+      const reloaded = new credentialModule.AutonomousCredentialStore({ file, seal, unseal });
+      eq(reloaded.list(), ["kiosk-a", "kiosk-b"], "the list persists across sessions");
+      eq(reloaded.activeUsername(), "kiosk-a", "so does the chosen login");
+      eq(reloaded.get("kiosk-b"), { username: "kiosk-b", password: "pass-b" }, "each login keeps its own password");
+      ok(!fs.readFileSync(file, "utf8").includes("pass-b"), "no password is on disk in the clear");
+      // Saving an already saved username replaces its password (one entry).
+      ok(reloaded.save("KIOSK-B", "pass-b2") === true, "an existing login is updated");
+      eq(reloaded.list(), ["kiosk-a", "KIOSK-B"], "one entry per username");
+      eq(reloaded.get("kiosk-b"), { username: "KIOSK-B", password: "pass-b2" }, "with the new password");
+      eq(reloaded.activeUsername(), "KIOSK-B", "and it becomes the one used");
+      // Deleting the chosen login hands the kiosk over to the first remaining one.
+      ok(reloaded.remove("kiosk-b") === true, "the chosen login is deleted");
+      eq(reloaded.list(), ["kiosk-a"], "the other login stays");
+      eq(reloaded.activeUsername(), "kiosk-a", "the first remaining login takes over");
+      eq(reloaded.get(), { username: "kiosk-a", password: "pass-a" }, "and signs the kiosk in");
+      ok(reloaded.remove("kiosk-a") === true, "the last login is deleted");
+      eq(reloaded.list(), [], "the list is empty");
+      eq(reloaded.get(), null, "nothing left to sign in with");
+      ok(!fs.existsSync(file), "the file is removed");
+      // A version 1 file (the single login of older builds) is read as one login.
+      fs.writeFileSync(
+        file,
+        JSON.stringify({
+          version: 1,
+          payload: seal(JSON.stringify({ username: "old", password: "pw" })),
+        }),
+        "utf8"
+      );
+      const legacy = new credentialModule.AutonomousCredentialStore({ file, seal, unseal });
+      eq(legacy.list(), ["old"], "the old single login is kept");
+      eq(legacy.activeUsername(), "old", "as the one the kiosk uses");
+      eq(legacy.get(), { username: "old", password: "pw" }, "with its password");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
   // --- wiring: main, scans, controller, dashboard, preload ------------------
   const MAIN = read("src/main.js");
   const SCANS = read("src/scans.js");
@@ -1507,8 +1567,80 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     ok(KIOSK_JS.includes("OnAutonomousCredentialsChanged("), "deleting it in Settings re-opens the login screen");
     ok(KIOSK_JS.includes("function credentialsReady()"), "nothing starts without the login");
     ok(/if \(!credentialsReady\(\)\) return;/.test(KIOSK_JS), "scans wait while the login screen is up");
-    ok(KIOSK_JS.includes('context.reason === "login-failed"'), "a refused login shows the login screen again");
+    ok(KIOSK_JS.includes('context.reason === "login-failed"'), "a refused login is handled");
     ok(KIOSK_JS.includes("function renderLoginKeyboard()"), "the login keyboard is drawn");
+  });
+
+  await check("saved logins: a new one can be saved, the chosen one is used, and the kiosk never asks for a manual login", () => {
+    // Main: several saved logins, one chosen for the sign-in, the portal's old
+    // session dropped when the choice changes, and the next saved login takes
+    // over when the portal refuses one.
+    ok(MAIN.includes('ipcMain.handle("AutonomousCredentialsSelect"'), "main answers the login choice");
+    ok(MAIN.includes("autonomousCredentials.list()"), "the snapshot lists the saved logins");
+    ok(MAIN.includes("function ForgetAutonomousPortalSession()"), "the portal session follows the chosen login");
+    ok(MAIN.includes("function AutonomousNextCredential()"), "a refused login moves on to the next saved one");
+    ok(MAIN.includes("const next = AutonomousNextCredential();"), "and the refusal hands over to it");
+    ok(MAIN.includes("getAutonomousCredentials: () => AutonomousCredentialPair()"), "the portal signs in with the chosen login");
+    ok(PRELOAD.includes("AutonomousCredentialsSelect:"), "the bridge exposes the choice");
+    ok(PRELOAD.includes("AutonomousCredentialsDelete: (username)"), "delete names the login to drop");
+    // Settings tab: a picker for the login used and a username + password row
+    // that saves a new one.
+    const card = BOARD.slice(
+      BOARD.indexOf("function autonomousSettingsCard()"),
+      BOARD.indexOf("async function syncAutonomousMode()")
+    );
+    ok(card.includes("AutonomousCredentialsSelect"), "the Settings tab chooses which login is used");
+    ok(card.includes('id = "AutonomousLoginSelect"'), "with a picker of the saved logins");
+    ok(card.includes('id = "AutonomousLoginUser"') && card.includes('input("password"'), "and a username + password row");
+    ok(card.includes("AutonomousCredentialsSave"), "that saves the new login");
+    ok(card.includes('"autonomous.credentialsAdd"'), "with its own button");
+    ok(card.includes("AutonomousCredentialsDelete"), "and deletes the chosen login");
+    // The kiosk page: the saved logins listed (tap one to choose it), a new one
+    // saved from the same screen, opened from the landing page's corner button.
+    ok(KIOSK_HTML.includes('id="LoginAccounts"'), "the kiosk lists the saved logins");
+    ok(KIOSK_HTML.includes('id="LoginDone"'), "the saved-logins screen can be closed");
+    ok(KIOSK_HTML.includes('id="StartLogins"'), "the landing page opens the saved logins");
+    ok(KIOSK_JS.includes("function renderLoginAccounts()"), "the saved logins are drawn");
+    ok(KIOSK_JS.includes("bridge.AutonomousCredentialsSelect("), "tapping one makes it the login used");
+    ok(KIOSK_JS.includes("function openSavedLogins()") && KIOSK_JS.includes("function closeSavedLogins()"), "the saved-logins screen opens and closes");
+    ok(/LoginSubmit\.textContent = hasAccounts\s*\?\s*LOGIN_TEXT\.loginSubmitAdd/.test(KIOSK_JS), "the form saves a new login when one is already saved");
+    ok(KIOSK_CSS.includes(".kiosk-login-account"), "the saved-logins list is styled");
+    // A saved login is used automatically - the first visit of the day included:
+    // the login screen is only the gate when nothing is saved at all, and a
+    // refused login shows the error screen instead of asking for a password.
+    ok(
+      /function credentialsReady\(\)\s*\{\s*return \(\s*credentialsState\.saved === true \|\|/.test(KIOSK_JS),
+      "a saved account is ready without a manual login"
+    );
+    ok(
+      !/return credentialsState\.saved === true && credentialsState\.rejected !== true/.test(KIOSK_JS),
+      "a refused login no longer forces the login screen"
+    );
+    const closed = KIOSK_JS.slice(
+      KIOSK_JS.indexOf("function handleBulinsClosed(context)"),
+      KIOSK_JS.indexOf("async function checkPendingScans()")
+    );
+    ok(
+      /if \(credentialsReady\(\)\) \{\s*setState\("error"\);/.test(closed),
+      "a refused saved login ends on the error screen, not the login screen"
+    );
+    ok(
+      /credentialsState\.screenOpen = false;\s*setState\("login"\);/.test(closed),
+      "only with no saved login at all is the login screen the gate"
+    );
+    for (const key of [
+      "settings.autonomousLogin",
+      "autonomous.credentialsUser",
+      "autonomous.credentialsPass",
+      "autonomous.credentialsAdd",
+      "autonomous.credentialsAdded",
+      "autonomous.credentialsAddMissing",
+      "autonomous.credentialsAddFailed",
+      "autonomous.credentialsSwitched",
+    ]) {
+      const hits = COMMON.split(`"${key}"`).length - 1;
+      ok(hits >= 2, `${key} is in both dictionaries (${hits})`);
+    }
   });
 
   await check("an autonomous visit never leaves a blank or stuck portal view", () => {
@@ -3401,6 +3533,341 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
       "no Bulgarian option is left in the Turkish list"
     );
     findClass(box, "auto-pick-close")[0].click();
+  });
+
+  // The vehicle type by volume ("Вид МПС по обем/тонаж/места") is derived from
+  // the engine capacity ("Обем на двигателя") the scan or the customer gave.
+  const TYPE_VOLUME_OPTIONS = [
+    "--- изберете ---",
+    "Леки автомобили до 1200 см3",
+    "Леки автомобили от 1201 см3 до 1300 см3",
+    "Леки автомобили от 1301 см3 до 1400 см3",
+    "Леки автомобили от 1401 см3 до 1500 см3",
+    "Леки автомобили от 1501 см3 до 1600 см3",
+    "Леки автомобили от 1601 см3 до 1800 см3",
+    "Леки автомобили от 1801 см3 до 2000 см3",
+    "Леки автомобили от 2001 см3 до 2500 см3",
+    "Леки автомобили над 2501 см3",
+    "Мотоциклети, мотопеди до 350 куб.см",
+    "МОТОЦИКЛЕТИ над 350 куб.см",
+    "Товарни автомобили с товароносимост до 1.5 т.",
+    "Леки автомобили над 7 места и автобуси до 20 места",
+  ];
+  function vehicleTypePage({ capacity = "", kindIndex = 1 } = {}) {
+    const page = fakePage();
+    page.makeInput({
+      name: "vehicle.enginecapacity",
+      placeholder: "ОБЕМ НА ДВИГАТЕЛЯ:",
+      value: capacity,
+    });
+    const volume = page.makeInput({
+      tag: "select",
+      name: "vehicle.type.id",
+      placeholder: "Вид МПС по обем/тонаж/места",
+      options: TYPE_VOLUME_OPTIONS.map((text, i) => ({ text, value: String(i) })),
+      selectedIndex: 0,
+    });
+    const kind = page.makeInput({
+      tag: "select",
+      name: "vehicle.vehiclehp.id",
+      placeholder: "Вид МПС:",
+      options: [
+        { text: "--- изберете ---", value: "0" },
+        { text: "Лек автомобил до 120 Kw", value: "1" },
+        { text: "Мотопеди, мотоциклети, АТВ", value: "2" },
+        { text: "Товарни автомобили до 3.5 - 20 тона", value: "3" },
+      ],
+      selectedIndex: kindIndex,
+    });
+    runOverlay(
+      page,
+      overlayPayload(
+        {
+          mode: "walkin",
+          source: "scan",
+          scanFile: "f.jpg",
+          autonomous: true,
+          visitId: "vTypeAuto",
+          fields: {},
+        },
+        { ready: true, fill: false, issued: false }
+      )
+    );
+    const shadow = page.overlayShadow();
+    languageThenCountry(shadow, "autoLangEn");
+    return { page, shadow, volume, kind };
+  }
+
+  await check("the vehicle type by volume is picked from the engine capacity", () => {
+    // 1598 cm3 in a passenger car: the 1501-1600 band, never the
+    // "МОТОЦИКЛЕТИ над 350 куб.см" band that also holds 1598.
+    const t = vehicleTypePage({ capacity: "1598" });
+    eq(t.volume.selectedIndex, 5, "1598 cm3 is the 1501-1600 band");
+    ok(t.volume._dispatched.includes("change"), "the portal sees the change");
+    eq(
+      t.volume.getAttribute("data-insurance-worker-edited"),
+      "1",
+      "the picked band is the customer's answer from then on"
+    );
+    const fields = t.shadow.getElementById("autoFields");
+    eq(
+      findClass(fields, "auto-pick-value")[0].textContent,
+      "Passenger cars from 1501 to 1600 cm³",
+      "the card shows the picked band"
+    );
+    // The band edges, the thousands space and litres ("1.6") all read as cm3.
+    eq(vehicleTypePage({ capacity: "1200" }).volume.selectedIndex, 1, "1200 is the up-to-1200 band");
+    eq(vehicleTypePage({ capacity: "1201" }).volume.selectedIndex, 2, "1201 starts the next band");
+    eq(vehicleTypePage({ capacity: "2500" }).volume.selectedIndex, 8, "2500 is the 2001-2500 band");
+    eq(vehicleTypePage({ capacity: "2501" }).volume.selectedIndex, 9, "2501 is the over-2501 band");
+    eq(vehicleTypePage({ capacity: "1 598" }).volume.selectedIndex, 5, "a thousands space still reads 1598");
+    eq(vehicleTypePage({ capacity: "1.6" }).volume.selectedIndex, 5, "litres read as cm3");
+    // Nothing to derive from: the portal keeps its own placeholder.
+    eq(vehicleTypePage({ capacity: "" }).volume.selectedIndex, 0, "an empty capacity picks nothing");
+    eq(vehicleTypePage({ capacity: "abc" }).volume.selectedIndex, 0, "a non-number picks nothing");
+  });
+
+  await check("the Вид МПС class picks the list the volume band is read from", () => {
+    // A 600 cm3 motorcycle is the "над 350" band, a 250 cm3 one the "до 350".
+    eq(
+      vehicleTypePage({ capacity: "600", kindIndex: 2 }).volume.selectedIndex,
+      11,
+      "a 600 cm3 motorcycle is over 350"
+    );
+    eq(
+      vehicleTypePage({ capacity: "250", kindIndex: 2 }).volume.selectedIndex,
+      10,
+      "a 250 cm3 motorcycle is up to 350"
+    );
+    // A truck's band is a payload, not an engine capacity: nothing is guessed.
+    eq(
+      vehicleTypePage({ capacity: "2500", kindIndex: 3 }).volume.selectedIndex,
+      0,
+      "a truck gets no car band"
+    );
+    // The customer changes the class: the band follows it.
+    const t = vehicleTypePage({ capacity: "600" });
+    eq(t.volume.selectedIndex, 1, "a car's 600 cm3 is the up-to-1200 band");
+    findClass(t.shadow.getElementById("autoFields"), "auto-pick")[1].click();
+    const box = findClass(t.shadow.getElementById("autoShell"), "auto-pick-box")[0];
+    // "Мотопеди, мотоциклети, АТВ" is the third row of the Вид МПС picker (its
+    // own placeholder comes first).
+    findClass(box, "auto-pick-item")[2].click();
+    eq(t.kind.selectedIndex, 2, "the kind pick lands in the portal select");
+    eq(t.volume.selectedIndex, 11, "the motorcycle band replaces the car one");
+  });
+
+  await check("a capacity the customer types picks the band, and their own picks stand", () => {
+    const t = vehicleTypePage({ capacity: "" });
+    const fields = t.shadow.getElementById("autoFields");
+    const input = findClass(fields, "auto-input")[0];
+    input.value = "1598";
+    input.dispatchEvent({ type: "input" });
+    input.dispatchEvent({ type: "blur" });
+    eq(t.volume.selectedIndex, 5, "the band follows the typed capacity");
+    eq(
+      findClass(fields, "auto-pick-value")[0].textContent,
+      "Passenger cars from 1501 to 1600 cm³",
+      "the card shows the band after the field is left"
+    );
+
+    // A band the customer picks by hand stands while the capacity is unchanged.
+    findClass(fields, "auto-pick")[0].click();
+    const box = findClass(t.shadow.getElementById("autoShell"), "auto-pick-box")[0];
+    // The picker's rows follow the portal's options (placeholder first): row 8
+    // is the 2001-2500 band.
+    findClass(box, "auto-pick-item")[8].click();
+    eq(t.volume.selectedIndex, 8, "the customer's own band");
+    t.shadow.__insuranceSync();
+    eq(t.volume.selectedIndex, 8, "their band stands while the capacity is unchanged");
+
+    // ...and follows a new capacity.
+    input.value = "1100";
+    input.dispatchEvent({ type: "input" });
+    input.dispatchEvent({ type: "blur" });
+    eq(t.volume.selectedIndex, 1, "a new capacity picks its own band");
+  });
+
+  await check("a tonnage or seats choice is never replaced by the engine capacity", () => {
+    const t = vehicleTypePage({ capacity: "1598" });
+    const fields = t.shadow.getElementById("autoFields");
+    const input = findClass(fields, "auto-input")[0];
+    // The customer picks the truck band (picker row 12 is "Товарни автомобили
+    // с товароносимост до 1.5 т.").
+    findClass(fields, "auto-pick")[0].click();
+    const box = findClass(t.shadow.getElementById("autoShell"), "auto-pick-box")[0];
+    findClass(box, "auto-pick-item")[12].click();
+    eq(t.volume.selectedIndex, 12, "the tonnage band is chosen");
+    input.value = "1000";
+    input.dispatchEvent({ type: "input" });
+    input.dispatchEvent({ type: "blur" });
+    t.shadow.__insuranceSync();
+    eq(t.volume.selectedIndex, 12, "the tonnage band is left alone");
+  });
+
+  await check("the scanned engine capacity fills the form and its band with it", () => {
+    const page = fakePage();
+    const capacity = page.makeInput({
+      name: "vehicle.enginecapacity",
+      placeholder: "ОБЕМ НА ДВИГАТЕЛЯ:",
+    });
+    const volume = page.makeInput({
+      tag: "select",
+      name: "vehicle.type.id",
+      placeholder: "Вид МПС по обем/тонаж/места",
+      options: TYPE_VOLUME_OPTIONS.map((text, i) => ({ text, value: String(i) })),
+      selectedIndex: 0,
+    });
+    page.makeInput({
+      tag: "select",
+      name: "vehicle.vehiclehp.id",
+      placeholder: "Вид МПС:",
+      options: [
+        { text: "--- изберете ---", value: "0" },
+        { text: "Лек автомобил до 120 Kw", value: "1" },
+        { text: "Мотопеди, мотоциклети, АТВ", value: "2" },
+      ],
+      selectedIndex: 0,
+    });
+    runOverlay(
+      page,
+      overlayPayload(
+        {
+          mode: "walkin",
+          source: "scan",
+          scanFile: "f.jpg",
+          autonomous: true,
+          visitId: "vTypeScan",
+          fields: { EngineCapacity: "1598" },
+        },
+        { ready: true, fill: true, issued: false }
+      )
+    );
+    const shadow = page.overlayShadow();
+    languageThenCountry(shadow, "autoLangEn");
+    eq(capacity.value, "1598", "the scan's capacity is typed into the portal");
+    eq(volume.selectedIndex, 5, "the band follows the scanned capacity");
+  });
+
+  // "Вид МПС" splits the car kind at 120 kW: "Мощност (kW)" decides which one.
+  const VEHICLE_KIND_OPTIONS = [
+    "--- изберете ---",
+    "Лек автомобил до 120 Kw",
+    "Лек автомобил над 120 Kw",
+    "Мотопеди, мотоциклети, АТВ",
+    "Товарни автомобили до 3.5 - 20 тона",
+  ];
+  function vehicleKindPage({ power = "", kindIndex = 1, fields = {}, fill = false } = {}) {
+    const page = fakePage();
+    const powerInput = page.makeInput({
+      name: "vehicle.power",
+      placeholder: "МОЩНОСТ (KW):",
+      value: power,
+    });
+    const kind = page.makeInput({
+      tag: "select",
+      name: "vehicle.vehiclehp.id",
+      placeholder: "Вид МПС:",
+      options: VEHICLE_KIND_OPTIONS.map((text, i) => ({ text, value: String(i) })),
+      selectedIndex: kindIndex,
+    });
+    runOverlay(
+      page,
+      overlayPayload(
+        {
+          mode: "walkin",
+          source: "scan",
+          scanFile: "f.jpg",
+          autonomous: true,
+          visitId: "vKindAuto",
+          fields,
+        },
+        { ready: true, fill, issued: false }
+      )
+    );
+    const shadow = page.overlayShadow();
+    languageThenCountry(shadow, "autoLangEn");
+    return { page, shadow, kind, powerInput };
+  }
+
+  await check("the Вид МПС 120 kW split is picked from the power", () => {
+    eq(vehicleKindPage({ power: "85" }).kind.selectedIndex, 1, "85 kW is the up-to-120 kind");
+    eq(vehicleKindPage({ power: "120" }).kind.selectedIndex, 1, "120 kW stays in the up-to-120 kind");
+    eq(vehicleKindPage({ power: "120.5" }).kind.selectedIndex, 2, "120.5 kW is the over-120 kind");
+    eq(vehicleKindPage({ power: "150" }).kind.selectedIndex, 2, "150 kW is the over-120 kind");
+    eq(vehicleKindPage({ power: "66 kW" }).kind.selectedIndex, 1, "a unit typed after the number is read");
+    // An empty kind (no scan, no default yet) is filled by the power too.
+    eq(vehicleKindPage({ power: "150", kindIndex: 0 }).kind.selectedIndex, 2, "an empty kind is filled");
+    // A power band already chosen (the default's "до 120 Kw") follows the power.
+    const t = vehicleKindPage({ power: "150" });
+    ok(t.kind._dispatched.includes("change"), "the portal sees the change");
+    eq(
+      t.kind.getAttribute("data-insurance-worker-edited"),
+      "1",
+      "the pick is the customer's answer from then on"
+    );
+    eq(
+      findClass(t.shadow.getElementById("autoFields"), "auto-pick-value")[0].textContent,
+      "Car over 120 kW",
+      "the card shows the picked kind"
+    );
+    // Nothing to derive from, and other classes are never touched.
+    eq(vehicleKindPage({ power: "" }).kind.selectedIndex, 1, "no power: the portal value stays");
+    eq(
+      vehicleKindPage({ power: "150", kindIndex: 3 }).kind.selectedIndex,
+      3,
+      "a motorcycle kind is left alone"
+    );
+    eq(
+      vehicleKindPage({ power: "150", kindIndex: 4 }).kind.selectedIndex,
+      4,
+      "a truck kind is left alone"
+    );
+  });
+
+  await check("a power the customer types picks the kind, and their own pick stands", () => {
+    const t = vehicleKindPage({ power: "" });
+    const fields = t.shadow.getElementById("autoFields");
+    const input = findClass(fields, "auto-input")[0];
+    input.value = "150";
+    input.dispatchEvent({ type: "input" });
+    input.dispatchEvent({ type: "blur" });
+    eq(t.kind.selectedIndex, 2, "the kind follows the typed power");
+    eq(
+      findClass(fields, "auto-pick-value")[0].textContent,
+      "Car over 120 kW",
+      "the card shows the kind after the field is left"
+    );
+
+    // A kind picked by hand stands while the power is unchanged.
+    findClass(fields, "auto-pick")[0].click();
+    const box = findClass(t.shadow.getElementById("autoShell"), "auto-pick-box")[0];
+    findClass(box, "auto-pick-item")[1].click();
+    eq(t.kind.selectedIndex, 1, "the customer's own kind");
+    t.shadow.__insuranceSync();
+    eq(t.kind.selectedIndex, 1, "their kind stands while the power is unchanged");
+
+    // ...and follows a new power.
+    input.value = "160";
+    input.dispatchEvent({ type: "input" });
+    input.dispatchEvent({ type: "blur" });
+    eq(t.kind.selectedIndex, 2, "a new power picks its own kind");
+  });
+
+  await check("the scanned power decides the 120 kW kind, even against a scan's kind", () => {
+    const scanned = vehicleKindPage({
+      kindIndex: 0,
+      fields: { Power: "150" },
+      fill: true,
+    });
+    eq(scanned.powerInput.value, "150", "the scan's power is typed into the portal");
+    eq(scanned.kind.selectedIndex, 2, "150 kW from the scan is the over-120 kind");
+    const mixed = vehicleKindPage({
+      kindIndex: 0,
+      fields: { Power: "150", VehicleKind: "Лек автомобил до 120 Kw" },
+      fill: true,
+    });
+    eq(mixed.kind.selectedIndex, 2, "the power wins over the scan's up-to-120 wording");
   });
 
   await check("the non-Turk tax follows the country choice automatically", () => {

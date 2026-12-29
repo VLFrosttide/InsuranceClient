@@ -13,9 +13,11 @@
          open; this page shows what surrounds it: the idle invitation, the
          loading animation while the scan is read, and the done / error screens. -->
     <main id="Kiosk" data-state="start">
-      <!-- The kiosk's own Bulins login: shown the first time the kiosk runs
-           without a saved login (and again whenever it is deleted in Settings
-           or refused by the portal). Entered once, kept until deleted. -->
+      <!-- The kiosk's own Bulins logins. The screen is the gate when no login is
+           saved yet, and the place to manage the saved logins: the saved ones are
+           listed (tap one to choose the login the kiosk signs in with) and a new
+           user + password can be saved. While any login is saved the kiosk signs
+           in with the chosen one by itself and never asks for a manual login. -->
       <section id="LoginScreen" class="kiosk-screen hidden">
         <div class="kiosk-login-card">
           <svg class="kiosk-login-lock" viewBox="0 0 24 24" aria-hidden="true">
@@ -27,6 +29,8 @@
             Вход в Bulins / Bulins sign-in
           </h1>
           <p class="kiosk-hint" id="LoginHint"></p>
+          <!-- The saved logins: tap one to use it for the kiosk's sign-in. -->
+          <div class="kiosk-login-accounts hidden" id="LoginAccounts"></div>
           <label class="kiosk-login-field">
             <span id="LoginUsernameLabel">Потребител / Username</span>
             <input
@@ -49,6 +53,9 @@
           <div class="kiosk-login-error" id="LoginError" role="alert"></div>
           <button id="LoginSubmit" class="kiosk-login-button" type="button">
             Вход / Sign in
+          </button>
+          <button id="LoginDone" class="kiosk-login-done hidden" type="button">
+            Готово / Done
           </button>
           <div class="kiosk-login-keys hidden" id="LoginKeyboard"></div>
         </div>
@@ -118,6 +125,12 @@
           Devam
         </button>
         <p class="kiosk-brand" id="StartBrand">Sınır Sigortası · Self Servis</p>
+        <!-- The admin's way to the saved Bulins logins from the kiosk itself:
+             choose which saved login is used or save a new one. Quiet, in the
+             corner, so it stays out of the customer's way. -->
+        <button id="StartLogins" class="kiosk-logins-btn" type="button">
+          Bulins girişleri
+        </button>
       </section>
 
 

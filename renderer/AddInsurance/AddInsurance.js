@@ -504,6 +504,27 @@ let pdfWatchReady = false;
 let pdfConflict = false;
 let confirmedPlate = Boolean(BulinsPrefill?.portalRecord?.CarNumber);
 
+// Warnings the scan carried (the image could not be decoded, or the OCR plate
+// disagrees with the certificate's QR code). The same list is handed to the
+// Bulins overlay when the portal opens from this form.
+const ScanWarnings = BulinsPrefill && Array.isArray(BulinsPrefill.warnings)
+  ? scanWarningList({ warnings: BulinsPrefill.warnings })
+  : [];
+(function renderScanWarnings() {
+  const box = document.getElementById("ScanWarningBanner");
+  if (!box || ScanWarnings.length === 0) return;
+  const title = document.createElement("strong");
+  title.textContent = t("scans.warningTitle");
+  const list = document.createElement("ul");
+  for (const warning of ScanWarnings) {
+    const item = document.createElement("li");
+    item.textContent = warning.text;
+    list.appendChild(item);
+  }
+  box.replaceChildren(title, list);
+  box.hidden = false;
+})();
+
 // The hand-off the autonomous kiosk writes (renderer/Autonomous/Autonomous.js
 // marks it `autonomous: true`): this page is saving the policy the kiosk just
 // issued. Only that policy uses the blancs loaded in the printer's stack (see
@@ -5066,6 +5087,7 @@ function bulinsSwitchContext() {
     context.scanFields = BulinsPrefill.scanFields || BulinsPrefill.fields;
     context.translations = BulinsPrefill.translations;
     context.conflicts = BulinsPrefill.conflicts;
+    context.warnings = ScanWarnings;
     context.workerFields = [...workerTypedInputs].map((id) => BULINS_PREFILL_KEYS[id]).filter(Boolean);
     for (const id of workerTypedInputs) {
       const key = BULINS_PREFILL_KEYS[id];
@@ -6486,4 +6508,3 @@ window.addEventListener("pagehide", () => {
   // A page that goes away must not leave the portal over the next one.
   void closeBulinsPortal();
 });
-

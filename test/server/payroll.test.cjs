@@ -22,7 +22,11 @@
 //     row of Type 'reduce' (no policy-movement reason, so splitExpences counts
 //     it), and the payment is kept with the ledger row's id. A month is paid
 //     once (409 on a second confirmation), the amount comes from the server and
-//     never from the client, and undoing the payment reverses the expense.
+//     never from the client, and undoing the payment reverses the expense. The
+//     same salary can be paid from Cash from Brokers (method 'broker'): the row
+//     then carries Pool = 'broker', the office drawer is untouched, the pool is
+//     held to what it holds and the undo puts the money back into it - or from
+//     the bank account (method 'bank'), where Pool = 'bank' and no money moves.
 //
 // Run with:  node test/server/payroll.test.cjs   (or: npm test)
 
@@ -75,6 +79,10 @@ let payments = [];
 let cashTransactions = [];
 let totalCashTransactions = [];
 let cashBalances = {};
+// The broker top-ups behind the branch's Cash from Brokers pool (the pool a
+// salary may also be paid from). The pool is derived: top-ups minus the pool's
+// own ledger rows (hand-overs and the salaries paid out of it, plus returns).
+let brokerTopUps = [];
 let queries = [];
 let nextEmployeeId = 10;
 let nextMistakeId = 100;
@@ -142,6 +150,25 @@ function resetFixtures() {
   totalCashTransactions = [];
   // The drawer the salary is paid out of, with enough money in it.
   cashBalances = { [cashKey("Varna", "EUR")]: 5000, [cashKey("Varna", "TRY")]: 50000 };
+  // The branch's Cash from Brokers, with enough money to pay a salary from it.
+  brokerTopUps = [
+    {
+      Branch: "Varna",
+      Currency: "EUR",
+      Amount: 4000,
+      Type: "increase",
+      Deleted: 0,
+      CreatedAt: "2026-11-01 09:00:00",
+    },
+    {
+      Branch: "Varna",
+      Currency: "TRY",
+      Amount: 40000,
+      Type: "increase",
+      Deleted: 0,
+      CreatedAt: "2026-11-01 09:00:00",
+    },
+  ];
   nextEmployeeId = 10;
   nextMistakeId = 100;
   nextPaymentId = 500;
@@ -250,6 +277,10 @@ const fakeDb = {
     if (q.startsWith("select id from payroll_employees where id = ? and deleted = 0")) {
       const row = payroll.find((r) => r.id === Number(p[0]) && !r.Deleted);
       return [row ? [{ id: row.id }] : []];
+    }
+    if (q.startsWith("select id, basesalary from payroll_employees where id = ? and deleted = 0")) {
+      const row = payroll.find((r) => r.id === Number(p[0]) && !r.Deleted);
+      return [row ? [{ id: row.id, BaseSalary: row.BaseSalary }] : []];
     }
     if (q.startsWith("select id, kind from payroll_employees where id = ? and deleted = 0")) {
       const row = payroll.find((r) => r.id === Number(p[0]) && !r.Deleted);
@@ -504,6 +535,60 @@ const fakeDb = {
       return [{ affectedRows: 1 }];
     }
 
+    // --- Cash from Brokers: the pool a salary can also be paid from ---------
+    // getLiveBrokerCash() opens the period at the branch's last reset of the
+    // pool (none in these fixtures) and sums the top-ups and the pool's own
+    // ledger rows: hand-overs and salaries out, returns in.
+    if (q.startsWith("select createdat from broker_cash_resets")) {
+      return [[]];
+    }
+    if (
+      q.startsWith("select m.currency") &&
+      q.includes("from broker_balance_movements")
+    ) {
+      const [branch, from, to] = p;
+      const totals = {};
+      for (const row of brokerTopUps) {
+        if (row.Branch !== branch || Number(row.Deleted) !== 0) continue;
+        if (row.Type !== "increase" || !(Number(row.Amount) > 0)) continue;
+        if (!(row.CreatedAt >= from && row.CreatedAt < to)) continue;
+        totals[row.Currency] =
+          Math.round(((totals[row.Currency] || 0) + Number(row.Amount)) * 100) /
+          100;
+      }
+      return [
+        Object.entries(totals).map(([Currency, Total]) => ({ Currency, Total })),
+      ];
+    }
+    if (
+      q.startsWith("select ct.currency") &&
+      q.includes("from cash_transactions ct")
+    ) {
+      const [branch, from, to] = p;
+      const totals = {};
+      for (const row of cashTransactions) {
+        if (row.Branch !== branch || Number(row.Deleted) !== 0) continue;
+        if (String(row.Pool || "").trim().toLowerCase() !== "broker") continue;
+        const type = String(row.Type || "").trim().toLowerCase();
+        if (
+          type !== "handover" &&
+          type !== "handover_return" &&
+          type !== "reduce"
+        ) {
+          continue;
+        }
+        if (!(row.CreatedAt >= from && row.CreatedAt < to)) continue;
+        const sign = type === "handover_return" ? 1 : -1;
+        totals[row.Currency] =
+          Math.round(
+            ((totals[row.Currency] || 0) + sign * Number(row.Amount)) * 100
+          ) / 100;
+      }
+      return [
+        Object.entries(totals).map(([Currency, Total]) => ({ Currency, Total })),
+      ];
+    }
+
     // --- the salary months and the mistakes --------------------------------
     if (q.startsWith("select employeeid, basesalary from payroll_periods where period = ?")) {
       return [periods.filter((row) => row.Period === p[0]).map((row) => ({ ...row }))];
@@ -651,7 +736,7 @@ if (typeof mod.exports.createPayrollRouter !== "function") {
   process.exit(1);
 }
 mod.exports.createPayrollRouter(fakeDb);
-const { payrollPeriodKey, payrollPeriodRange } = mod.exports;
+const { payrollPeriodKey, payrollPeriodRange, payrollPayPeriodKey } = mod.exports;
 
 function routeHandler(method, routePath) {
   const route = routes.find((r) => r.method === method && r.path === routePath);
@@ -686,7 +771,8 @@ async function call(method, routePath, opts = {}) {
 }
 
 // The month the server itself considers open, so the assertions do not depend on
-// the day the tests happen to run.
+// the day the tests happen to run: CURRENT is the calendar month being worked
+// now and PREVIOUS (PAYABLE) the salary month being PAID now - a month back.
 const today = new Date();
 const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
 const CURRENT = payrollPeriodKey(todayIso);
@@ -695,6 +781,7 @@ const PREVIOUS = (() => {
   const stamp = new Date(Date.UTC(y, m - 2, 1));
   return `${stamp.getUTCFullYear()}-${String(stamp.getUTCMonth() + 1).padStart(2, "0")}`;
 })();
+const PAYABLE = payrollPayPeriodKey(todayIso);
 
 // A day and a moment that are always in the past / future, so the payment tests
 // do not depend on the day they happen to run.
@@ -722,6 +809,31 @@ const PAID_LEDGER_REASON = "Salary 2026-11 - worker1";
     eq(payrollPeriodRange("2026-12"), { from: "2026-12-01", to: "2026-12-31" });
     eq(payrollPeriodRange("2028-02"), { from: "2028-02-01", to: "2028-02-29" }, "a leap February");
     eq(payrollPeriodRange("2026-02"), { from: "2026-02-01", to: "2026-02-28" });
+  });
+
+  await check("salaries are paid a month back", () => {
+    // In December the November salary is paid, in January the December one.
+    eq(payrollPayPeriodKey("2026-12-28"), "2026-11", "December pays November");
+    eq(payrollPayPeriodKey("2026-12-01"), "2026-11", "the whole month, from the 1st");
+    eq(payrollPayPeriodKey("2026-12-31"), "2026-11", "to its last day");
+    eq(payrollPayPeriodKey("2027-01-01"), "2026-12", "the year rolls over");
+    eq(payrollPayPeriodKey("2026-01-15"), "2025-12", "January pays the December before");
+    eq(payrollPayPeriodKey("2026-02-31"), "", "an impossible day has no pay month");
+    eq(payrollPayPeriodKey(""), "", "nor has an empty day");
+    eq(PAYABLE, PREVIOUS, "the open salary month is the previous calendar month");
+  });
+
+  await check("GET /admin/payroll opens on the salary month being paid now", async () => {
+    resetFixtures();
+    const r = await call("get", "/admin/payroll");
+    eq(r.statusCode, 200, "status");
+    eq(r.body.period, PAYABLE, "the salary month being paid (a month back)");
+    eq(r.body.currentPeriod, PAYABLE, "which is also the open one");
+    eq(
+      r.body.range,
+      payrollPeriodRange(PAYABLE),
+      "named by the payable month's own days"
+    );
   });
 
   await check("GET /admin/payroll lists the people who are being paid", async () => {
@@ -803,7 +915,7 @@ const PAID_LEDGER_REASON = "Salary 2026-11 - worker1";
     eq(row.BaseSalary, 1500);
   });
 
-  await check("the base salary is saved and frozen into the open month", async () => {
+  await check("a raise applies to the month being worked and never rewrites the month being paid", async () => {
     resetFixtures();
     const bad = await call("patch", "/admin/payroll/employees/:id", {
       params: { id: "1" },
@@ -820,21 +932,26 @@ const PAID_LEDGER_REASON = "Salary 2026-11 - worker1";
     const snapshot = periods.find(
       (row) => Number(row.EmployeeId) === 1 && row.Period === CURRENT
     );
-    ok(snapshot, "the current month gets a snapshot");
+    ok(snapshot, "the month being worked gets a snapshot");
     eq(snapshot.BaseSalary, 2200, "with the new figure");
-    // The month that is over keeps its own figure.
-    periods.push({ EmployeeId: 1, Period: PREVIOUS, BaseSalary: 1900 });
-    const asked = await call("get", "/admin/payroll", { query: { period: PREVIOUS } });
+    // The month being PAID now (a month back) keeps the salary it had before
+    // the raise: the snapshot is frozen at the old figure if it had none yet.
+    const paid = periods.find(
+      (row) => Number(row.EmployeeId) === 1 && row.Period === PAYABLE
+    );
+    ok(paid, "the month being paid is frozen too");
+    eq(paid.BaseSalary, 2000, "at the salary it was worked at, not the raise");
+    const asked = await call("get", "/admin/payroll", { query: { period: PAYABLE } });
     eq(
       asked.body.employees.find((e) => e.name === "worker1").base,
-      1900,
-      "the earlier month keeps 1900"
+      2000,
+      "the month being paid keeps 2000"
     );
     const now = await call("get", "/admin/payroll", { query: { period: CURRENT } });
     eq(
       now.body.employees.find((e) => e.name === "worker1").base,
       2200,
-      "the open month follows the raise"
+      "the month being worked follows the raise"
     );
   });
 
@@ -923,10 +1040,9 @@ const PAID_LEDGER_REASON = "Salary 2026-11 - worker1";
 
   await check("the history lists every month, newest first", async () => {
     resetFixtures();
-    // A month that is over, with a mistake of its own. It must not be the month
-    // the fixtures use ("2026-11"): between the 1st and the end of December that
-    // IS the previous month, and the two would merge into one block.
-    const OLDER = PREVIOUS === "2026-11" ? "2026-10" : PREVIOUS;
+    // A month that is long over, with a mistake of its own (picked far enough
+    // back that it can never be the month being paid now).
+    const OLDER = "2025-05";
     periods.push({ EmployeeId: 1, Period: OLDER, BaseSalary: 1900 });
     mistakes.push({
       id: 90,
@@ -943,7 +1059,7 @@ const PAID_LEDGER_REASON = "Salary 2026-11 - worker1";
     });
     eq(r.statusCode, 200, "status");
     const months = r.body.months;
-    eq(months[0].period, CURRENT, "the open month comes first");
+    eq(months[0].period, PAYABLE, "the month being paid now comes first");
     eq(months[0].current, true, "and is marked");
     const november = months.find((month) => month.period === "2026-11");
     ok(november, "the month with mistakes is there");
@@ -1089,15 +1205,20 @@ const PAID_LEDGER_REASON = "Salary 2026-11 - worker1";
     ok(own.body.period, "the month is still named");
   });
 
-  await check("the worker's month defaults to the one running now", async () => {
+  await check("the worker's month defaults to the one being paid now - a month back", async () => {
     resetFixtures();
     payroll[0].BaseSalary = 2100;
     const own = await call("get", "/payroll/me", {
       user: { username: "worker1", role: 2 },
     });
-    eq(own.body.currentPeriod, CURRENT, "the server's own month");
-    eq(own.body.period, CURRENT, "which is what is shown");
-    eq(own.body.employee.base, 2100, "the live base salary of an open month");
+    eq(own.body.currentPeriod, PAYABLE, "the salary month being paid now");
+    eq(own.body.period, PAYABLE, "which is what is shown");
+    // The month being worked now is the one that follows the live base salary.
+    const working = await call("get", "/payroll/me", {
+      query: { period: CURRENT },
+      user: { username: "worker1", role: 2 },
+    });
+    eq(working.body.employee.base, 2100, "the live base salary of the month being worked");
     // A mistake of somebody else in the same month never reaches the worker.
     mistakes.push({
       id: 90,
@@ -1110,6 +1231,7 @@ const PAID_LEDGER_REASON = "Salary 2026-11 - worker1";
       Deleted: 0,
     });
     const again = await call("get", "/payroll/me", {
+      query: { period: CURRENT },
       user: { username: "worker1", role: 2 },
     });
     ok(
@@ -1566,7 +1688,7 @@ const PAID_LEDGER_REASON = "Salary 2026-11 - worker1";
 
     const badMethod = await pay({ method: "card" });
     eq(badMethod.statusCode, 400, "an unknown method is refused");
-    eq(badMethod.body.error, "method must be 'cash' or 'bank'");
+    eq(badMethod.body.error, "method must be 'cash', 'broker' or 'bank'");
 
     const zero = await pay({ amount: 0 });
     eq(zero.statusCode, 400, "a zero part is no payment");
@@ -1590,6 +1712,174 @@ const PAID_LEDGER_REASON = "Salary 2026-11 - worker1";
     eq(fromBank.statusCode, 201, "an empty drawer does not block the bank");
     eq(cashBalances[cashKey("Varna", "EUR")], 0, "the drawer stays empty");
     eq(payments.filter((p) => !p.Deleted).length, 2, "the bank part is kept");
+  });
+
+  await check("a salary paid from Cash from Brokers leaves the drawer alone and lowers the pool", async () => {
+    resetFixtures();
+    eq(
+      await CASH.getLiveBrokerCash(fakeDb, "Varna"),
+      { EUR: 4000, TRY: 40000 },
+      "the branch's Cash from Brokers before the payment"
+    );
+    const r = await call("post", "/admin/payroll/employees/:id/payments", {
+      params: { id: "1" },
+      body: {
+        period: "2026-11",
+        branch: "Varna",
+        currency: "EUR",
+        method: "broker",
+        date: YESTERDAY,
+        time: "18:30",
+      },
+    });
+    eq(r.statusCode, 201, "created");
+    eq(r.body.payment.method, "broker", "the payment says where the money came from");
+    eq(r.body.payment.amount, 1770, "the whole month");
+    eq(cashBalances[cashKey("Varna", "EUR")], 5000, "the EUR office drawer is untouched");
+    eq(cashBalances[cashKey("Varna", "TRY")], 50000, "and so is the TRY one");
+    eq(totalCashTransactions.length, 0, "no Total cash row was written");
+
+    const expense = cashTransactions.find(
+      (tx) => tx.id === r.body.payment.cashTransactionId
+    );
+    ok(expense, "the expense row exists");
+    eq(expense.Type, "reduce", "it is a reduction");
+    eq(expense.Pool, "broker", "tagged as Cash from Brokers money");
+    eq(expense.Amount, 1770, "of the whole net");
+    eq(expense.Branch, "Varna");
+    eq(expense.Username, "admin1");
+    eq(expense.CreatedAt, PAID_AT, "booked at the moment it was given");
+    eq(
+      expense.Reason,
+      `${PAID_LEDGER_REASON} (cash from brokers)`,
+      "the reason names the month, the person and the pool"
+    );
+
+    // THIS is the point: the expenses see money the branch spent, the office
+    // drawer does not move, and Cash from Brokers drops by the salary.
+    const split = CASH.splitExpences(cashTransactions);
+    eq(split.totalExpences, { EUR: 1770, TRY: 0 }, "counted as an expense");
+    eq(split.expences.map((row) => row.id), [expense.id], "and listed as one");
+    eq(
+      await CASH.getLiveBrokerCash(fakeDb, "Varna"),
+      { EUR: 2230, TRY: 40000 },
+      "the Cash from Brokers pool paid it"
+    );
+
+    const list = await call("get", "/admin/payroll", { query: { period: "2026-11" } });
+    const worker = list.body.employees.find((e) => e.id === 1);
+    eq(worker.payments[0].method, "broker", "the list says it came from Cash from Brokers");
+    eq(worker.paid, 1770);
+    eq(worker.remaining, 0);
+  });
+
+  await check("a salary from Cash from Brokers cannot take more than the pool holds", async () => {
+    resetFixtures();
+    // 500 EUR of broker money: not enough for the 1770 net.
+    brokerTopUps = brokerTopUps.map((row) =>
+      row.Currency === "EUR" ? { ...row, Amount: 500 } : row
+    );
+    const r = await call("post", "/admin/payroll/employees/:id/payments", {
+      params: { id: "1" },
+      body: {
+        period: "2026-11",
+        branch: "Varna",
+        currency: "EUR",
+        method: "broker",
+      },
+    });
+    eq(r.statusCode, 400, "the pool cannot fund the expense");
+    eq(
+      r.body.error,
+      "insufficient cash from brokers for this salary payment",
+      "the pool's own limit is enforced"
+    );
+    eq(payments.length, 0, "no payment was written");
+    eq(cashTransactions.length, 0, "and no expense either");
+    eq(cashBalances[cashKey("Varna", "EUR")], 5000, "the office drawer never moved");
+    eq(
+      await CASH.getLiveBrokerCash(fakeDb, "Varna"),
+      { EUR: 500, TRY: 40000 },
+      "and the pool is intact"
+    );
+  });
+
+  await check("undoing a payment from Cash from Brokers puts the money back into the pool", async () => {
+    resetFixtures();
+    const paid = await call("post", "/admin/payroll/employees/:id/payments", {
+      params: { id: "1" },
+      body: {
+        period: "2026-11",
+        branch: "Varna",
+        currency: "EUR",
+        method: "broker",
+      },
+    });
+    eq(paid.statusCode, 201, "paid from the pool");
+    const undone = await call(
+      "delete",
+      "/admin/payroll/employees/:id/payments/:paymentId",
+      {
+        params: { id: "1", paymentId: String(paid.body.payment.id) },
+        body: { CreatedAt: "2026-11-26 10:00:00" },
+      }
+    );
+    eq(undone.statusCode, 200, "undone");
+    const tx = cashTransactions.find(
+      (t) => t.id === paid.body.payment.cashTransactionId
+    );
+    eq(tx.Deleted, 1, "its expense row is soft-deleted");
+    eq(cashBalances[cashKey("Varna", "EUR")], 5000, "the office drawer never changed");
+    ok(
+      !totalCashTransactions.some((row) =>
+        String(row.Reason).startsWith("Delete of salary payment")
+      ),
+      "and no Total cash reversal was written"
+    );
+    eq(
+      await CASH.getLiveBrokerCash(fakeDb, "Varna"),
+      { EUR: 4000, TRY: 40000 },
+      "the money is back in Cash from Brokers"
+    );
+    eq(
+      CASH.splitExpences(cashTransactions.filter((row) => !row.Deleted))
+        .totalExpences,
+      { EUR: 0, TRY: 0 },
+      "it no longer counts as an expense"
+    );
+  });
+
+  await check("a part can be paid from Cash from Brokers and the rest from the office drawer", async () => {
+    resetFixtures();
+    const pay = (body) =>
+      call("post", "/admin/payroll/employees/:id/payments", {
+        params: { id: "1" },
+        body: Object.assign(
+          { period: "2026-11", branch: "Varna", currency: "EUR" },
+          body
+        ),
+      });
+
+    const part = await pay({ method: "broker", amount: 500 });
+    eq(part.statusCode, 201, "a part from Cash from Brokers");
+    eq(part.body.remaining, 1270, "the rest is owed");
+    eq(
+      await CASH.getLiveBrokerCash(fakeDb, "Varna"),
+      { EUR: 3500, TRY: 40000 },
+      "the pool paid its part"
+    );
+    eq(cashBalances[cashKey("Varna", "EUR")], 5000, "no office drawer moved");
+
+    const rest = await pay({ method: "cash" });
+    eq(rest.statusCode, 201, "the rest from the office drawer");
+    eq(rest.body.payment.amount, 1270, "the whole rest");
+    eq(rest.body.remaining, 0, "nothing is left");
+    eq(cashBalances[cashKey("Varna", "EUR")], 3730, "the drawer paid only its part");
+    eq(
+      CASH.splitExpences(cashTransactions).totalExpences,
+      { EUR: 1770, TRY: 0 },
+      "both parts are expenses of their days"
+    );
   });
 
   await check("the history and the worker see the confirmed payment", async () => {

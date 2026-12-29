@@ -40,6 +40,7 @@ import {
 } from "./scans.js";
 import { analyzeScan, orientScan, flipPlan } from "./scanOrient.js";
 import { panelCrops } from "./scanSplit.js";
+import { decodeScanImage } from "./scanImage.js";
 import {
   analyzeLeftPanel,
   analyzeRightPanel,
@@ -2851,19 +2852,56 @@ const AutonomousSettingsSnapshot = () => ({
 });
 
 const AutonomousCredentialsSnapshot = () => {
-  const pair = autonomousCredentials ? autonomousCredentials.get() : null;
+  const accounts = autonomousCredentials ? autonomousCredentials.list() : [];
+  const active = autonomousCredentials
+    ? autonomousCredentials.activeUsername()
+    : "";
   return {
-    saved: Boolean(pair),
-    username: pair ? pair.username : "",
+    saved: accounts.length > 0,
+    username: active,
+    accounts,
+    active,
     rejected: autonomousLoginRejected === true,
   };
 };
 
-// The pair the Bulins portal signs in with on the kiosk (or null).
+// The pair the Bulins portal signs in with on the kiosk (the ACTIVE saved
+// login), or null when nothing is saved.
 const AutonomousCredentialPair = () => {
   const pair = autonomousCredentials ? autonomousCredentials.get() : null;
   return pair ? { username: pair.username, password: pair.password } : null;
 };
+
+// The portal's stored session (persist:bulins) belongs to whichever login signed
+// in last. When the kiosk's saved logins change (a new one saved, another one
+// chosen, one deleted) it is dropped so the next visit really signs in with the
+// login the kiosk now uses instead of riding the old account's session.
+function ForgetAutonomousPortalSession() {
+  try {
+    if (bulins && typeof bulins.removeAuthCookies === "function") {
+      void bulins.removeAuthCookies();
+    }
+  } catch (err) {}
+}
+
+// The portal refused the kiosk's active saved login: move on to the next saved
+// login (the list wraps), so the kiosk keeps signing in by itself and the admin
+// is never asked for a manual login while a login is saved. Returns the newly
+// chosen username, or "" when there is only one saved login (it is kept and
+// simply tried again on the next visit).
+function AutonomousNextCredential() {
+  if (!autonomousCredentials) return "";
+  const accounts = autonomousCredentials.list();
+  if (accounts.length < 2) return "";
+  const active = String(autonomousCredentials.activeUsername() || "").toLowerCase();
+  const index = accounts.findIndex(
+    (name) => String(name || "").toLowerCase() === active
+  );
+  const next = accounts[(index + 1) % accounts.length];
+  if (!next || String(next).toLowerCase() === active) return "";
+  if (!autonomousCredentials.select(next)) return "";
+  return next;
+}
 
 const PersistAutonomousSettings = () => {
   autonomousSettings = saveAutonomousSettings(
@@ -3292,32 +3330,58 @@ const SetupAutonomous = () => {
 
   ipcMain.handle("AutonomousGetSettings", () => AutonomousSettingsSnapshot());
   ipcMain.handle("AutonomousCredentialsStatus", () => AutonomousCredentialsSnapshot());
-  // The kiosk's login screen (and the Settings tab) save the Bulins login here.
+  // The kiosk's login screen and the Settings tab save a Bulins login here: a
+  // new account is added to the list and becomes the one the kiosk signs in
+  // with; a username already saved has its password replaced.
   ipcMain.handle("AutonomousCredentialsSave", (event, username, password) => {
     if (!autonomousCredentials) return { ok: false, error: "Unavailable." };
     if (!autonomousCredentials.save(username, password)) {
       return { ok: false, error: "Could not save the login." };
     }
     autonomousLoginRejected = false;
+    ForgetAutonomousPortalSession();
     const state = AutonomousCredentialsSnapshot();
     BroadcastToWindows("AutonomousCredentialsChanged", state);
-    console.log("[Autonomous] kiosk Bulins login saved.");
+    console.log(
+      `[Autonomous] kiosk Bulins login saved (${state.accounts.length} saved, using ${state.username}).`
+    );
     return { ok: true, ...state };
   });
-  // The Settings tab's delete button: the kiosk asks for the login again.
-  ipcMain.handle("AutonomousCredentialsDelete", () => {
-    if (autonomousCredentials) autonomousCredentials.clear();
+  // Choose which of the saved logins the kiosk signs in with.
+  ipcMain.handle("AutonomousCredentialsSelect", (event, username) => {
+    if (!autonomousCredentials) return { ok: false, error: "Unavailable." };
+    if (!autonomousCredentials.select(username)) {
+      return { ok: false, error: "Unknown login.", ...AutonomousCredentialsSnapshot() };
+    }
     autonomousLoginRejected = false;
-    // Forget the portal's own session cookies too, so the deleted login really
-    // has to be entered again on the kiosk's next visit.
-    try {
-      if (bulins && typeof bulins.removeAuthCookies === "function") {
-        void bulins.removeAuthCookies();
-      }
-    } catch (err) {}
+    ForgetAutonomousPortalSession();
     const state = AutonomousCredentialsSnapshot();
     BroadcastToWindows("AutonomousCredentialsChanged", state);
-    console.log("[Autonomous] kiosk Bulins login deleted.");
+    console.log(`[Autonomous] kiosk Bulins login chosen: ${state.username}.`);
+    return { ok: true, ...state };
+  });
+  // Delete one saved login (the Settings tab's button passes the chosen one; no
+  // username deletes the active login). The kiosk only asks for a login again
+  // when the LAST one is gone.
+  ipcMain.handle("AutonomousCredentialsDelete", (event, username) => {
+    if (autonomousCredentials) {
+      const wanted = username == null ? "" : String(username);
+      if (wanted) {
+        autonomousCredentials.remove(wanted);
+      } else {
+        const active = autonomousCredentials.activeUsername();
+        if (active) autonomousCredentials.remove(active);
+      }
+    }
+    autonomousLoginRejected = false;
+    // Forget the portal's own session cookies too, so the deleted login (or the
+    // one that took over) really signs in on the kiosk's next visit.
+    ForgetAutonomousPortalSession();
+    const state = AutonomousCredentialsSnapshot();
+    BroadcastToWindows("AutonomousCredentialsChanged", state);
+    console.log(
+      `[Autonomous] kiosk Bulins login deleted (${state.accounts.length} left).`
+    );
     return { ok: true, ...state };
   });
   ipcMain.handle("AutonomousDisplays", () => AutonomousDisplayList());
@@ -3753,8 +3817,17 @@ const PENDING_SCAN_TTL_MS = 2 * 60 * 60 * 1000;
 let pendingScans = [];
 let scanLifecycle = null;
 
-function ScanForDashboard({ id, file, fields, suspicious, translations, conflicts, unreadable }) {
-  return { id, file, fields, suspicious, translations, conflicts, unreadable };
+function ScanForDashboard({ id, file, fields, suspicious, translations, conflicts, unreadable, warnings }) {
+  return {
+    id,
+    file,
+    fields,
+    suspicious,
+    translations,
+    conflicts,
+    unreadable,
+    warnings: Array.isArray(warnings) ? warnings : [],
+  };
 }
 
 function RetireScan(id) {
@@ -3929,7 +4002,25 @@ async function OpenScanWindow(file, name, picture = "", scanId) {
         LogScan(`"${name || filename}" is too big for the side window.`);
         return { ok: false, error: "The scan is too big to preview." };
       }
-      base64 = (await fs.promises.readFile(target)).toString("base64");
+      const ext = path.extname(target).toLowerCase();
+      if (ext !== ".jpg" && ext !== ".jpeg" && ext !== ".png") {
+        // The viewer runs in Electron/Chromium: show a supported JPEG even
+        // when the scanner saved BMP or TIFF and no straightened crop exists.
+        try {
+          base64 = await ScanImageAsJpegBase64(target);
+          mimeType = "image/jpeg";
+          shownName = `${filename.replace(/\.[^.]+$/, "")}.jpg`;
+        } catch (err) {
+          LogScan(
+            `"${name || filename}" could not be converted for the side window: ${String(
+              (err && err.message) || err
+            )}`
+          );
+          base64 = (await fs.promises.readFile(target)).toString("base64");
+        }
+      } else {
+        base64 = (await fs.promises.readFile(target)).toString("base64");
+      }
     }
     const result = await ShowAttachmentWindow({
       filename: shownName,
@@ -3978,7 +4069,7 @@ function ForgetScanWindows() {
  * the form fallback asks for it directly through ScansShowWindow. Returns the
  * window result, or `{ ok: true }` when the scan's window was already opened.
  */
-function OpenScanWindowForVisit(source) {
+async function OpenScanWindowForVisit(source) {
   const scan = source && typeof source === "object" ? source : {};
   const scanId = String(scan.scanId || scan.id || "");
   if (!scanId) return Promise.resolve({ ok: false });
@@ -3998,10 +4089,12 @@ function OpenScanWindowForVisit(source) {
   // second stored copy of the certificate. Rebuild the same colour preview.
   if (!entry.picture && entry.previewPlan) {
     try {
-      const original = nativeImage.createFromPath(file);
-      const pixels = { ...original.getSize(), data: original.toBitmap() };
+      const original = await decodeScanImage(file, nativeImage);
+      const pixels = { width: original.width, height: original.height, data: original.data };
       entry.picture = ScanPreview(pixels, entry.previewPlan);
-    } catch { /* the original is still available */ }
+    } catch (err) {
+      LogScan(`"${entry.name || path.basename(file)}" scan preview could not be rebuilt: ${String((err && err.message) || err)}`);
+    }
   }
   return OpenScanWindow(file, entry.name || path.basename(file), entry.picture || "", scanId).then((result) => {
     // A window that failed to open leaves no mark behind: the next call can
@@ -4037,12 +4130,10 @@ async function PrintAutonomousScan(context) {
   // from the scan file.
   if (!picture && entry.previewPlan) {
     try {
-      const original = nativeImage.createFromPath(entry.file);
-      if (!original.isEmpty()) {
-        const pixels = { ...original.getSize(), data: original.toBitmap() };
-        picture = ScanPreview(pixels, entry.previewPlan);
-        entry.picture = picture;
-      }
+      const original = await decodeScanImage(entry.file, nativeImage);
+      const pixels = { width: original.width, height: original.height, data: original.data };
+      picture = ScanPreview(pixels, entry.previewPlan);
+      entry.picture = picture;
     } catch (err) {
       LogScan(`"${entry.name || scanId}" scanned copy could not be rebuilt: ${String((err && err.message) || err)}`);
     }
@@ -4053,8 +4144,13 @@ async function PrintAutonomousScan(context) {
     const ext = path.extname(String(entry.file || "")).toLowerCase();
     if (SCAN_PICTURE_EXTENSIONS.has(ext)) {
       try {
-        picture = (await fs.promises.readFile(entry.file)).toString("base64");
-        mimeType = ScanFileMimeType(entry.file);
+        if (ext !== ".jpg" && ext !== ".jpeg" && ext !== ".png") {
+          picture = await ScanImageAsJpegBase64(entry.file);
+          mimeType = "image/jpeg";
+        } else {
+          picture = (await fs.promises.readFile(entry.file)).toString("base64");
+          mimeType = ScanFileMimeType(entry.file);
+        }
       } catch (err) {
         LogScan(`"${entry.name || scanId}" scanned copy could not be read: ${String((err && err.message) || err)}`);
       }
@@ -4085,7 +4181,10 @@ async function PrintAutonomousScan(context) {
 // (jsQR, or the code's dark block). When neither can be read, the OCR engine
 // itself decides: it reads the certificate's printed words in the page that is
 // the right way up and only gibberish in the one turned over.
-const SCAN_PICTURE_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".bmp"]);
+// Every picture format the scans folder accepts is decoded into pixels before
+// it is read; BMP and TIFF are converted to PNG in memory because Electron's
+// nativeImage only opens PNG and JPEG (see src/scanImage.js).
+const SCAN_PICTURE_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"]);
 
 // The certificate's panels are read in ONE pass: a 5x upscaled greyscale copy
 // with the levels stretched (the best single pass in docs/scan-fields.md). The
@@ -4204,17 +4303,56 @@ function ScanPreview(image, plan) {
   }).toJPEG(92).toString("base64");
 }
 
+// A supported JPEG preview of a scan the native decoder cannot open directly
+// (BMP/TIFF): the viewer and the silent kiosk print both need supported bytes.
+async function ScanImageAsJpegBase64(file) {
+  const decoded = await decodeScanImage(file, nativeImage);
+  return nativeImage
+    .createFromBitmap(Buffer.from(decoded.data), {
+      width: decoded.width,
+      height: decoded.height,
+    })
+    .toJPEG(92)
+    .toString("base64");
+}
+
 // Leave unsupported documents to the original full-page OCR reader.
 async function PrepareScanPicture(file) {
+  const name = path.basename(String(file || ""));
   let fallback = null;
   try {
     if (!SCAN_PICTURE_EXTENSIONS.has(path.extname(String(file || "")).toLowerCase())) {
       return null;
     }
-    const picture = nativeImage.createFromPath(file);
-    if (picture.isEmpty()) return null;
-    const size = picture.getSize();
-    const image = { width: size.width, height: size.height, data: picture.toBitmap() };
+    let decoded;
+    try {
+      decoded = await decodeScanImage(file, nativeImage);
+    } catch (err) {
+      const reason = String((err && err.message) || err);
+      LogScan(`"${name}" image decoding failed: ${reason}`);
+      return {
+        warnings: [
+          {
+            code: "image-decode",
+            message: `The scan image could not be decoded: ${reason}`,
+            detail: reason,
+          },
+        ],
+      };
+    }
+    if (decoded.frames > 1) {
+      const reason = `The picture has ${decoded.frames} pages; automatic straightening only handles single-page scans.`;
+      LogScan(`"${name}" was not straightened: ${reason}`);
+      return {
+        warnings: [{ code: "multi-page-image", message: reason, detail: reason }],
+      };
+    }
+    if (decoded.converted) {
+      LogScan(
+        `"${name}" ${String(decoded.sourceFormat || "unknown").toUpperCase()} image decoded to PNG in memory.`
+      );
+    }
+    const image = { width: decoded.width, height: decoded.height, data: decoded.data };
     const plan = analyzeScan(image);
     if (!plan.ok) return null;
 
@@ -4241,7 +4379,6 @@ async function PrepareScanPicture(file) {
     let bytes = encode(fixed);
     fallback = () => ({ image: bytes, base64: preview(), previewPlan: previewPlan() });
     let orientation = plan.qr.method;
-    const name = path.basename(String(file || ""));
 
     // The two panels the certificate is printed in: outer blue border cut off
     // and the whole spine band dropped (src/scanSplit.js panelCrops). A picture
@@ -4411,12 +4548,19 @@ async function PrepareScanPicture(file) {
       },
     };
   } catch (err) {
-    LogScan(
-      `"${path.basename(String(file || ""))}" could not be straightened: ${String(
-        (err && err.message) || err
-      )}`
-    );
-    return fallback ? fallback() : null;
+    const reason = String((err && err.message) || err);
+    LogScan(`"${name}" could not be straightened: ${reason}`);
+    const warning = {
+      code: "scan-preprocess-failed",
+      message: `The scan could not be prepared for reading: ${reason}`,
+      detail: reason,
+    };
+    if (fallback) {
+      const result = fallback();
+      result.warnings = [...(Array.isArray(result.warnings) ? result.warnings : []), warning];
+      return result;
+    }
+    return { warnings: [warning] };
   }
 }
 
@@ -4575,6 +4719,13 @@ const SetupScans = () => {
             `"${scan.name}" straightened: ${scan.oriented.angle} degrees, ${scan.oriented.width}x${scan.oriented.height} (${scan.oriented.orientation}).`
           );
         }
+        for (const warning of Array.isArray(scan.warnings) ? scan.warnings : []) {
+          const text =
+            warning && typeof warning === "object"
+              ? warning.message || warning.code
+              : String(warning || "");
+          if (text) LogScan(`"${scan.name}" warning: ${text}`);
+        }
         // The form may open first; the scan window is created after it, so the
         // paper stays visible beside the portal. The window waits for its
         // visit: OpenScanWindowForVisit creates it when the dashboard opens
@@ -4606,6 +4757,7 @@ const SetupScans = () => {
           oriented: info.oriented || null,
           picture: info.picture || "",
           previewPlan: info.previewPlan,
+          warnings: Array.isArray(info.warnings) ? info.warnings : [],
           id: scanIdentity(info.file, info.signature),
           signature: info.signature,
           at: Date.now(),
@@ -4619,6 +4771,13 @@ const SetupScans = () => {
         pendingScans.push(entry);
         TrimPendingScans();
         LogScan(`"${entry.name}" could not be read: ${entry.error}`);
+        for (const warning of entry.warnings) {
+          const text =
+            warning && typeof warning === "object"
+              ? warning.message || warning.code
+              : String(warning || "");
+          if (text) LogScan(`"${entry.name}" warning: ${text}`);
+        }
         const kiosk = ActiveAutonomousWindow();
         if (kiosk) kiosk.webContents.send("ScanCaptured", ScanForDashboard(entry));
         else if (win && !win.isDestroyed()) win.webContents.send("ScanCaptured", ScanForDashboard(entry));
@@ -4883,16 +5042,33 @@ const SetupBulins = () => {
           `autonomous visit closed: reason=${context.reason || "?"} completed=${context.completed === true} issued=${context.issued === true}.`
         );
         if (context.reason === "login-failed") {
-          // The portal refused the saved kiosk login: the kiosk shows its login
-          // screen again so the admin can enter it anew. The saved pair is not
-          // deleted here - only the Settings button deletes it.
+          // The portal refused the kiosk's saved login. Nobody is asked to type
+          // one while a login is saved: the next saved login (when there is more
+          // than one) takes over, so the following visit signs in by itself.
+          // The saved pair is never deleted here - only the Settings tab does.
           autonomousLoginRejected = true;
+          const next = AutonomousNextCredential();
+          if (next) {
+            ForgetAutonomousPortalSession();
+            LogScan(`kiosk Bulins login refused; switching to the saved login "${next}".`);
+            console.log(`[Autonomous] kiosk Bulins login refused; switched to ${next}.`);
+          }
           BroadcastToWindows(
             "AutonomousCredentialsChanged",
             AutonomousCredentialsSnapshot()
           );
         } else if (context.completed === true) {
           autonomousLoginRejected = false;
+        } else if (
+          context.reason === "login-required" &&
+          AutonomousCredentialsSnapshot().saved === false
+        ) {
+          // The login page opened with no saved login at all: the kiosk asks
+          // for one on its own screen.
+          BroadcastToWindows(
+            "AutonomousCredentialsChanged",
+            AutonomousCredentialsSnapshot()
+          );
         }
         // A visit that ended without issuing hands its scan back to the waiting
         // queue (the kiosk's idle poll or the worker's normal walk-in takes it).
@@ -6792,5 +6968,3 @@ app.on("before-quit", () => {
   CloseEmailInfoWindow();
   CloseAttachmentWindows();
 });
-
-

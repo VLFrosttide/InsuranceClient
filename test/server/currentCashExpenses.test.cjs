@@ -207,6 +207,36 @@ const row = (id, type, amount, currency, reason, recipient = null) => ({
     ok(!CC.isBankExpense(undefined), "and a row from before the column existed is too");
   });
 
+  check("a salary paid from Cash from Brokers is an expense that never touched the drawer", () => {
+    // The ledger row of a salary paid out of Cash from Brokers: a reduction with
+    // Pool = 'broker' (Type 'reduce').
+    const brokerRow = {
+      ...row(2, "reduce", 1770, "EUR", "Salary 2026-11 - worker1 (cash from brokers)"),
+      Pool: "broker",
+    };
+    const split = CC.splitExpences([
+      row(1, "reduce", 20, "TRY", "Supplies"),
+      brokerRow,
+    ]);
+    eq(
+      split.expences.map((r) => r.id),
+      [1, 2],
+      "it counts as money the branch spent"
+    );
+    eq(
+      split.totalExpences,
+      { EUR: 1770, TRY: 20 },
+      "and lands in the total of its own currency"
+    );
+    ok(CC.isBrokerCashExpense("broker", "reduce"), "the pool expense is recognised");
+    ok(CC.isBrokerCashExpense(" BROKER ", " REDUCE "), "with spaces and capitals too");
+    ok(!CC.isBrokerCashExpense("broker", "handover"), "a broker hand-over is not an expense");
+    ok(!CC.isBrokerCashExpense("bank", "reduce"), "and a bank expense is another pool");
+    ok(!CC.isBrokerCashExpense("drawer", "reduce"), "nor is a drawer expense");
+    ok(CC.isBrokerCashPool("broker"), "the pool itself is recognised on its own");
+    ok(!CC.isBrokerCashPool("bank"), "a bank row is not the broker pool");
+  });
+
   check("the expenses total is per currency", () => {
     const split = CC.splitExpences([
       row(1, "reduce", 20, "TRY", "Supplies"),
@@ -240,6 +270,12 @@ const row = (id, type, amount, currency, reason, recipient = null) => ({
     row(4, "reduce", 10, "EUR", "Delete 654321"),
     row(5, "reduce", 5.55, "EUR", "Rent"),
     row(6, "handover", 40, "EUR", "Runner to the safe", "Ivan"),
+    // A salary paid out of Cash from Brokers: an expense of the day, but not a
+    // movement of the drawer.
+    {
+      ...row(7, "reduce", 1770, "EUR", "Salary 2026-11 - worker1 (cash from brokers)"),
+      Pool: "broker",
+    },
   ];
 
   // Only the statements GET /currentcash issues are understood; anything else is
@@ -326,10 +362,14 @@ const row = (id, type, amount, currency, reason, recipient = null) => ({
     eq(res.code, 200, "status");
     eq(
       res.body.expences.map((r) => r.id),
-      [2, 5],
-      "the manual reductions only"
+      [2, 5, 7],
+      "the manual reductions only, including the salary paid from Cash from Brokers"
     );
-    eq(res.body.totalExpences, { EUR: 5.55, TRY: 20 }, "total per currency");
+    eq(
+      res.body.totalExpences,
+      { EUR: 1775.55, TRY: 20 },
+      "total per currency"
+    );
   });
 
   await checkAsync("policy movements are not drawer transactions", async () => {
@@ -340,7 +380,9 @@ const row = (id, type, amount, currency, reason, recipient = null) => ({
     });
     // The annulment and the deletion are bookkeeping of their policy (read live
     // from `insurance`), so only the manual movements and the hand-over are
-    // listed - an edit never leaves a transaction behind either.
+    // listed - an edit never leaves a transaction behind either. The salary paid
+    // from Cash from Brokers (row 7) never touched the drawer, so it is not one
+    // of its transactions (it is an expense of the day, see above).
     eq(
       res.body.transactions.map((r) => r.id),
       [2, 3, 5, 6],

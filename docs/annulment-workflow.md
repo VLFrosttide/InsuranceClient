@@ -47,6 +47,14 @@ rule lives; the cash sums (`Requests/CurrentCash.js`, `Requests/Reports.js`) and
 the client (`policyLedgerAmount`, the refund previews in `WorkPage.js`) mirror
 it.
 
+The broker's bill follows the same rule: an annulled policy is shown at its tax
+(`AnnulFee`) only when the broker is at fault; an employee-fault or no-fault
+annulment is **0** on the bill (line, breakdown, Excel and email) because the
+broker was refunded the whole price - `db/brokerBills.js` (`policyAmount`,
+`refundAmount`) mirrors the balance's `AnnulReason = 'broker'` rule, and a
+policy annulled after its period was billed is corrected by the whole price for
+an employee-fault / no-fault annulment.
+
 ## Endpoints
 
 | Route | Who | What |
@@ -83,7 +91,9 @@ this is the ONLY place the money is collected:
   waited into another salary month is still paid from the month the annulment
   happened in, never from the month the policy was sold in or the month the
   employee asked in (a salary month is the calendar month: 1st -> its last day,
-  `Requests/Payroll.js` owns the rule);
+  `Requests/Payroll.js` owns the rule). Salaries are paid a **month back** - in
+  December the November salary is paid - so a tax dated in December is docked
+  from the December salary, which is paid in January;
 * the payroll row is created on the spot when the payroll was never opened since
   the account was made (`Requests/Payroll.js` does the same);
 * a test account, a suspended or deleted one, or a non-worker account is skipped

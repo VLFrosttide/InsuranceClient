@@ -205,6 +205,10 @@ check("the Cash from brokers list shows a hand-over as money out", () => {
     ),
     "a hand-over row carries the amber hand-over tint"
   );
+  ok(
+    /=== "reduce"[\s\S]{0,60}\? "reduce"/.test(table),
+    "a salary paid out of the pool carries the expense tint"
+  );
 });
 
 check("the combined ledger labels a broker-cash hand-over", () => {
@@ -219,6 +223,11 @@ check("the combined ledger labels a broker-cash hand-over", () => {
     "the return label"
   );
   eq(
+    CTX.transactionTypeLabel({ Type: "broker_cash_expense" }),
+    "expense",
+    "an expense paid out of the pool is labelled as an expense"
+  );
+  eq(
     CTX.transactionRowClass({ Type: "broker_cash_handover", Amount: 40 }),
     "row-handover",
     "amber, like every hand-over"
@@ -228,16 +237,32 @@ check("the combined ledger labels a broker-cash hand-over", () => {
     "row-increase",
     "money back in is green"
   );
+  eq(
+    CTX.transactionRowClass({ Type: "broker_cash_expense", Amount: -40 }),
+    "row-reduce",
+    "money out of the pool is red, and never mistaken for money in"
+  );
+  eq(
+    CTX.transactionRowClass({ Type: "broker_cash_expense", Amount: -1770 }),
+    "row-reduce row-large-reduce",
+    "a big salary is tinted stronger, by its size whatever the sign"
+  );
   const rows = CTX.combinedCashTransactions({
     brokerCashTransactions: [
       { id: 1, Type: "increase", Amount: 100 },
       { id: 2, Type: "handover", Amount: -40 },
       { id: 3, Type: "handover_return", Amount: 10 },
+      { id: 4, Type: "reduce", Amount: -1770 },
     ],
   });
   eq(
     rows.map((r) => r.Type).sort(),
-    ["broker_cash_handover", "broker_cash_handover_return", "broker_increase"],
+    [
+      "broker_cash_expense",
+      "broker_cash_handover",
+      "broker_cash_handover_return",
+      "broker_increase",
+    ],
     "the server's own type decides how each pool row is shown"
   );
 });

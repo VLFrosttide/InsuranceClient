@@ -18,6 +18,11 @@
 // starts with an empty list. The key is "YYYY-MM" (e.g. "2026-11" covers
 // 01.11.2026 - 30.11.2026).
 //
+// SALARIES ARE PAID A MONTH BACK: in December the November salary is paid, in
+// January the December one. salaryPaidPeriodKey() is the month paid on a day;
+// the server owns the rule (Requests/Payroll.js), this mirrors it so the screen
+// opens on the month being paid at once.
+//
 // Dates are plain "YYYY-MM-DD" strings, stepped with UTC arithmetic so a
 // daylight-saving change can never move a day or a month.
 
@@ -75,6 +80,14 @@ function salaryMonthShift(periodKey, direction) {
     Date.UTC(Number(m[1]), Number(m[2]) - 1 + (Number(direction) < 0 ? -1 : 1), 1)
   );
   return `${stamp.getUTCFullYear()}-${salaryPad(stamp.getUTCMonth() + 1)}`;
+}
+
+// The salary month that is PAID on a given day: salaries are paid a month back,
+// so in December the November salary is paid (and in January the December one).
+// The month a mistake belongs to is still its own calendar month.
+function salaryPaidPeriodKey(dateString) {
+  const key = salaryPeriodKey(dateString);
+  return key ? salaryMonthShift(key, -1) : "";
 }
 
 // The first and the last day a salary month covers:

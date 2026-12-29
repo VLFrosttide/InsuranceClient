@@ -480,7 +480,7 @@ const I18N = {
     "salary.hint":
       "What the branch pays its workers and the people employed outside it - drivers, cleaners and so on. The salaries and the mistakes are kept on the server.",
     "salary.cycleHint":
-      "A salary month is the calendar month - the 1st to its last day - and the mistakes start from zero on the 1st. Click a card to record a mistake, the amount to change the base salary, and the mistakes row for the history.",
+      "Salaries are paid a month back: in December the November salary is paid. A salary month is the calendar month - the 1st to its last day - and the mistakes start from zero on the 1st. Click a card to record a mistake, the amount to change the base salary, and the mistakes row for the history.",
     "salary.cardHint": "Click to record a mistake",
     "salary.editBaseHint": "Click to change the base salary",
     "salary.lastMistake": "Last",
@@ -501,7 +501,7 @@ const I18N = {
       "Remove {n} from the payroll? The account stays active and nothing is deleted - only the salary tracking stops.",
     "salary.previousPeriod": "Previous month",
     "salary.nextPeriod": "Next month",
-    "salary.currentPeriod": "Current month",
+    "salary.currentPeriod": "Month being paid",
     "salary.currentShort": "current",
     "salary.employeesCount": "People",
     "salary.employeesCountHint": "Workers and outside employees on the payroll.",
@@ -542,27 +542,34 @@ const I18N = {
     "salary.errName": "Enter a name.",
     "salary.errPosition": "Enter the position.",
 
-    // Confirming the payment of a salary month: the money leaves the branch's
-    // cash drawer and IS an expense (POST /admin/payroll/employees/:id/payments).
-    // A month may be paid in PARTS and from the BANK ACCOUNT: a bank payment
-    // never touches a drawer, but it still counts as an expense of the day.
+    // Confirming the payment of a salary month: the money leaves one of the
+    // branch's cash pools (the office drawer or its cash from brokers) or the
+    // bank account, and IS an expense (POST /admin/payroll/employees/:id/payments).
+    // A month may be paid in PARTS: every payment picks its own source, and a
+    // payment from cash from brokers or the bank never touches a drawer while it
+    // still counts as an expense of the day.
     "salary.confirmPayment": "Confirm payment",
     "salary.confirmPaymentHint":
-      "Confirm this month's salary was paid; it is recorded as an expense of the branch's cash drawer.",
+      "Confirm this month's salary was paid; it is recorded as an expense of the branch's office drawer, its cash from brokers or the bank account.",
     "salary.payRest": "Pay the rest",
     "salary.payTitle": "Confirm salary payment",
     "salary.payInfo": "{name} - {period}: {amount} to pay.",
     "salary.payAmount": "Amount to pay now",
     "salary.payMethod": "Paid from",
-    "salary.methodCash": "Cash drawer",
+    "salary.methodCash": "Office drawer",
+    "salary.methodBroker": "Cash from brokers",
     "salary.methodBank": "Bank account",
     "salary.payExpenseHint":
-      "The money leaves {branch}'s cash drawer and counts as an expense of the day. The month is marked paid and cannot be paid twice.",
+      "The money leaves {branch}'s office drawer and counts as an expense of the day. The month is marked paid and cannot be paid twice.",
+    "salary.payBrokerHint":
+      "The money leaves {branch}'s cash from brokers (kept apart from the office drawer) and counts as an expense of the day. The month is marked paid and cannot be paid twice.",
     "salary.payBankHint":
       "No drawer is touched: the money is paid from the bank account and still counts as an expense of the day. The month is marked paid and cannot be paid twice.",
     "salary.payDate": "Paid at",
     "salary.paymentRecorded":
       "{amount} paid to {name}, recorded as an expense of the drawer",
+    "salary.paymentRecordedBroker":
+      "{amount} paid to {name} from cash from brokers, recorded as an expense",
     "salary.paymentRecordedBank":
       "{amount} paid to {name} from the bank account, recorded as an expense",
     "salary.paid": "Paid",
@@ -570,10 +577,12 @@ const I18N = {
     "salary.partlyPaid": "Partly paid",
     "salary.paidSoFar": "Paid {paid} - {remaining} left",
     "salary.paidSummary": "Paid {amount} on {d} by {u}",
+    "salary.paidSummaryBroker":
+      "Paid {amount} on {d} by {u} from cash from brokers",
     "salary.paidSummaryBank": "Paid {amount} on {d} by {u} from the bank",
     "salary.undoPayment": "Undo payment",
     "salary.undoPaymentConfirm":
-      "Undo the payment of {name} for {period}? The expense of {amount} is taken back from the drawer, or removed when the bank paid it.",
+      "Undo the payment of {name} for {period}? The expense of {amount} is taken back from the drawer, or removed when the bank or cash from brokers paid it.",
     "salary.paymentRemoved": "The payment of {n} is undone",
     "salary.alreadyPaid": "The salary of this month has already been paid",
     "salary.nothingToPay": "There is nothing to pay for this month",
@@ -589,7 +598,7 @@ const I18N = {
     // anybody else is ever read for them (GET /payroll/me).
     "salary.ownTitle": "My month",
     "salary.ownHint":
-      "Your salary for the month that is running. An annulment tax charged to you appears here as a mistake, described by the blanc number of its insurance.",
+      "Your salary for the month being paid now - salaries are paid a month back, so in December it is the November salary. An annulment tax charged to you appears here as a mistake, described by the blanc number of its insurance.",
     "salary.ownBalance": "Your balance this month",
     "salary.ownNetHint":
       "Base salary minus the mistakes of the month and what has already been paid.",
@@ -1456,12 +1465,12 @@ const I18N = {
       "Money brokers handed over on this day (broker balance top-ups). Refunds of annulled insurances are not counted.",
     transactionsCashFromBrokers: "Transactions cash from brokers",
     brokerCashTransactionsHint:
-      "Manual broker balance top-ups received at this branch on the selected day, and the hand-overs taken out of that money (they are subtracted, so the rows add up to the \"Cash from brokers\" card above). A top-up counts on the date entered when it was recorded, so a historical correction appears on its own day, not on the day it was typed in.",
+      "Manual broker balance top-ups received at this branch on the selected day, and the hand-overs taken out of that money, plus the salaries paid out of it (they are subtracted, so the rows add up to the \"Cash from brokers\" card above). A top-up counts on the date entered when it was recorded, so a historical correction appears on its own day, not on the day it was typed in.",
 
     expenses: "Expenses",
     totalExpenses: "Total expenses",
     expensesHint:
-      "Money spent from this branch's drawer on this day (the entries recorded with the “Expense” button). Refunds of annulled or deleted insurances reduce the drawer too, but they are policy movements, not money the branch spent, so they are not counted here. Cash handed over to a person (the “Hand over” button) is not counted either: it left the drawer, but the branch did not spend it.",
+      "Money spent from this branch on this day (the entries recorded with the “Expense” button). A salary paid from the bank account or from cash from brokers is counted here too, even though no drawer was touched. Refunds of annulled or deleted insurances reduce the drawer too, but they are policy movements, not money the branch spent, so they are not counted here. Cash handed over to a person (the “Hand over” button) is not counted either: it left the drawer, but the branch did not spend it.",
     dayHandovers: "Hand-overs",
     dayHandoversHint:
       "Money handed to a person out of this branch's drawer on the picked day (the entries recorded with the “Hand over” button). It left the drawer, but it is not an expense or a sale; the individual hand-overs are listed in the Handed over cash section below. A hand-over taken from Cash from brokers is listed with that money instead, under Cash from brokers.",
@@ -1720,13 +1729,21 @@ const I18N = {
       "Which monitor shows the kiosk. Automatic picks the second monitor when one is connected, otherwise the primary one.",
     "settings.autonomousDisplayAuto": "Automatic (second monitor)",
     "settings.autonomousDisplaySaved": "Kiosk screen saved",
-    "settings.autonomousCredentials": "Bulins login for the kiosk",
+    "settings.autonomousCredentials": "Bulins logins for the kiosk",
     "settings.autonomousCredentialsHint":
-      "The kiosk signs in to the Bulins site with its own saved login on the computer. It never expires and stays until it is deleted here. Deleting it makes the kiosk's screen ask for the login again.",
-    "autonomous.credentialsSaved": "Saved login: {user}",
+      "The kiosk signs in to the Bulins site by itself with the chosen saved login - the first visit of the day included - and never asks for a manual login while one is saved. Save as many logins (username + password) as needed; they never expire and stay on this computer until deleted here. Deleting the last one makes the kiosk's screen ask for a login again.",
+    "settings.autonomousLogin": "Login the kiosk signs in with",
+    "autonomous.credentialsSaved": "Signing in as: {user}",
     "autonomous.credentialsNone": "No saved login - the kiosk asks for it on its screen.",
-    "autonomous.credentialsDelete": "Delete saved login",
+    "autonomous.credentialsDelete": "Delete this login",
     "autonomous.credentialsDeleted": "The kiosk's Bulins login was deleted",
+    "autonomous.credentialsUser": "Bulins username",
+    "autonomous.credentialsPass": "Bulins password",
+    "autonomous.credentialsAdd": "Save new login",
+    "autonomous.credentialsAdded": "Saved login: {user}",
+    "autonomous.credentialsAddMissing": "Enter both the username and the password",
+    "autonomous.credentialsAddFailed": "The login could not be saved",
+    "autonomous.credentialsSwitched": "The kiosk now signs in as {user}",
     // The Settings tab's admin-only Skip printing switch: the app skips the
     // printing steps it normally does by itself (the certificate print before
     // Bulins opens, the kiosk's scan print, the downloaded PDFs).
@@ -1807,6 +1824,15 @@ const I18N = {
     "scans.unreadable": "The scan could not be read.",
     "scans.unreadableOpened":
       "The scan could not be read — the walk-in form is open; fill it in by hand.",
+    "scans.warningTitle": "Scan warning",
+    "scans.warningDecode":
+      "The scan image could not be decoded. OCR read the original image without detection, straightening, splitting or enhancement — check every field.",
+    "scans.warningPreprocess":
+      "The scan could not be prepared for reading. OCR read it without all of the enhancements — check every field.",
+    "scans.warningMultiPage":
+      "This multi-page picture could not be straightened automatically. OCR read the pages as they are — check every field.",
+    "scans.warningPlate":
+      "The certificate QR code shows plate {qr}, but OCR read {ocr}. Check the plate.",
     "add.emailLost":
       "This email is no longer reserved for you: it was taken by another worker or handled while you were disconnected.",
     "add.conversationHistory": "Conversation",
@@ -2572,7 +2598,7 @@ const I18N = {
     "salary.hint":
       "Какво плаща клонът на служителите си по застраховки и на наетите извън него - шофьори, чистачки и други. Заплатите и грешките се пазят на сървъра.",
     "salary.cycleHint":
-      "Заплатеният месец е календарният месец - от 1-о до последното му число - а грешките започват от нула на 1-о. Натиснете карта, за да запишете грешка, сумата - за да смените основната заплата, а реда с грешките - за историята.",
+      "Заплатите се изплащат с месец назад: през декември се плаща ноемврийската. Заплатеният месец е календарният месец - от 1-о до последното му число - а грешките започват от нула на 1-о. Натиснете карта, за да запишете грешка, сумата - за да смените основната заплата, а реда с грешките - за историята.",
     "salary.cardHint": "Натиснете, за да запишете грешка",
     "salary.editBaseHint": "Натиснете, за да смените основната заплата",
     "salary.lastMistake": "Последна",
@@ -2593,7 +2619,7 @@ const I18N = {
       "Да се премахне ли {n} от ведомостта? Акаунтът остава активен и нищо не се изтрива - спира само проследяването на заплатата.",
     "salary.previousPeriod": "Предишен месец",
     "salary.nextPeriod": "Следващ месец",
-    "salary.currentPeriod": "Текущ месец",
+    "salary.currentPeriod": "Плащан месец",
     "salary.currentShort": "текущ",
     "salary.employeesCount": "Хора",
     "salary.employeesCountHint": "Служители и външни хора във ведомостта.",
@@ -2634,27 +2660,33 @@ const I18N = {
     "salary.errName": "Въведете име.",
     "salary.errPosition": "Въведете длъжност.",
 
-    // Потвърждаване на плащането на заплатен месец: парите излизат от касата
-    // на клона и СА разход (POST /admin/payroll/employees/:id/payments).
-    // Месецът може да се плаща на ЧАСТИ и от БАНКОВАТА СМЕТКА: плащане от банката
-    // не докосва касата, но пак се брои за разход на деня.
+    // Потвърждаване на плащането на заплатен месец: парите излизат от една от
+    // касите на клона (офис касата или кеша от брокери) или от банковата сметка и
+    // СА разход (POST /admin/payroll/employees/:id/payments). Месецът може да се
+    // плаща на ЧАСТИ: всяко плащане избира своя източник, а плащане от кеша от
+    // брокери или от банката не докосва касата, но пак се брои за разход на деня.
     "salary.confirmPayment": "Потвърди плащането",
     "salary.confirmPaymentHint":
-      "Потвърдете, че заплатата за месеца е платена; записва се като разход от касата на клона.",
+      "Потвърдете, че заплатата за месеца е платена; записва се като разход от офис касата на клона, кеша от брокери или банковата сметка.",
     "salary.payRest": "Плати остатъка",
     "salary.payTitle": "Потвърждаване на заплата",
     "salary.payInfo": "{name} - {period}: {amount} за плащане.",
     "salary.payAmount": "Сума за плащане сега",
     "salary.payMethod": "Платено от",
-    "salary.methodCash": "Каса (в брой)",
+    "salary.methodCash": "Офис каса",
+    "salary.methodBroker": "Кеш от брокери",
     "salary.methodBank": "Банкова сметка",
     "salary.payExpenseHint":
-      "Парите излизат от касата на {branch} и се броят за разход на деня. Месецът се отбелязва като платен и не може да се плати втори път.",
+      "Парите излизат от офис касата на {branch} и се броят за разход на деня. Месецът се отбелязва като платен и не може да се плати втори път.",
+    "salary.payBrokerHint":
+      "Парите излизат от кеша от брокери на {branch} (пази се отделно от офис касата) и се броят за разход на деня. Месецът се отбелязва като платен и не може да се плати втори път.",
     "salary.payBankHint":
       "Не се докосва каса: парите се плащат от банковата сметка и пак се броят за разход на деня. Месецът се отбелязва като платен и не може да се плати втори път.",
     "salary.payDate": "Платено на",
     "salary.paymentRecorded":
       "{amount} платени на {name}, записани като разход от касата",
+    "salary.paymentRecordedBroker":
+      "{amount} платени на {name} от кеша от брокери, записани като разход",
     "salary.paymentRecordedBank":
       "{amount} платени на {name} от банковата сметка, записани като разход",
     "salary.paid": "Платено",
@@ -2662,10 +2694,12 @@ const I18N = {
     "salary.partlyPaid": "Платено частично",
     "salary.paidSoFar": "Платени {paid} - остават {remaining}",
     "salary.paidSummary": "Платено {amount} на {d} от {u}",
+    "salary.paidSummaryBroker":
+      "Платено {amount} на {d} от {u} от кеша от брокери",
     "salary.paidSummaryBank": "Платено {amount} на {d} от {u} през банката",
     "salary.undoPayment": "Отмени плащането",
     "salary.undoPaymentConfirm":
-      "Да се отмени ли плащането на {name} за {period}? Разходът от {amount} се връща в касата, или се премахва, ако банката го е платила.",
+      "Да се отмени ли плащането на {name} за {period}? Разходът от {amount} се връща в касата, или се премахва, ако банката или кешът от брокери го е платил.",
     "salary.paymentRemoved": "Плащането на {n} е отменено",
     "salary.alreadyPaid": "Заплатата за този месец вече е платена",
     "salary.nothingToPay": "За този месец няма какво да се плати",
@@ -2680,7 +2714,7 @@ const I18N = {
     // му баланс за заплатения месец и грешките, които го оформят.
     "salary.ownTitle": "Моят месец",
     "salary.ownHint":
-      "Заплатата ви за текущия месец. Такса за анулирана застраховка, начислена на вас, се появява тук като грешка, описана с номера на бланката.",
+      "Заплатата ви за месеца, който се плаща сега - заплатите се изплащат с месец назад, така че през декември това е ноемврийската. Такса за анулирана застраховка, начислена на вас, се появява тук като грешка, описана с номера на бланката.",
     "salary.ownBalance": "Балансът ви за този месец",
     "salary.ownNetHint":
       "Основна заплата минус грешките за месеца и вече платеното.",
@@ -3557,12 +3591,12 @@ const I18N = {
       "Пари, предадени от брокери на този ден (увеличения на баланс на брокер). Върнатите суми за анулирани застраховки не се броят.",
     transactionsCashFromBrokers: "Транзакции кеш от брокери",
     brokerCashTransactionsHint:
-      "Ръчни увеличения на баланс на брокер, получени в този клон на избрания ден, и предаванията, взети от тези пари (изваждат се, така че редовете дават сумата на картата „Кеш от брокери“ по-горе). Всяко увеличение се брои за датата, въведена при записването му, така че историческа корекция се показва на своя ден, а не на деня, в който е въведена.",
+      "Ръчни увеличения на баланс на брокер, получени в този клон на избрания ден, и парите, излезли от този кеш: предаванията, взети от него, и заплатите, платени от него (изваждат се, така че редовете дават сумата на картата „Кеш от брокери“ по-горе). Всяко увеличение се брои за датата, въведена при записването му, така че историческа корекция се показва на своя ден, а не на деня, в който е въведена.",
 
     expenses: "Разходи",
     totalExpenses: "Общо разходи",
     expensesHint:
-      "Пари, изразходвани от касата на този клон на този ден (записаните с бутона „Разход“). Върнатите суми за анулирани или изтрити застраховки също намаляват касата, но те са движения по полици, а не пари, изразходвани от клона, и не се броят тук. Преданият на човек кеш (бутонът „Предай пари“) също не се брои: той е излязъл от касата, но клонът не го е изразходвал.",
+      "Пари, изразходвани от този клон на този ден (записаните с бутона „Разход“). Заплата, платена от банковата сметка или от кеша от брокери, също се брои тук, макар да не е докоснала касата. Върнатите суми за анулирани или изтрити застраховки също намаляват касата, но те са движения по полици, а не пари, изразходвани от клона, и не се броят тук. Преданият на човек кеш (бутонът „Предай пари“) също не се брои: той е излязъл от касата, но клонът не го е изразходвал.",
     dayHandovers: "Предадени пари",
     dayHandoversHint:
       "Пари, предадени на човек от касата на този клон на избрания ден (записаните с бутона „Предай пари“). Те са излезли от касата, но не са разход и не са продажба; отделните предавания са в списъка „Предаден кеш“ по-долу. Предаване, взето от кеша от брокери, е записано при тези пари — в „Кеш от брокери“.",
@@ -3805,13 +3839,21 @@ const I18N = {
       "Кой монитор показва терминала. Автоматично избира втория монитор, ако има такъв, иначе основния.",
     "settings.autonomousDisplayAuto": "Автоматично (втори монитор)",
     "settings.autonomousDisplaySaved": "Екранът за терминала е запазен",
-    "settings.autonomousCredentials": "Вход в Bulins за терминала",
+    "settings.autonomousCredentials": "Входове в Bulins за терминала",
     "settings.autonomousCredentialsHint":
-      "Терминалът влиза в сайта на Bulins със свой запазен вход на компютъра. Той не изтича и остава, докато не бъде изтрит оттук. След изтриване екранът на терминала отново иска вход.",
-    "autonomous.credentialsSaved": "Запазен вход: {user}",
+      "Терминалът влиза в сайта на Bulins сам с избрания запазен вход - включително при първото посещение за деня - и никога не иска ръчен вход, докато има запазен такъв. Запазете толкова входове (потребител + парола), колкото са нужни; те не изтичат и остават на този компютър, докато не бъдат изтрити оттук. След изтриване на последния екранът на терминала отново иска вход.",
+    "settings.autonomousLogin": "Вход, с който терминалът влиза",
+    "autonomous.credentialsSaved": "Влиза като: {user}",
     "autonomous.credentialsNone": "Няма запазен вход - терминалът го иска на екрана си.",
-    "autonomous.credentialsDelete": "Изтрий запазения вход",
+    "autonomous.credentialsDelete": "Изтрий този вход",
     "autonomous.credentialsDeleted": "Входът на терминала за Bulins е изтрит",
+    "autonomous.credentialsUser": "Потребител за Bulins",
+    "autonomous.credentialsPass": "Парола за Bulins",
+    "autonomous.credentialsAdd": "Запази нов вход",
+    "autonomous.credentialsAdded": "Запазен вход: {user}",
+    "autonomous.credentialsAddMissing": "Въведете и потребител, и парола",
+    "autonomous.credentialsAddFailed": "Входът не можа да бъде запазен",
+    "autonomous.credentialsSwitched": "Терминалът вече влиза като {user}",
     // Пропускане на печата (само за админи): приложението пропуска стъпките
     // за печат, които прави само.
     "settings.skipPrinting": "Пропускане на печата",
@@ -3892,6 +3934,15 @@ const I18N = {
     "scans.unreadable": "Сканът не можа да бъде прочетен.",
     "scans.unreadableOpened":
       "Сканът не можа да бъде прочетен — формата за клиент е отворена; попълнете я ръчно.",
+    "scans.warningTitle": "Предупреждение за сканирането",
+    "scans.warningDecode":
+      "Изображението от сканирането не можа да бъде декодирано. OCR прочете оригиналното изображение без откриване, изправяне, разделяне или подобряване — проверете всяко поле.",
+    "scans.warningPreprocess":
+      "Сканът не можа да бъде подготвен за четене. OCR го прочете без част от подобренията — проверете всяко поле.",
+    "scans.warningMultiPage":
+      "Това многостранично изображение не можа да бъде изправено автоматично. OCR прочете страниците както са — проверете всяко поле.",
+    "scans.warningPlate":
+      "QR кодът на талона показва регистрационен номер {qr}, но OCR прочете {ocr}. Проверете номера.",
     "add.emailLost":
       "Този имейл вече не е запазен за вас: бил е взет от друг служител или обработен, докато връзката беше прекъсната.",
     "add.conversationHistory": "Разговор",
@@ -4233,7 +4284,43 @@ function scanControlLabels() {
     continueWorking: t("scans.continue"), showScan: t("scans.show"),
     scanned: t("scans.source"), translated: t("scans.translated"), office: t("scans.default"),
     employee: t("scans.employee"), check: t("scans.check"), conflict: t("scans.conflict"),
+    warningTitle: t("scans.warningTitle"),
   };
+}
+
+// Human wording for a warning that travelled with a scan. The main process
+// sends the code and the values (it does not know the worker's language); the
+// renderer localises it. Unknown warnings fall back to their own message.
+function scanWarningText(warning) {
+  const w = warning && typeof warning === "object" ? warning : { message: String(warning || "") };
+  const code = String(w.code || "");
+  if (code === "image-decode") return t("scans.warningDecode");
+  if (code === "scan-preprocess-failed") return t("scans.warningPreprocess");
+  if (code === "multi-page-image") return t("scans.warningMultiPage");
+  if (code === "plate-mismatch") {
+    return fmt(t("scans.warningPlate"), {
+      qr: w.qrPlate || "—",
+      ocr: w.ocrPlate || "—",
+    });
+  }
+  return String(w.text || w.message || w.code || "");
+}
+
+// A scan, or a list of warnings, as [{ code, text, ... }]. The text is what
+// the dashboard, the in-app form and the Bulins overlay show.
+function scanWarningList(source) {
+  const list = Array.isArray(source && source.warnings)
+    ? source.warnings
+    : Array.isArray(source)
+      ? source
+      : [];
+  return list
+    .map((entry) => {
+      const warning = entry && typeof entry === "object" ? { ...entry } : { message: String(entry || "") };
+      warning.text = scanWarningText(warning);
+      return warning;
+    })
+    .filter((warning) => warning.text);
 }
 
 function getLang() {
@@ -4427,7 +4514,9 @@ const SERVER_ERROR_TRANSLATIONS = {
   "period must be YYYY-MM": "salary.badPeriod",
   "amount exceeds what is still to pay": "salary.overpay",
   "a salary month is paid in one currency": "salary.oneCurrency",
-  "method must be 'cash' or 'bank'": "salary.badMethod",
+  "method must be 'cash', 'broker' or 'bank'": "salary.badMethod",
+  "insufficient cash from brokers for this salary payment":
+    "err.insufficientBrokerCash",
   "Only an unpaid bill can skip the cut-off": "err.billSkipOnlyOpen",
   "destination must be 'drawer' or 'bank'": "err.destinationInvalid",
   "amount exceeds the money still handed over": "err.handoverReturnTooMuch",

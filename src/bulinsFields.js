@@ -278,6 +278,22 @@ export function overlayPayload(
     // Keys whose value does not look like what the field expects: outlined in
     // orange, still typed in (the worker checks it).
     suspicious: Array.isArray(source.suspicious) ? source.suspicious : [],
+    // Scan warnings (image decode failure, QR/OCR plate disagreement) with the
+    // renderer's localised text. The portal page shows them until the visit ends.
+    warnings: (Array.isArray(source.warnings) ? source.warnings : [])
+      .map((entry) => {
+        if (typeof entry === "string") return { code: "", text: entry, message: entry };
+        const warning = entry && typeof entry === "object" ? entry : {};
+        const text = String(warning.text || warning.message || "");
+        return {
+          code: String(warning.code || ""),
+          text,
+          message: text,
+          ocrPlate: String(warning.ocrPlate || ""),
+          qrPlate: String(warning.qrPlate || ""),
+        };
+      })
+      .filter((entry) => entry.text),
     // Rows shown in the panel: [{ label, value, key }].
     hint: !source.scanFile && source.source !== "scan" && Array.isArray(source.hint) ? source.hint : [],
     // What the worker typed straight into the portal on an earlier page of this
@@ -2772,6 +2788,44 @@ export const OVERLAY_SCRIPT = String.raw`
     };
     shadow.__insuranceErrors = renderErrors;
     renderErrors();
+
+    // The scan warnings stay on screen for the whole visit: a toast on the
+    // form underneath would be covered by the portal view. The message is
+    // already localised by the renderer that opened this visit.
+    var scanWarningBox = shadow.getElementById("scanWarnings");
+    if (!scanWarningBox) {
+      scanWarningBox = document.createElement("div");
+      scanWarningBox.id = "scanWarnings";
+      scanWarningBox.setAttribute("role", "alert");
+      scanWarningBox.style.cssText =
+        "position:fixed;top:56px;left:50%;transform:translateX(-50%);" +
+        "z-index:2147483647;width:min(680px,90vw);max-height:38vh;overflow:auto;" +
+        "background:#33270f;border:2px solid #d29922;border-radius:10px;" +
+        "box-shadow:0 8px 26px rgba(0,0,0,.45);padding:10px 12px;" +
+        "font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#ffe8b3;" +
+        "pointer-events:auto;display:none;";
+      shadow.appendChild(scanWarningBox);
+    }
+    var scanWarnings = (PAYLOAD.warnings || []).filter(function (entry) {
+      return entry && (entry.text || entry.message);
+    });
+    scanWarningBox.textContent = "";
+    if (scanWarnings.length) {
+      scanWarningBox.style.display = "block";
+      var warningHead = document.createElement("div");
+      warningHead.style.cssText =
+        "font-weight:700;font-size:13px;margin-bottom:4px;color:#f0b63a;";
+      warningHead.textContent = String(PAYLOAD.labels.warningTitle || "Scan warning");
+      scanWarningBox.appendChild(warningHead);
+      scanWarnings.forEach(function (entry) {
+        var warningRow = document.createElement("div");
+        warningRow.style.cssText = "font-size:13px;line-height:1.4;margin-top:3px;";
+        warningRow.textContent = String(entry.text || entry.message);
+        scanWarningBox.appendChild(warningRow);
+      });
+    } else {
+      scanWarningBox.style.display = "none";
+    }
 
     // Re-evaluate on every injection, including a saved page drawn in place.
     if (PAYLOAD.scan && PAYLOAD.mode === "walkin") {
@@ -6250,6 +6304,298 @@ export const OVERLAY_SCRIPT = String.raw`
           try { el.setAttribute("data-insurance-worker-edited", "1"); } catch (e) {}
         }
       };
+      // --- Вид МПС по обем/тонаж/места, read off the engine capacity --------
+      // The portal's tariff band (vehicle.type.id, "Вид МПС по обем/тонаж/места")
+      // is decided by the engine capacity the scan (or the customer) gave in
+      // "Обем на двигателя": 1598 cm3 is "Леки автомобили от 1501 см3 до 1600
+      // см3". The wizard reads the bands off the portal's own options - the
+      // numbers and the cm3 / куб.см unit, never a table of its own - and
+      // selects the band that holds the number:
+      //
+      //   * the class the Вид МПС select names picks the list: a 1598 cm3 car is
+      //     a passenger car, not the "МОТОЦИКЛЕТИ над 350 куб.см" band that
+      //     also holds 1598;
+      //   * only a volume band is read - the tonnage ("т.") and seats ("места")
+      //     bands are payloads and seats, not engine capacities;
+      //   * a band the customer picks by hand stands while the capacity is
+      //     unchanged, and a non-volume choice (a tonnage band, a seats band, a
+      //     trailer...) is never touched at all.
+      var AUTO_VOLUME_UNIT = /см3|cm3|(?:^|\s)куб(?:\.|\s|$)/;
+      // The class an option names ("Леки автомобили ...", "Мотоциклети ...",
+      // "Товарни автомобили ..."). The "Вид МПС" list names the same classes.
+      var autoBandCategory = function (text) {
+        var folded = autoFold(text);
+        if (!folded) return "";
+        if (/ремарке|römork|romork|remork/.test(folded)) return "trailer";
+        if (/кемпер|караван|karavan/.test(folded)) return "camper";
+        if (/мотопед|мотоциклет|триколк|moped|motosiklet/.test(folded)) return "moto";
+        if (/(^| )атв( |$)/.test(folded)) return "moto";
+        if (/автобус|тролейбус/.test(folded)) return "bus";
+        if (/микробус|minibus/.test(folded)) return "minibus";
+        if (/товарни|товарен|камион/.test(folded)) return "truck";
+        if (/седлови|влекач/.test(folded)) return "tractor";
+        if (/строителна|земеделска|трактор/.test(folded)) return "equipment";
+        if (/автомобил|otomobil/.test(folded)) return "car";
+        return "";
+      };
+      // The numbers a volume band holds: "до 1200 см3" (up to), "от 1201 см3 до
+      // 1300 см3" (between), "над 2501 см3" (over) - and the Turkish wordings
+      // the portal has printed too ("1200 cm³'e kadar", "1201 - 1300 cm³
+      // arası", "2501 cm³ üzeri"). The lower bound is inclusive: the portal's
+      // "над 2501 см3" follows the "от 2001 см3 до 2500 см3" band, so 2501 is
+      // in it (and 350 stays in the "до 350" band, which is the narrower one).
+      var autoVolumeBand = function (raw) {
+        var text = autoBandFold(raw);
+        if (!text || !AUTO_VOLUME_UNIT.test(text)) return null;
+        var between = /от\s+(\d+)\s*(?:см3|cm3)?\s+до\s+(\d+)/.exec(text);
+        if (between) return { lo: Number(between[1]), hi: Number(between[2]) };
+        var range = /(\d+)\s*-\s*(\d+)\s*(?:см3|cm3)/.exec(text);
+        if (range) return { lo: Number(range[1]), hi: Number(range[2]) };
+        var up = /(?:^|\s)до\s+(\d+)/.exec(text) ||
+          /(\d+)\s*(?:см3|cm3)?\s*'?[ea]?\s*kadar/.exec(text);
+        if (up) return { lo: 0, hi: Number(up[1]) };
+        var over = /(?:^|\s)над\s+(\d+)/.exec(text) ||
+          /(\d+)\s*(?:см3|cm3)\s*uzeri/.exec(text);
+        if (over) return { lo: Number(over[1]), hi: Infinity };
+        var under = /(?:^|\s)под\s+(\d+)/.exec(text);
+        if (under) return { lo: 0, hi: Number(under[1]) };
+        return null;
+      };
+      // The first positive number in a typed value: "1598", "1 598", "1.6" and
+      // "85 kW" all read the number, and the token itself tells a decimal point
+      // from a thousands space. Anything else is -1 (nothing to read).
+      var autoNumberText = function (value) {
+        var raw = String(value == null ? "" : value)
+          .replace(/[\s\u00a0']/g, "")
+          .replace(/,/g, ".");
+        var hit = /(\d+(?:\.\d+)?)/.exec(raw);
+        if (!hit) return { number: -1, token: "" };
+        var number = Number(hit[1]);
+        if (!isFinite(number) || number <= 0) return { number: -1, token: "" };
+        return { number: number, token: hit[1] };
+      };
+      // The capacity as a number of cm3: "1598", "1 598", "1.6" (litres) and
+      // "1.598" all read the same way. Anything that is not a positive number
+      // (-1) picks nothing.
+      var autoParseEngineCapacity = function (value) {
+        var hit = autoNumberText(value);
+        if (hit.number < 0) return -1;
+        var number = hit.number;
+        if (hit.token.indexOf(".") !== -1 && number < 20) number = number * 1000;
+        return Math.round(number);
+      };
+      // The power in kW ("Мощност (kW)"): a plain number, decimals kept.
+      var autoParsePower = function (value) {
+        var hit = autoNumberText(value);
+        if (hit.number < 0) return -1;
+        return Math.round(hit.number * 100) / 100;
+      };
+      // The power split the Вид МПС list prints: "Лек автомобил до 120 Kw" /
+      // "Лек автомобил над 120 Kw" (and the Turkish "120 kW'a kadar otomobil" /
+      // "120 kW üzeri otomobil", the English "up to / over 120 kW"). Only the
+      // car kinds carry a kW band - the other classes (a motorcycle, a truck, a
+      // bus...) say "места" or "тона", never kW - so nothing else is read.
+      var autoPowerBand = function (raw) {
+        var text = autoBandFold(raw);
+        if (!text) return null;
+        var up = /(?:^|\s)(?:до|под)\s+(\d+)\s*(?:kw|кв)/.exec(text) ||
+          /(\d+)\s*(?:kw|кв)\s*'?\s*(?:[ae]\s+)?kadar/.exec(text) ||
+          /(?:up to|under|not over)\s+(\d+)\s*(?:kw|кв)/.exec(text);
+        if (up) return { lo: 0, hi: Number(up[1]) };
+        var over = /(?:^|\s)(?:над|свыше)\s+(\d+)\s*(?:kw|кв)/.exec(text) ||
+          /(\d+)\s*(?:kw|кв)\s*uzeri/.exec(text) ||
+          /(?:over|above|more than)\s+(\d+)\s*(?:kw|кв)/.exec(text);
+        if (over) return { lo: Number(over[1]), hi: Infinity };
+        return null;
+      };
+      // The kind whose power band holds the number: 120 is the "до 120" band
+      // (it is the narrower one), 120.5 the "над 120" one.
+      var autoPowerChoice = function (kindEl, power) {
+        var options = autoSelectOptions(kindEl);
+        var best = null;
+        var bestSpan = 0;
+        for (var i = 0; i < options.length; i += 1) {
+          var entry = options[i];
+          var band = autoPowerBand(entry.text);
+          if (!band) continue;
+          if (power < band.lo || power > band.hi) continue;
+          var span = band.hi - band.lo;
+          if (!isFinite(span)) span = 1e9;
+          if (best === null || span < bestSpan) {
+            best = entry;
+            bestSpan = span;
+          }
+        }
+        return best;
+      };
+      // The band that holds the capacity: the narrowest one of the class the
+      // Вид МПС select names (a class the portal did not name is only a
+      // fallback), so "до 350" beats an open-ended band for 300 and the car
+      // list never answers for a motorcycle.
+      var autoTypeVolumeChoice = function (typeEl, capacity, wantedClass) {
+        var options = autoSelectOptions(typeEl);
+        var best = null;
+        var bestScore = 0;
+        var bestSpan = 0;
+        for (var i = 0; i < options.length; i += 1) {
+          var entry = options[i];
+          var band = autoVolumeBand(entry.text);
+          if (!band) continue;
+          if (capacity < band.lo || capacity > band.hi) continue;
+          var cls = autoBandCategory(entry.text);
+          if (wantedClass && cls && cls !== wantedClass) continue;
+          var score = wantedClass && cls === wantedClass ? 0 : 1;
+          var span = band.hi - band.lo;
+          if (!isFinite(span)) span = 1e9;
+          if (
+            best === null ||
+            score < bestScore ||
+            (score === bestScore && span < bestSpan)
+          ) {
+            best = entry;
+            bestScore = score;
+            bestSpan = span;
+          }
+        }
+        return best;
+      };
+      // One of the controls the wizard draws a card for, by its field key.
+      var autoWizardControl = function (key, wantTag) {
+        var controls = autoControls();
+        for (var i = 0; i < controls.length; i += 1) {
+          var el = controls[i];
+          if (wantTag && String(el.tagName || "").toUpperCase() !== wantTag) continue;
+          var found = "";
+          try { found = autoFieldKeyFor(el); } catch (e) { found = ""; }
+          if (found === key) return el;
+        }
+        return null;
+      };
+      var autoCurrentEngineCapacity = function () {
+        var el = autoWizardControl("engineCapacity");
+        return el ? autoParseEngineCapacity(el.value) : -1;
+      };
+      // The capacity a hand-picked band belongs to (see autoOpenPicker): while
+      // it is unchanged the customer's own pick stands.
+      var autoTypeVolumeManual = null;
+      // Selects "Вид МПС по обем/тонаж/места" from the engine capacity. Returns
+      // true when it changed the portal's select.
+      var autoApplyVehicleType = function () {
+        if (PAYLOAD.ready !== true || PAYLOAD.issued === true || state.cleared) return false;
+        // One scan of the page's controls: the whole pass reads three of them
+        // and each label lookup is layout work.
+        var controls = autoControls();
+        var typeEl = null;
+        var capEl = null;
+        var kindEl = null;
+        for (var i = 0; i < controls.length; i += 1) {
+          var el = controls[i];
+          var key = "";
+          try { key = autoFieldKeyFor(el); } catch (e) { key = ""; }
+          var isSelect = String(el.tagName || "").toUpperCase() === "SELECT";
+          if (key === "typeVolume") {
+            if (!typeEl && isSelect) typeEl = el;
+          } else if (key === "engineCapacity") {
+            if (!capEl) capEl = el;
+          } else if (key === "vehicleKind") {
+            if (!kindEl && isSelect) kindEl = el;
+          }
+        }
+        if (!typeEl || !capEl) return false;
+        var capacity = autoParseEngineCapacity(capEl.value);
+        if (capacity <= 0) return false;
+        var current = selectedOption(typeEl);
+        var currentText = current ? String(current.text || current.value || "") : "";
+        var currentBand = autoVolumeBand(currentText);
+        // Nothing chosen yet ("--- изберете ---"): the band is filled in. A
+        // volume band already there follows the capacity, unless the customer
+        // picked it by hand for this very capacity; any other answer (a tonnage
+        // band, a seats band, a trailer...) is their own choice of class and is
+        // never fought.
+        if (!fieldIsEmpty(typeEl) && !currentBand) return false;
+        if (currentBand && autoTypeVolumeManual === capacity) return false;
+        autoTypeVolumeManual = null;
+        var wantedClass = "";
+        if (kindEl) {
+          var kindOpt = selectedOption(kindEl);
+          wantedClass = autoBandCategory(
+            kindOpt ? String(kindOpt.text || kindOpt.value || "") : ""
+          );
+        }
+        var pick = autoTypeVolumeChoice(typeEl, capacity, wantedClass);
+        if (!pick) return false;
+        if (Number(typeEl.selectedIndex) === pick.index) return false;
+        try { typeEl.selectedIndex = pick.index; } catch (e) { return false; }
+        // The portal's own validation and postbacks run on the change, exactly
+        // as for a pick made in the portal page itself.
+        notify(typeEl);
+        try { typeEl.setAttribute("data-insurance-worker-edited", "1"); } catch (e) {}
+        queueRemember(typeEl, true);
+        flushRemembered();
+        // The pick on the card shows the band at once, not on the next refresh.
+        for (var c = 0; c < autoCards.length; c += 1) {
+          if (autoCards[c] && autoCards[c].el === typeEl) autoSyncCard(autoCards[c]);
+        }
+        return true;
+      };
+      var autoCurrentPower = function () {
+        var el = autoWizardControl("power");
+        return el ? autoParsePower(el.value) : -1;
+      };
+      // The power a hand-picked Вид МПС belongs to (see autoOpenPicker): while
+      // it is unchanged the customer's own pick stands.
+      var autoVehicleKindManual = null;
+      // Selects "Вид МПС" from "Мощност (kW)": the portal's own list splits the
+      // car kind at 120 kW ("Лек автомобил до 120 Kw" / "Лек автомобил над 120
+      // Kw"), and the power the scan (or the customer) gave decides which one.
+      // This is the same split the scan's learned answers and the office
+      // default already use (they skip the default when a scan's Power is over
+      // 120). Returns true when it changed the portal's select.
+      var autoApplyVehicleKind = function () {
+        if (PAYLOAD.ready !== true || PAYLOAD.issued === true || state.cleared) return false;
+        var controls = autoControls();
+        var kindEl = null;
+        var powerEl = null;
+        for (var i = 0; i < controls.length; i += 1) {
+          var el = controls[i];
+          var key = "";
+          try { key = autoFieldKeyFor(el); } catch (e) { key = ""; }
+          var isSelect = String(el.tagName || "").toUpperCase() === "SELECT";
+          if (key === "vehicleKind") {
+            if (!kindEl && isSelect) kindEl = el;
+          } else if (key === "power") {
+            if (!powerEl) powerEl = el;
+          }
+        }
+        if (!kindEl || !powerEl) return false;
+        var power = autoParsePower(powerEl.value);
+        if (power <= 0) return false;
+        var current = selectedOption(kindEl);
+        var currentText = current ? String(current.text || current.value || "") : "";
+        var currentBand = autoPowerBand(currentText);
+        // Nothing chosen yet ("--- изберете ---"): the kind the power holds is
+        // filled in. A power band already there follows the power, unless the
+        // customer picked it by hand for this very power; any other class (a
+        // motorcycle, a truck, a bus, a trailer...) is never touched.
+        if (!fieldIsEmpty(kindEl) && !currentBand) return false;
+        if (currentBand && autoVehicleKindManual === power) return false;
+        autoVehicleKindManual = null;
+        var pick = autoPowerChoice(kindEl, power);
+        if (!pick) return false;
+        if (Number(kindEl.selectedIndex) === pick.index) return false;
+        try { kindEl.selectedIndex = pick.index; } catch (e) { return false; }
+        // The portal's own validation and postbacks run on the change, exactly
+        // as for a pick made in the portal page itself.
+        notify(kindEl);
+        try { kindEl.setAttribute("data-insurance-worker-edited", "1"); } catch (e) {}
+        queueRemember(kindEl, true);
+        flushRemembered();
+        // The pick on the card shows the kind at once, not on the next refresh.
+        for (var c = 0; c < autoCards.length; c += 1) {
+          if (autoCards[c] && autoCards[c].el === kindEl) autoSyncCard(autoCards[c]);
+        }
+        return true;
+      };
       var autoClearButton = function (input, after) {
         var btn = autoEl("button", "auto-clear", "✕");
         btn.type = "button";
@@ -6281,6 +6627,17 @@ export const OVERLAY_SCRIPT = String.raw`
         if (final) {
           try {
             if (typeof reportSuggestionValue === "function") reportSuggestionValue(portal);
+          } catch (e) {}
+          // The kiosk wizard: a new engine capacity, power or Вид МПС re-picks
+          // the derived vehicle answers (see autoApplyVehicleType and
+          // autoApplyVehicleKind).
+          try {
+            if (typeof autoApplyVehicleType === "function") {
+              autoApplyVehicleType();
+              if (typeof autoApplyVehicleKind === "function" && autoApplyVehicleKind()) {
+                autoApplyVehicleType();
+              }
+            }
           } catch (e) {}
         }
       };
@@ -6923,6 +7280,17 @@ export const OVERLAY_SCRIPT = String.raw`
           // A start hour the customer picked that would put the policy in the
           // past is moved to the next whole hour (see autoNudgeStartMoment).
           autoNudgeStartMoment(portal);
+          // "Вид МПС по обем/тонаж/места" and "Вид МПС": a band the customer
+          // picks by hand stands while the engine capacity / power is unchanged;
+          // a new Вид МПС re-picks the volume band that class uses (see
+          // autoApplyVehicleType / autoApplyVehicleKind).
+          if (pickKey === "typeVolume") {
+            autoTypeVolumeManual = autoCurrentEngineCapacity();
+          } else if (pickKey === "vehicleKind") {
+            autoVehicleKindManual = autoCurrentPower();
+            autoTypeVolumeManual = null;
+            autoApplyVehicleType();
+          }
         };
         var renderList = function () {
           listBox.textContent = "";
@@ -8111,6 +8479,13 @@ export const OVERLAY_SCRIPT = String.raw`
               autoRefreshing = false;
             }
           }
+          // "Вид МПС по обем/тонаж/места" follows the engine capacity the scan
+          // (or the customer) gave: the band that holds the number is selected
+          // on its own (see autoApplyVehicleType). Then "Вид МПС" follows
+          // "Мощност (kW)" (the 120 kW split - see autoApplyVehicleKind), and a
+          // kind it picks re-reads the volume band's class.
+          if (PAYLOAD.ready === true) autoApplyVehicleType();
+          if (PAYLOAD.ready === true && autoApplyVehicleKind()) autoApplyVehicleType();
           var rebuilt = autoRenderFields(autoControlsNow);
           if (rebuilt) {
             // A new step (or a redrawn one): the old required message belongs

@@ -427,9 +427,10 @@ async function query(sql, params = []) {
       }));
     return [rows];
   }
-  // Hand-overs taken FROM Cash from Brokers (and their returns). They live in
-  // the drawer ledger tagged Pool = 'broker' and are signed: a hand-over is
-  // money out of the pool.
+  // Hand-overs taken FROM Cash from Brokers (and their returns) and the
+  // expenses paid out of it (a salary). They live in the drawer ledger tagged
+  // Pool = 'broker' and are signed: a hand-over or an expense is money out of
+  // the pool, a return is money back in.
   if (
     s.startsWith("SELECT ct.Currency, ROUND(SUM(CASE WHEN ct.Type = 'handover'")
   ) {
@@ -439,14 +440,14 @@ async function query(sql, params = []) {
       if (row.Branch !== branch || Number(row.Deleted) !== 0) continue;
       if (String(row.Pool || "").trim().toLowerCase() !== "broker") continue;
       if (!(row.CreatedAt >= from && row.CreatedAt < to)) continue;
-      const sign = String(row.Type) === "handover" ? -1 : 1;
+      const sign = String(row.Type) === "handover_return" ? 1 : -1;
       totals[row.Currency] = round(
         (totals[row.Currency] || 0) + sign * Number(row.Amount)
       );
     }
     return [Object.entries(totals).map(([Currency, Total]) => ({ Currency, Total }))];
   }
-  // The pool's own hand-overs of the day, listed beside the top-ups.
+  // The pool's own ledger rows of the day, listed beside the top-ups.
   if (s.startsWith("SELECT ct.id, NULL AS BrokerId")) {
     const rows = tables.cash_transactions
       .filter(
@@ -455,7 +456,8 @@ async function query(sql, params = []) {
           Number(row.Deleted) === 0 &&
           String(row.Pool || "").trim().toLowerCase() === "broker" &&
           (String(row.Type) === "handover" ||
-            String(row.Type) === "handover_return") &&
+            String(row.Type) === "handover_return" ||
+            String(row.Type) === "reduce") &&
           row.CreatedAt >= p[1] &&
           row.CreatedAt < p[2]
       )

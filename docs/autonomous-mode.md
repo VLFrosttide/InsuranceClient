@@ -58,26 +58,49 @@ The kiosk is **gated to admin accounts** at every layer:
   and returned to the landing page. Quitting the app does not count as closing
   by hand.
 
-## The kiosk's Bulins login
+## The kiosk's Bulins logins
 
-The kiosk signs in to the Bulins site with its **own saved login**, separate
-from the workers' 12-hour login (`docs/bulins-flow.md`):
+The kiosk signs in to the Bulins site with its **own saved logins**, separate
+from the workers' 12-hour login (`docs/bulins-flow.md`). Several logins (user +
+password) can be saved; one of them is the **login the kiosk signs in with**:
 
-* **First launch** (and any time the login is deleted in Settings or refused by
-  the portal) the kiosk shows a **login screen**: username and password, with a
-  bottom-half on-screen keyboard (letters, digits/symbols, Shift) for the touch
-  screen - a physical keyboard works too. Nothing starts until it is saved: a
-  scan that arrives meanwhile simply stays in main's queue.
-* **It never expires.** `AutonomousCredentialStore` (`src/autonomousCredentials.js`)
-  keeps the pair encrypted with `safeStorage` (Windows DPAPI) in
-  `userData/autonomous-credentials.json`; no TTL, no 12-hour window. It persists
-  across app restarts and machine starts until the admin deletes it.
+* **Automatic sign-in.** While any login is saved the kiosk signs in by itself
+  on every visit - the first visit of the day included, when the portal's own
+  session has lapsed - and **never asks for a manual login**. The login screen
+  is only the gate when no login is saved at all.
+* **Saving a new login.** Two places save one (`AutonomousCredentialsSave`):
+  the admin-only **Settings** card (username + password row, **Save new login**)
+  and the kiosk's **saved-logins screen**. A username that is already saved has
+  its password replaced and stays one entry. The login just saved becomes the
+  one the kiosk signs in with.
+* **Choosing the login.** The Settings card's picker
+  (`AutonomousCredentialsSelect`) and the kiosk's saved-logins screen (tap a
+  saved login; the one in use is marked) choose which saved login is used. The
+  choice is kept across restarts. Changing it removes the portal's session
+  cookies (`ForgetAutonomousPortalSession`), so the next visit really signs in
+  with the newly chosen login instead of riding the old account's session.
+* **Saved-logins screen on the kiosk.** When no login is saved it is the first
+  screen (with a bottom-half on-screen keyboard - letters, digits/symbols,
+  Shift - for the touch screen; a physical keyboard works too) and nothing
+  starts until one is saved: a scan that arrives meanwhile simply stays in
+  main's queue. Once a login is saved it is reached from the landing page's
+  quiet corner button (**Bulins logins**): the saved logins are listed (tap one
+  to use it), a new user + password can be saved, and **Done** returns to the
+  landing page.
+* **They never expire.** `AutonomousCredentialStore`
+  (`src/autonomousCredentials.js`) keeps the list encrypted with `safeStorage`
+  (Windows DPAPI) in `userData/autonomous-credentials.json` (`{ version: 2,
+  payload }`; the payload holds `{ accounts, active }`); no TTL, no 12-hour
+  window. It persists across app restarts and machine starts until the admin
+  deletes it. A version 1 file (the single login of older builds) is read as a
+  list of one.
 * **Used for the portal.** For an `autonomous: true` visit `BulinsController`
-  reads this pair instead of the worker's store (`isAutonomousVisit()`):
-  auto-login on the portal's login page sends it, and the visit's portal cookies
-  are kept far ahead (`keepAutonomousLoginCookies`, a year) so the portal stays
-  signed in - the worker's 12-hour window is neither read nor touched. A manual
-  portal login is never stored for an autonomous visit.
+  reads the chosen login (`AutonomousCredentialPair` -> `get()`) instead of the
+  worker's store (`isAutonomousVisit()`): auto-login on the portal's login page
+  sends it, and the visit's portal cookies are kept far ahead
+  (`keepAutonomousLoginCookies`, a year) so the portal stays signed in - the
+  worker's 12-hour window is neither read nor touched. A manual portal login is
+  never stored for an autonomous visit.
 * **The form opens after the login.** The portal's login returns to its own menu
   (`…/ims/home/index.isc`), not to the border-insurance form the visit was opened
   for: a worker clicks the portal's menu entry, the kiosk customer has no portal
@@ -87,16 +110,19 @@ from the workers' 12-hour login (`docs/bulins-flow.md`):
   loop). A worker's visit is untouched - the worker keeps the portal they know,
   menu included.
 * **Refused login.** If Bulins returns to its login page after the automatic
-  attempt the visit closes (`close("login-failed")`): the kiosk shows its login
-  screen again with "Bulins refused the saved login" and the scan goes back to
-  the waiting queue. The saved pair is **not** deleted by that - only the
-  Settings button deletes it.
-* **Delete in Settings** (admins only): the Autonomous card shows the saved
-  username (`AutonomousCredentialsStatus`) and a **Delete saved login** button
-  (`AutonomousCredentialsDelete`). Deleting also removes the portal's session
-  cookies, so the kiosk's next visit really asks for the login again
-  (`AutonomousCredentialsChanged` redraws the Settings card and puts the kiosk
-  back on its login screen).
+  attempt the visit closes (`close("login-failed")`) and the scan goes back to
+  the waiting queue. Nobody is asked to type a password: `AutonomousNextCredential`
+  moves the kiosk to the next saved login (the list wraps; with a single saved
+  login it simply stays and is tried again on the next visit) and the kiosk
+  shows its error screen (its login cooldown keeps the retry from looping). The
+  saved logins are **not** deleted by that - only the Settings card does.
+* **Delete in Settings** (admins only): the Autonomous card shows the login in
+  use (`AutonomousCredentialsStatus`) and a **Delete this login** button
+  (`AutonomousCredentialsDelete` with the chosen username). Deleting the last
+  one removes the portal's session cookies too, so the kiosk's next visit asks
+  for a login again (the login screen is the gate) -
+  `AutonomousCredentialsChanged` redraws the Settings card and the kiosk's
+  saved-logins screen follows.
 
 ## The kiosk window
 
@@ -139,7 +165,7 @@ admin's own placement is otherwise left alone.
 
 | State | What the customer sees |
 | --- | --- |
-| **login** | the kiosk's own Bulins login, asked the first time (and after it is deleted in Settings or refused by the portal) - see "The kiosk's Bulins login" |
+| **login** | the kiosk's own Bulins logins: the gate when none is saved (username + password, on-screen keyboard), and the saved-logins screen opened from the landing page's **Bulins logins** button - the saved logins listed (tap one to use it), a new one saved - see "The kiosk's Bulins logins" |
 | **start** | the landing page: the language (**Türkçe** / **English** / **Български**) and the country - the ISO list **without the EU member states and Kosovo**, with flags, **Turkey first and selected by default**, filterable by name (with its own X) - in the chosen language. **Continue** (`Devam` / `Continue` / `Продължи`) switches to the scan screen; nothing (and no queued scan) starts while the landing page is up |
 | **idle** | "Place your document on the scanner" (in the chosen language) with an animated scanner and a big **Start scanning** button (`Taramayı başlat` / `Start scanning` / `Започни сканиране`) |
 | **scanning** | the same scan screen turns to "Scanning now" (in the chosen language) with a faster beam while the scanner is writing a new file (`onActivity` -> `ScanActivity`: a new or replaced file that has not settled yet); the invitation comes back if the file is removed and the **processing** screen takes over when the read starts |
@@ -394,6 +420,44 @@ overlay's shadow root instead of the worker's bars and arrows:
   (`vehicle.vehicleload`) is an office figure the customer cannot read off the
   windscreen: its card is not drawn (`AUTO_SKIP_KEYS` `payload`) and the
   portal's field is left as it is. The worker's own overlay still has it.
+* **Вид МПС по обем/тонаж/места is picked from the engine capacity.**
+  `vehicle.type.id` (`typeVolume`) is the tariff band, and it is already decided
+  by the number in "Обем на двигателя" (`EngineCapacity`, `engineCapacity`):
+  1598 cm3 is `Леки автомобили от 1501 см3 до 1600 см3`. `autoApplyVehicleType`
+  reads the bands off the portal's **own options** - the numbers and the
+  `см3` / `куб.см` (or Turkish `cm³`) unit, never a table of its own - and
+  selects the band that holds the number: the class the Вид МПС select names
+  (`autoBandCategory`) picks the list, so a 1598 cm3 car never lands in the
+  `МОТОЦИКЛЕТИ над 350 куб.см` band that also holds 1598, and the narrowest band
+  wins (`до 350` for 300). Only a volume band is read - the tonnage (`т.`) and
+  seats (`места`) bands are payloads and seats, not engine capacities, so a
+  truck gets no guessed band at all. The capacity reads `1598`, `1 598`, `1.598`
+  and litres (`1.6` -> 1600). It runs on every wizard refresh (after the fill
+  pass, so the scan's capacity drives it) and when the customer leaves the
+  capacity field (`autoPushValue` with `final`). A band the customer picks by
+  hand stands while the capacity is unchanged (`autoTypeVolumeManual`), a new
+  Вид МПС re-picks the band its class uses, and a non-volume choice (a tonnage
+  band, a seats band, a trailer...) is never touched at all. The pick is marked
+  `data-insurance-worker-edited`, so the fill pass never overwrites it, and the
+  card shows the band at once.
+* **Вид МПС picks the 120 kW split from Мощност (kW).** `vehicle.vehiclehp.id`
+  (`vehicleKind`) splits the car kind at 120 kW (`Лек автомобил до 120 Kw` /
+  `Лек автомобил над 120 Kw`), and the number in "Мощност (kW)" (`Power`,
+  `power`) decides which one: `autoApplyVehicleKind` reads the kW band off the
+  portal's own options (`autoPowerBand`: `до N Kw`, `над N Kw`, the Turkish
+  `N kW'a kadar` / `N kW üzeri`, the English `up to / over N kW`) and selects
+  the band that holds the power - 120 is the "до 120" band (the narrower one),
+  120.5 the "над 120" one. This is the same split the scan's learned answers
+  use (`low:` / `high:` keys) and the office default already respects (the
+  default is skipped when a scan's `Power` is over 120), so the kiosk no longer
+  leaves the customer on the wrong half. Only a power band is read: the list's
+  other classes (a motorcycle, a truck, a bus, a trailer...) carry no kW and
+  are never touched, an empty kind is filled from the power, and a kind the
+  customer picks by hand stands while the power is unchanged
+  (`autoVehicleKindManual`), while a new power re-picks it. It runs on every
+  wizard refresh (after the volume band - and a kind it picks re-reads the
+  volume band's class), when the customer leaves the power field and when they
+  pick another Вид МПС.
 * **The ГГО Бонус box is never asked, and is always ticked.**
   `border.IsBorderPromo` (`ГГО Бонус`) is sold with every policy: the card is
   not drawn (`AUTO_SKIP_KEYS` `ggoBonus`) and `applyGgoBonus` keeps the box
@@ -714,11 +778,13 @@ spinner:
 * **The login page never moves on**: with no saved kiosk login the visit closes
   with `login-required` and the kiosk's login screen appears; if the automatic
   login was submitted but the portal is still on its login page after 20 s (or
-  returns to it), the visit closes with `login-failed` and the login screen
-  appears with "Bulins refused the saved login". Entering the pair on the login
-  screen (or the Settings tab saving it) clears the scan cooldown that refusal
-  set, so the scan already in the queue is taken up again as soon as the
-  landing page's Continue is tapped.
+  returns to it), the visit closes with `login-failed`. A saved login is never
+  turned into a manual prompt: main switches to the next saved login
+  (`AutonomousNextCredential`, when there is more than one) and the kiosk shows
+  its error screen while the scan waits out its short cooldown. Saving or
+  choosing a login (Settings tab or the kiosk's saved-logins screen) clears the
+  scan cooldown, so the scan already in the queue is taken up again as soon as
+  the landing page's Continue is tapped.
 * **The wizard cannot draw the form** on a page: the failure is drawn in the
   wizard ("please ask an employee" plus the message) and reported to the visit's
   error list - it never dies silently into an empty screen. Every injection
@@ -746,16 +812,16 @@ spinner:
 | File | Role |
 | --- | --- |
 | `src/autonomous.js` | Electron-free helpers: display picking, kiosk bounds, the settings file |
-| `src/autonomousCredentials.js` | the kiosk's own Bulins login (safeStorage-encrypted, no expiry) |
-| `src/main.js` | the settings and login IPC, the admin-session gate (`AutonomousSetAdmin`, `autonomousAdmin`), the kiosk window (+ F12, display changes, close = mode off), scan routing, `BulinsHostWindow`, the auto-save hand-off |
+| `src/autonomousCredentials.js` | the kiosk's own Bulins logins (several saved, one chosen, safeStorage-encrypted, no expiry) |
+| `src/main.js` | the settings and login IPC (`AutonomousCredentialsStatus` / `Save` / `Select` / `Delete`, the failover to the next saved login, the portal session reset on a change), the admin-session gate (`AutonomousSetAdmin`, `autonomousAdmin`), the kiosk window (+ F12, display changes, close = mode off), scan routing, `BulinsHostWindow`, the auto-save hand-off |
 | `src/scans.js` | the `onActivity` hook (the scanner is writing a file) and the `onBegin` hook (the read is starting); `scanFlatbedInto` / `SCAN_DPI` - the kiosk's "Start scanning" button (one page from the flatbed at 200 dpi through the Windows scanner API, or the WIA fallback `WIA_SCAN_SCRIPT` for a printer's built-in eSCL scanner the Windows API does not list) and `listScanners` (the Windows scanners plus the fallback's `wia:` ones) |
 | `src/bulins.js` | the host window per visit, the F12 callback, `maybeAutoComplete`, the kiosk's own login for autonomous visits |
 | `src/bulinsFields.js` | `autonomous` in the payload and the injected touch wizard (shell, language and country screens, proxied fields, nav, saved screen) |
-| `renderer/Autonomous/` | the kiosk page (login / start landing / idle / scanning / processing / done / error) and its walk-in start + hand-off |
+| `renderer/Autonomous/` | the kiosk page (saved logins / start landing / idle / scanning / processing / done / error) and its walk-in start + hand-off |
 | `renderer/bulinsViewPreload.js` | the view bridge and the kiosk's first-paint cover (no flash of the real portal between pages) |
 | `renderer/common.js` | the setting helpers (`isAutonomousModeEnabled` - admin accounts only, display id) and the EN/BG strings |
-| `renderer/WorkPage/WorkPage.js` | the admin-only Settings card (switch, monitor picker, saved kiosk login + delete), `syncAutonomousMode` (tells main the account role), the scan / Bulins handlers standing aside while the mode is on |
-| `renderer/preload.js` | the bridge (`Autonomous*`, `AutonomousSetAdmin`, `AutonomousCancel`, `AutonomousScanNow`, `OnAutonomousSettings`, `OnAutonomousCredentialsChanged`, `OnScanProcessing`, `OnScanActivity`) |
+| `renderer/WorkPage/WorkPage.js` | the admin-only Settings card (switch, monitor picker, saved kiosk logins: picker, new login, delete), `syncAutonomousMode` (tells main the account role), the scan / Bulins handlers standing aside while the mode is on |
+| `renderer/preload.js` | the bridge (`Autonomous*`, `AutonomousSetAdmin`, `AutonomousCancel`, `AutonomousScanNow`, `OnAutonomousSettings`, `AutonomousCredentialsStatus` / `Save` / `Select` / `Delete`, `OnAutonomousCredentialsChanged`, `OnScanProcessing`, `OnScanActivity`) |
 
 ## Tests
 
