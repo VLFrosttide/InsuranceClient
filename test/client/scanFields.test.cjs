@@ -150,7 +150,7 @@ const fakeRecognize = async () => [
     eq(scanFieldLooksOff("Colour", "BEYAZ"), false, "a colour is never wrong");
   });
 
-  await check("the certificate's QR plate validates the OCR plate and flags a disagreement", async () => {
+  await check("the certificate's QR plate wins over a misread OCR plate and the field stays flagged", async () => {
     eq(
       plateFromQrText("EF333099-22DT215-30244852110"),
       "22DT215",
@@ -165,12 +165,12 @@ const fakeRecognize = async () => [
 
     const page = certificatePage([["(A) PLAKA", "22DT21S"]]);
     const mismatch = scanRecord([page], { qrText: "EF333099-22DT215-30244852110" });
-    eq(mismatch.fields.CarNumber, "22DT21S", "the OCR value is kept for the worker to check");
-    ok(mismatch.suspicious.includes("CarNumber"), "the disagreeing plate is outlined");
+    eq(mismatch.fields.CarNumber, "22DT215", "the QR plate is the value the form uses");
+    ok(mismatch.suspicious.includes("CarNumber"), "the disagreeing plate stays outlined");
     eq(mismatch.warnings && mismatch.warnings[0] && mismatch.warnings[0].code,
       "plate-mismatch", "the disagreement travels with the scan");
-    eq(mismatch.warnings[0].ocrPlate, "22DT21S", "the OCR plate is shown");
-    eq(mismatch.warnings[0].qrPlate, "22DT215", "the QR plate is shown");
+    eq(mismatch.warnings[0].ocrPlate, "22DT21S", "the misread OCR plate is shown in the warning");
+    eq(mismatch.warnings[0].qrPlate, "22DT215", "the QR plate is shown in the warning");
 
     const agree = scanRecord([page], { qrText: "EF333099-22DT21S-30244852110" });
     eq(agree.suspicious, [], "an agreeing plate is not flagged");

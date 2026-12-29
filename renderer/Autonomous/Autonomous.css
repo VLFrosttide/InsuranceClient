@@ -72,6 +72,25 @@ body.kiosk-body {
 .kiosk-hint:empty {
   display: none;
 }
+.kiosk-error-detail {
+  margin: 0;
+  max-width: 960px;
+  max-height: 38vh;
+  overflow: auto;
+  padding: 12px 16px;
+  border: 1px solid rgba(210, 153, 34, 0.55);
+  border-radius: 10px;
+  background: rgba(210, 153, 34, 0.08);
+  color: #ffe8b3;
+  font-size: clamp(15px, 1.7vw, 21px);
+  line-height: 1.4;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.kiosk-error-detail[hidden] {
+  display: none;
+}
 .kiosk-brand {
   margin: 18px 0 0;
   font-size: 16px;
@@ -859,4 +878,3 @@ body.kiosk-body {
 .kiosk-confirm-btn:active {
   transform: scale(0.99);
 }
-

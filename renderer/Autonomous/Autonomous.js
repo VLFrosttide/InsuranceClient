@@ -44,6 +44,7 @@ const DoneTitle = document.getElementById("DoneTitle");
 const DoneHint = document.getElementById("DoneHint");
 const ErrorTitle = document.getElementById("ErrorTitle");
 const ErrorHint = document.getElementById("ErrorHint");
+const ErrorDetail = document.getElementById("ErrorDetail");
 const LoginHint = document.getElementById("LoginHint");
 const LoginAccounts = document.getElementById("LoginAccounts");
 const LoginUsername = document.getElementById("LoginUsername");
@@ -142,8 +143,14 @@ const SCREEN_TEXT = {
     errorHint: "Belge otomatik olarak işlenemedi.",
     unreadableTitle: "Belge okunamadı",
     unreadableHint: "Lütfen bir görevliye başvurun.",
+    unreadableDetail: "Belgede okunabilir metin bulunamadı.",
     warningTitle: "Belge için görevli kontrolü gerekli",
     warningHint: "Lütfen bir görevliye başvurun.",
+    claimRefusedDetail: "Tarama artık kullanılamıyor veya başka bir işlem zaten açık.",
+    portalOpenFailedDetail: "Bulins portalı açılamadı.",
+    loginFailedDetail: "Kiosk Bulins'e giriş yapamadı.",
+    loginRequiredDetail: "Kiosk için kayıtlı Bulins girişi yok.",
+    visitEndedDetail: "İşlem, poliçe düzenlenmeden sona erdi ({reason}).",
     cancel: "Vazgeç ve baştan başla",
     cancelTitle: "Baştan başlamak istiyor musunuz?",
     cancelHint: "İşlem iptal edilecek ve ilk ekrana dönülecek.",
@@ -170,8 +177,14 @@ const SCREEN_TEXT = {
     errorHint: "The document could not be processed automatically.",
     unreadableTitle: "The document could not be read",
     unreadableHint: "Please ask an employee at the desk.",
+    unreadableDetail: "No readable text was found in the document.",
     warningTitle: "This document needs an employee's check",
     warningHint: "Please ask an employee at the desk.",
+    claimRefusedDetail: "The scan is no longer available, or another visit is already open.",
+    portalOpenFailedDetail: "The Bulins portal could not be opened.",
+    loginFailedDetail: "The kiosk could not sign in to Bulins.",
+    loginRequiredDetail: "There is no saved Bulins login for the kiosk.",
+    visitEndedDetail: "The visit ended before the policy was issued ({reason}).",
     cancel: "Cancel & start over",
     cancelTitle: "Start over?",
     cancelHint:
@@ -199,8 +212,14 @@ const SCREEN_TEXT = {
     errorHint: "Документът не можа да бъде обработен автоматично.",
     unreadableTitle: "Документът не можа да бъде прочетен",
     unreadableHint: "Моля, обърнете се към служител.",
+    unreadableDetail: "В документа не беше открит текст за разчитане.",
     warningTitle: "Документът се нуждае от проверка от служител",
     warningHint: "Моля, обърнете се към служител.",
+    claimRefusedDetail: "Сканирането вече не е налично или вече е отворено друго посещение.",
+    portalOpenFailedDetail: "Порталът Bulins не можа да бъде отворен.",
+    loginFailedDetail: "Терминалът не можа да влезе в Bulins.",
+    loginRequiredDetail: "Няма запазен вход в Bulins за терминала.",
+    visitEndedDetail: "Посещението приключи, преди полицата да бъде издадена ({reason}).",
     cancel: "Отказ и отначало",
     cancelTitle: "Да започнем ли отначало?",
     cancelHint: "Текущият процес ще бъде отменен и ще се върнете към първия екран.",
@@ -603,6 +622,46 @@ function klog(message) {
   } catch (err) {}
 }
 
+// The real reasons behind an error screen, not just "ask an employee": the
+// warning messages (with their code) and the Bulins errors stay visible on the
+// kiosk so the issue can be read without a log.
+function kioskWarningDetails(warnings) {
+  const list = typeof scanWarningList === "function"
+    ? scanWarningList({ warnings: Array.isArray(warnings) ? warnings : [] })
+    : [];
+  const lines = list.map((warning) => {
+    const text = String((warning && warning.text) || "").trim();
+    const code = String((warning && warning.code) || "").trim();
+    if (text) return code ? `${text} [${code}]` : text;
+    return code;
+  });
+  if (!lines.some(Boolean)) {
+    for (const warning of Array.isArray(warnings) ? warnings : []) {
+      const line = typeof warning === "string"
+        ? warning
+        : String((warning && (warning.message || warning.code)) || "");
+      if (line.trim()) lines.push(line.trim());
+    }
+  }
+  return lines.filter(Boolean);
+}
+
+function kioskErrorDetails(errors, fallback) {
+  const lines = [];
+  for (const entry of Array.isArray(errors) ? errors : []) {
+    if (!entry || entry.resolved === true) continue;
+    const message = String(entry.message || entry.text || "").trim();
+    const detail = String(entry.detail || "").trim();
+    const kind = String(entry.kind || "").trim();
+    if (!message && !detail) continue;
+    let line = message && detail ? `${message} (${detail})` : message || detail;
+    if (kind) line += ` [${kind}]`;
+    lines.push(line);
+  }
+  if (!lines.length && fallback) lines.push(String(fallback));
+  return lines;
+}
+
 function scanCooldownActive(id) {
   if (!id) return false;
   const key = String(id);
@@ -758,7 +817,7 @@ function applyScanActivity(info) {
   if (Kiosk.dataset.state === "idle" && startChoice && !visit) renderIdleScreen();
 }
 
-function setState(state, title, hint) {
+function setState(state, title, hint, detail) {
   const target = ScreenIds[state] ? state : "start";
   if (target === "processing" && Kiosk.dataset.state !== "processing") {
     processingSince = Date.now();
@@ -811,6 +870,13 @@ function setState(state, title, hint) {
   } else if (target === "error") {
     ErrorTitle.textContent = title || kioskText("errorTitle");
     ErrorHint.textContent = hint || kioskText("errorHint");
+    const detailText = Array.isArray(detail)
+      ? detail.filter(Boolean).join("\n")
+      : String(detail == null ? "" : detail).trim();
+    if (ErrorDetail) {
+      ErrorDetail.textContent = detailText;
+      ErrorDetail.hidden = !detailText;
+    }
   } else if (target === "login") {
     updateLoginTexts();
   }
@@ -1349,20 +1415,32 @@ async function handleScan(scan) {
   const epoch = flowEpoch;
   busy = true;
   try {
+    const scanWarnings = Array.isArray(scan.warnings) ? scan.warnings : [];
     if (scan.unreadable === true) {
       klog(`scan ${scan.id || scan.name || ""}: unreadable`);
-      setState("error", kioskText("unreadableTitle"), kioskText("unreadableHint"));
+      const detail = kioskWarningDetails(scanWarnings);
+      setState("error", kioskText("unreadableTitle"), kioskText("unreadableHint"),
+        detail.length ? detail : kioskText("unreadableDetail"));
       return;
     }
-    if (Array.isArray(scan.warnings) && scan.warnings.length > 0) {
-      // A scan the image decoder could not open, or a plate that disagrees
-      // with the certificate's QR code, must not be issued unattended.
+    // A plate the OCR read differently from the certificate's QR code is not a
+    // stop: the scan record already carries the QR plate and the field stays
+    // outlined as suspicious for the customer to check. Every other warning
+    // (the image could not be decoded, was not straightened, ...) still needs
+    // an employee.
+    const blockingWarnings = scanWarnings.filter(
+      (warning) => !warning || warning.code !== "plate-mismatch"
+    );
+    if (blockingWarnings.length > 0) {
+      // A scan the image decoder could not open, or one that was not
+      // straightened, must not be issued unattended.
       klog(
-        `scan ${scan.id || scan.name || ""}: employee check needed (${scan.warnings
+        `scan ${scan.id || scan.name || ""}: employee check needed (${blockingWarnings
           .map((warning) => (warning && warning.code) || String(warning || ""))
           .join(", ")})`
       );
-      setState("error", kioskText("warningTitle"), kioskText("warningHint"));
+      setState("error", kioskText("warningTitle"), kioskText("warningHint"),
+        kioskWarningDetails(blockingWarnings));
       return;
     }
     // The document is read; the portal is opened now and its first page loaded
@@ -1393,7 +1471,8 @@ async function handleScan(scan) {
       }
       if (!claim || !claim.ok) {
         klog(`scan ${scan.id}: claim refused.`);
-        setState("error");
+        setState("error", kioskText("errorTitle"), kioskText("errorHint"),
+          String((claim && claim.error) || kioskText("claimRefusedDetail")));
         return;
       }
     }
@@ -1460,7 +1539,18 @@ async function handleScan(scan) {
       );
       visit = null;
       if (scan.id) scanCooldowns.set(String(scan.id), Date.now());
-      setState("error");
+      setState("error", kioskText("errorTitle"), kioskText("errorHint"),
+        String((started && started.error) || kioskText("portalOpenFailedDetail")));
+    }
+  } catch (err) {
+    // An unexpected failure must land on the error screen with its real
+    // message, never leave the kiosk stuck on the loading screen.
+    klog(`scan ${(scan && (scan.id || scan.name)) || ""}: unexpected error: ${String(err)}`);
+    if (epoch === flowEpoch) {
+      visit = null;
+      if (scan && scan.id) scanCooldowns.set(String(scan.id), Date.now());
+      setState("error", kioskText("errorTitle"), kioskText("errorHint"),
+        String((err && (err.stack || err.message)) || err));
     }
   } finally {
     // A cancelled flow already dropped `busy` (resetKioskFlow); a new scan may
@@ -1501,7 +1591,8 @@ function handleBulinsClosed(context) {
     }
     if (context.scanId) scanCooldowns.set(String(context.scanId), Date.now());
     if (credentialsReady()) {
-      setState("error");
+      setState("error", kioskText("errorTitle"), kioskText("errorHint"),
+        kioskText(context.reason === "login-failed" ? "loginFailedDetail" : "loginRequiredDetail"));
     } else {
       credentialsState.screenOpen = false;
       setState("login");
@@ -1565,7 +1656,13 @@ function handleBulinsClosed(context) {
   // an unresolved error, a missing PDF): ask an employee; the scan goes back to
   // the queue and retries after a short cooldown.
   if (context.scanId) scanCooldowns.set(String(context.scanId), Date.now());
-  setState("error");
+  const ended = kioskText("visitEndedDetail").replace(
+    "{reason}",
+    String(context.reason || "?")
+  );
+  const details = kioskErrorDetails(context.errors);
+  details.push(ended);
+  setState("error", kioskText("errorTitle"), kioskText("errorHint"), details);
 }
 
 // A scan that arrived while the kiosk was busy stays queued in main: pick it up
@@ -1651,7 +1748,11 @@ async function reconcileVisit() {
       donePrinted = false;
       setState("done");
     } else {
-      setState("error");
+      const details = kioskErrorDetails(
+        state.errors,
+        kioskText("visitEndedDetail").replace("{reason}", "portal-closed")
+      );
+      setState("error", kioskText("errorTitle"), kioskText("errorHint"), details);
     }
   } catch (err) {}
 }

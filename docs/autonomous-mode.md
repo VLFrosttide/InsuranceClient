@@ -282,7 +282,9 @@ walk-in pricing is loaded in the background for the saved-page banner
 (`BulinsSetPricing`).
 
 An unreadable scan or a portal that cannot open shows the error screen; the
-scan stays queued in main for the normal worker flow.
+scan stays queued in main for the normal worker flow. The error screen shows
+the actual warning / Bulins error text (and the stop reason), not only the
+generic "ask an employee" hint.
 ## The touch wizard over the portal (A+)
 
 The portal stays underneath, untouched: its own validation, postbacks and
@@ -838,4 +840,3 @@ non-autonomous regression check.
 The proxy mapping is data-driven and defensive, but the per-page field list is
 worth one tuning pass against the live portal; a portal page that does not proxy
 cleanly can fall back to the worker overlay's styling.
-

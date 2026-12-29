@@ -166,11 +166,17 @@ no-spine case and the rejected bands on synthetic pages.
   single-frame TIFF is normalised like a BMP; a multi-page TIFF is left to the
   OCR reader (all frames) with a visible warning that it was not straightened.
 - The QR payload (`qrText` in the plan, e.g. `HE826925-59AJB847-50170510830`)
-  is `certificateSerial-plate-registrationNumber`. Its middle segment is used
-  to validate the OCR plate: when both exist and disagree, `CarNumber` is
-  marked suspicious and a `plate-mismatch` warning (with both plates) travels
-  with the scan. A matching plate changes nothing; the OCR value is never
-  silently replaced.
+  is `certificateSerial-plate-registrationNumber`. Its middle segment is the
+  plate the certificate was printed with, so it is the value the scan gives the
+  form. When the OCR read a different plate, the QR plate wins, `CarNumber`
+  stays marked suspicious (outlined in orange in the form and the kiosk
+  wizard) and a `plate-mismatch` warning (with both plates) travels with the
+  scan. That warning does not stop the kiosk: the customer can check the
+  orange-outlined plate card and continue. Other scan warnings (image decode,
+  preprocess, multi-page) still stop the kiosk for an employee. A matching
+  plate changes nothing and raises no warning. The kiosk error screen prints
+  the actual warning/error text (with its code), not only the generic "ask an
+  employee" hint, so the exact reason is visible without a log.
 
 ## Reading the panels
 

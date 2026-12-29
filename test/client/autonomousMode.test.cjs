@@ -910,6 +910,47 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     ok(KIOSK_JS.includes("handleBulinsClosed("), "the portal's close is handled");
   });
 
+  await check("a corrected QR plate keeps the kiosk going and the field is outlined orange", () => {
+    const scan = KIOSK_JS.slice(
+      KIOSK_JS.indexOf("async function handleScan"),
+      KIOSK_JS.indexOf("function handleBulinsClosed")
+    );
+    ok(scan.includes("warning.code !== \"plate-mismatch\""),
+      "the plate-mismatch warning (already resolved from the QR) is not a blocking warning");
+    ok(scan.includes("blockingWarnings.length > 0"), "only the remaining warnings stop the kiosk");
+    ok(FIELDS.includes(".auto-card.auto-suspect .auto-input"), "the kiosk wizard has an orange suspect outline");
+    ok(/classList\.toggle\(\s*"auto-suspect"/.test(FIELDS),
+      "a card the scan marked suspicious gets the orange outline");
+    ok(FIELDS.includes("(PAYLOAD.suspicious || []).indexOf(suspectTarget) !== -1"),
+      "the outline follows the scan's suspicious fields");
+  });
+
+  await check("the kiosk error screen shows the actual error details", () => {
+    ok(KIOSK_HTML.includes('id="ErrorDetail"'), "the error screen has a detail block");
+    ok(KIOSK_JS.includes("ErrorDetail.textContent = detailText"), "the detail is written");
+    ok(KIOSK_JS.includes("function kioskWarningDetails(warnings)"), "scan warnings are turned into text");
+    ok(KIOSK_JS.includes("kioskWarningDetails(blockingWarnings)"),
+      "the blocking warnings are what the error screen shows");
+    ok(KIOSK_JS.includes('detail.length ? detail : kioskText("unreadableDetail")'),
+      "an unreadable scan says that no readable text was found");
+    ok(KIOSK_JS.includes('String((started && started.error) || kioskText("portalOpenFailedDetail"))'),
+      "a portal that could not open shows why");
+    ok(KIOSK_JS.includes("kioskErrorDetails(context.errors)"),
+      "the Bulins errors of a failed visit are shown with the stop reason");
+    ok(/kioskErrorDetails\(\s*state\.errors/.test(KIOSK_JS),
+      "a reconciled closed visit shows the stored errors");
+    for (const key of [
+      "unreadableDetail",
+      "claimRefusedDetail",
+      "portalOpenFailedDetail",
+      "loginFailedDetail",
+      "loginRequiredDetail",
+      "visitEndedDetail",
+    ]) {
+      ok(KIOSK_JS.split(`${key}:`).length - 1 >= 3, `${key} is in all three languages`);
+    }
+  });
+
   await check("the scan screen's Start scanning button scans the flatbed at 200 dpi", () => {
     const idle = KIOSK_HTML.slice(
       KIOSK_HTML.indexOf('id="IdleScreen"'),
@@ -1016,7 +1057,7 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
       "a print that never reports back releases the screen instead of pinning the kiosk"
     );
     const setState = KIOSK_JS.slice(
-      KIOSK_JS.indexOf("function setState(state, title, hint)"),
+      KIOSK_JS.indexOf("function setState(state, title, hint, detail)"),
       KIOSK_JS.indexOf("function armPrintWait()")
     );
     ok(
@@ -1621,7 +1662,7 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
       KIOSK_JS.indexOf("async function checkPendingScans()")
     );
     ok(
-      /if \(credentialsReady\(\)\) \{\s*setState\("error"\);/.test(closed),
+      /if \(credentialsReady\(\)\) \{\s*setState\("error",/.test(closed),
       "a refused saved login ends on the error screen, not the login screen"
     );
     ok(
@@ -1824,7 +1865,7 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     );
     ok(
       reconcile.indexOf("if (visit !== current || epoch !== flowEpoch) return;") <
-        reconcile.indexOf('setState("error")'),
+        reconcile.indexOf('setState("error",'),
       "the stale answer is dropped before it can show the error screen"
     );
     ok(
@@ -4580,6 +4621,3 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
   console.log(`\nautonomousMode: ${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 })();
-
-
-

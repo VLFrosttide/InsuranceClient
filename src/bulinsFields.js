@@ -3670,6 +3670,12 @@ export const OVERLAY_SCRIPT = String.raw`
         // outline on the cards whose required value is still missing.
         ".auto-notice{flex:0 0 auto;padding:12px 22px;background:#3a2020;border-top:1px solid #e5534b;color:#ffb4af;",
         "font-size:17px;font-weight:700;line-height:1.35;}",
+        // A value the scan marked suspicious (the OCR plate disagreed with the
+        // certificate's QR code, or a field did not look like its kind): a light
+        // orange border, never the red of a missing required field.
+        ".auto-card.auto-suspect .auto-input,.auto-card.auto-suspect .auto-pick,",
+        ".auto-card.auto-suspect .auto-check,.auto-card.auto-suspect .auto-option-btn{",
+        "border-color:#d29922;box-shadow:0 0 0 3px rgba(210,153,34,.28);}",
         ".auto-card.auto-missing .auto-input,.auto-card.auto-missing .auto-pick,.auto-card.auto-missing .auto-check,",
         ".auto-card.auto-missing .auto-option-btn{",
         "border-color:#e5534b;box-shadow:0 0 0 3px rgba(229,83,75,.28);}",
@@ -7052,6 +7058,19 @@ export const OVERLAY_SCRIPT = String.raw`
       };
       var autoSyncCard = function (card) {
         var portal = card.el;
+        // The scan marked this field suspicious (see the scan warnings / the
+        // QR plate check): its kiosk card carries a light orange border.
+        var suspectTarget = "";
+        try {
+          suspectTarget = AUTO_KEY_TARGETS[autoFieldKeyFor(portal)] || "";
+        } catch (e) {}
+        if (card.node && card.node.classList) {
+          card.node.classList.toggle(
+            "auto-suspect",
+            Boolean(suspectTarget) &&
+              (PAYLOAD.suspicious || []).indexOf(suspectTarget) !== -1
+          );
+        }
         if (card.kind === "checkbox") {
           if (card.ourInput) card.ourInput.checked = portal.checked === true;
           if (card.node && card.node.classList && portal.checked === true) {

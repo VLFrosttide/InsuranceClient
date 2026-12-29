@@ -1965,15 +1965,17 @@ function normalizePlateText(value) {
 }
 
 // The QR code is printed on the certificate by the issuing authority, the OCR
-// value is only a reading of it. A disagreement is not silently corrected: the
-// OCR plate stays in the form, outlined in orange, with a visible warning that
-// shows both values so the worker can check the paper.
+// value is only a reading of it. The QR plate is therefore the value the form
+// uses; the OCR plate stays in the warning (both values are shown) and the
+// plate field is marked suspicious, so it is outlined in orange for a check.
 function withQrPlateCheck(result, qrText) {
   if (!result) return result;
   const qrPlate = plateFromQrText(qrText);
   if (!qrPlate) return result;
   const ocrPlate = normalizePlateText(result.fields && result.fields.CarNumber);
   if (!ocrPlate || ocrPlate === qrPlate) return result;
+  if (!result.fields) result.fields = {};
+  result.fields.CarNumber = qrPlate;
   if (!Array.isArray(result.suspicious)) result.suspicious = [];
   if (!result.suspicious.includes("CarNumber")) result.suspicious.push("CarNumber");
   if (!Array.isArray(result.warnings)) result.warnings = [];
