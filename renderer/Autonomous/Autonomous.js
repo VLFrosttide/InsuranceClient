@@ -1301,6 +1301,22 @@ function kioskBulinsLabels() {
     date: t("email.date"),
   };
 }
+// The next blanc from the stack the admin loaded in Settings
+// (docs/blanc-stack.md): the sheet on top of the kiosk's printer. The portal
+// wizard fills its "Blank number" control from the fields the visit starts
+// with, so the number the policy is issued under is the one that was typed here.
+// Empty when no stack is loaded (or it is used up): the wizard then leaves the
+// field to the portal exactly as before.
+function nextPrinterBlanc() {
+  try {
+    if (typeof nextBlancNumber !== "function") return "";
+    const next = nextBlancNumber();
+    return next ? String(next) : "";
+  } catch (err) {
+    return "";
+  }
+}
+
 // Start the walk-in for one scan: claim it in main, then open the Bulins portal
 // with the OCR values on this window (autonomous: true).
 async function handleScan(scan) {
@@ -1389,6 +1405,10 @@ async function handleScan(scan) {
       localStorage.setItem("desktopPdfWatchSinceMs", String(Date.now()));
     } catch (err) {}
     const pricingPromise = loadWalkInPricing();
+    const printerBlanc = nextPrinterBlanc();
+    if (printerBlanc) {
+      klog(`visit ${visitId}: the blanc ${printerBlanc} comes from the printer's stack.`);
+    }
     let started = null;
     try {
       started = await window.bridge.BulinsOpen({
@@ -1398,7 +1418,17 @@ async function handleScan(scan) {
         paymentType: "Cash",
         source: "scan",
         scanId: scan.id || "",
-        fields: scan.fields || {},
+        // The next blanc from the printer's stack wins over anything the
+        // certificate read: only the administrator can see which sheet is on
+        // top of the printer.
+        fields: {
+          ...(scan.fields || {}),
+          ...(printerBlanc ? { BlancNumber: printerBlanc } : {}),
+        },
+        // What the certificate itself read stays the scan's own fields: the
+        // blanc came from Settings, not from the paper, so the wizard must not
+        // badge it as scanned.
+        scanFields: scan.fields || {},
         suspicious: scan.suspicious || [],
         translations: scan.translations,
         conflicts: scan.conflicts,

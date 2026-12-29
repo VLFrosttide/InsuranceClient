@@ -403,6 +403,37 @@ function mirrorContext() {
     );
   });
 
+  await check("the kiosk's portal wizard is filled with the next blanc before it opens", () => {
+    const helper = fnBody(KIOSK, "nextPrinterBlanc");
+    ok(helper.includes("nextBlancNumber()"), "the blanc comes from the same stack the Settings card writes");
+    ok(
+      helper.includes('typeof nextBlancNumber !== "function"') && helper.includes('return ""'),
+      "a missing mirror or an empty / used-up stack simply leaves the wizard without a blanc"
+    );
+    const scan = KIOSK.slice(
+      KIOSK.indexOf("async function handleScan"),
+      KIOSK.indexOf("function handleBulinsClosed")
+    );
+    const readAt = scan.indexOf("const printerBlanc = nextPrinterBlanc();");
+    const openAt = scan.indexOf("window.bridge.BulinsOpen({");
+    ok(readAt > 0 && openAt > readAt, "the next blanc is read before the visit is opened");
+    const open = scan.slice(openAt, scan.indexOf("} catch (err) {\n      started ="));
+    ok(open.includes("...(scan.fields || {})"), "the scan values still travel with the visit");
+    ok(
+      open.includes("...(printerBlanc ? { BlancNumber: printerBlanc } : {})"),
+      "the blanc is one of the visit's fields, so the wizard fills the portal's blanc box"
+    );
+    ok(
+      open.indexOf("...(scan.fields || {})") <
+        open.indexOf("...(printerBlanc ? { BlancNumber: printerBlanc } : {})"),
+      "the printer's blanc wins over anything the certificate read"
+    );
+    ok(
+      open.includes("scanFields: scan.fields || {}"),
+      "the blanc is not reported as a value the certificate read"
+    );
+  });
+
   await check("the next blanc goes into an empty box of the kiosk's visit only", () => {
     const prefill = fnBody(FORM, "prefillBlancFromStack");
     ok(prefill.includes("if (!KioskVisit) return false;"), "the kiosk's visit only");
@@ -479,8 +510,6 @@ function mirrorContext() {
   console.log(`\n${passed} passed, ${failed} failed`);
   if (failed) process.exit(1);
 })();
-
-
 
 
 

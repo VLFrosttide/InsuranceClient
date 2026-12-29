@@ -39,6 +39,13 @@ lowest number still in the stack - into `BlancNumberInput` the moment the form
 loads. That is the blanc the kiosk's auto-save needs: without it the form waits
 for a PDF to bring one and then reveals itself for an employee.
 
+**Before the portal opens.** `Autonomous.js` reads the same next blanc
+(`nextPrinterBlanc` -> `nextBlancNumber`) and sends it as `fields.BlancNumber`
+to `BulinsOpen`, so the kiosk wizard fills the portal's **Blank number** box
+with the sheet on top of the printer. Without this the wizard showed that
+control empty and the policy was issued under whatever blanc the portal chose,
+not the number entered in Settings.
+
 * **Only the kiosk's own visit.** `KioskVisit` is false for every other form -
   a worker's walk-in, a walk-in the dashboard completed on the portal, an email
   policy and a broker request all keep their own blanc.
