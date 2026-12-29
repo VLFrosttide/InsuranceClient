@@ -169,6 +169,26 @@ const STUBS = `
   function paymentLabel(value) { return String(value || ""); }
   function toast(text, type) { __toasts.push({ text, type }); }
   async function api(url, options) { return __api(url, options); }
+  async function loadInsuranceDocumentFile(blancNumber, document, options) {
+    __documentCalls.push({
+      kind: "insurance",
+      blancNumber,
+      id: document.id,
+      pdf: Boolean(options && options.pdf),
+    });
+    return Object.assign({}, document, {
+      mimeType: options && options.pdf ? "application/pdf" : document.mimeType,
+      base64: "c2FtcGxl",
+    });
+  }
+  async function loadRequestDocumentFile(requestId, document) {
+    __documentCalls.push({ kind: "request", requestId, id: document.id });
+    return Object.assign({}, document, { base64: "c2FtcGxl" });
+  }
+  async function attachmentContextMenu(file) {
+    __attachmentFile = file;
+    __documentCalls.push({ kind: "menu", filename: file.filename, mimeType: file.mimeType });
+  }
   function appConfirm() { return Promise.resolve(__confirmAnswer); }
   const Content = { children: [], replaceChildren(...kids) { this.children = kids; } };
   // The annul dialog's neighbours in WorkPage.js.
@@ -200,6 +220,8 @@ const renderContext = () => {
   vm.runInContext(LEDGER_SECTION, ctx, { filename: "WorkPage-ledger-amount.js" });
   vm.runInContext(STUBS, ctx, { filename: "stubs.js" });
   ctx.__toasts = [];
+  ctx.__documentCalls = [];
+  ctx.__attachmentFile = null;
   ctx.__confirmAnswer = true;
   return ctx;
 };
@@ -323,6 +345,158 @@ const PENDING = {
       ).length,
       2,
       "the two stat cards"
+    );
+  });
+
+  await check("the card shows every policy file and downloads PDFs as PDFs", async () => {
+    const ctx = renderContext();
+    const row = {
+      ...PENDING.annulments[0],
+      AnnulRequestId: 42,
+      RequestId: 42,
+      RequestDocuments: [
+        {
+          id: 70,
+          requestId: 42,
+          filename: "annul-photo.jpg",
+          mimeType: "image/jpeg",
+          direction: "client",
+        },
+      ],
+      InsuranceDocuments: [
+        {
+          id: 10,
+          requestId: 9,
+          blancNumber: "2223334",
+          filename: "broker-original.jpg",
+          sourceName: "broker-original.jpg",
+          mimeType: "image/jpeg",
+          direction: "client",
+        },
+        {
+          id: 11,
+          blancNumber: "2223334",
+          filename: "policy.jpg",
+          sourceName: "policy.pdf",
+          mimeType: "image/jpeg",
+          direction: "employee",
+        },
+        {
+          id: 12,
+          blancNumber: "2223334",
+          filename: "policy.pdf",
+          sourceName: "policy.pdf",
+          mimeType: "application/pdf",
+          direction: "employee",
+        },
+        {
+          id: 13,
+          blancNumber: "2223334",
+          filename: "invoice.jpg",
+          sourceName: "invoice.pdf",
+          mimeType: "image/jpeg",
+          direction: "employee",
+        },
+        {
+          id: 14,
+          blancNumber: "2223334",
+          filename: "invoice.pdf",
+          sourceName: "invoice.pdf",
+          mimeType: "application/pdf",
+          direction: "employee",
+        },
+      ],
+    };
+    const card = run(ctx, "annulledCardNode(__row, 1)", { __row: row });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const tiles = findClass(card, "annulled-attachment");
+    eq(tiles.length, 4, "the broker photo, both PDFs and the annulment card photo");
+    const names = tiles.map(renderText).join(" ");
+    ok(names.includes("broker-original.jpg"), "the broker's original photo");
+    ok(names.includes("annul-photo.jpg"), "the annulment card's photo");
+    ok(names.includes("policy.pdf") && names.includes("invoice.pdf"), "both PDFs");
+    ok(!names.includes("policy.jpg") && !names.includes("invoice.jpg"), "rendered page copies are deduplicated by the PDFs");
+    eq(tiles.filter((tile) => tile.classes.includes("is-pdf")).length, 2, "the PDFs have their own tiles");
+    const calls = run(ctx, "__documentCalls");
+    ok(
+      calls.some((call) => call.kind === "insurance" && call.id === 10 && call.pdf === false),
+      "the broker photo comes from the insurance"
+    );
+    ok(
+      calls.some((call) => call.kind === "request" && call.requestId === 42 && call.id === 70),
+      "the annulment card photo still comes from its request"
+    );
+    ok(!calls.some((call) => call.id === 11 || call.id === 13), "no page-picture downloads for PDFs");
+
+    const policyPdf = tiles.find((tile) => renderText(tile).includes("policy.pdf"));
+    fire(policyPdf, "click");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    ok(
+      calls.some(
+        (call) =>
+          call.kind === "insurance" &&
+          call.id === 12 &&
+          call.pdf === true
+      ),
+      "a PDF is fetched with the PDF flag, not as its page picture"
+    );
+    const menu = run(ctx, "__attachmentFile");
+    ok(menu && menu.filename === "policy.pdf", "the PDF opens in the attachment menu");
+    eq(menu.mimeType, "application/pdf", "with the real PDF MIME type");
+  });
+
+  await check("legacy broker photos read the original request that carried them", async () => {
+    const ctx = renderContext();
+    const row = {
+      ...PENDING.annulments[0],
+      RequestId: null,
+      RequestDocuments: [],
+      InsuranceDocuments: [
+        {
+          id: 15,
+          requestId: 77,
+          blancNumber: null,
+          filename: "old-broker-photo.jpg",
+          mimeType: "image/jpeg",
+          direction: "client",
+        },
+      ],
+    };
+    const card = run(ctx, "annulledCardNode(__row, 0)", { __row: row });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const calls = run(ctx, "__documentCalls");
+    ok(
+      calls.some(
+        (call) => call.kind === "request" && call.requestId === 77 && call.id === 15
+      ),
+      "an unlinked old photo is read through its own original request"
+    );
+    const photo = findClass(card, "annulled-attachment")[0];
+    ok(photo && renderText(photo).includes("old-broker-photo.jpg"), "the legacy photo is shown");
+  });
+
+  await check("the annulment card's own photos still work without the policy list", async () => {
+    const ctx = renderContext();
+    const row = {
+      ...PENDING.annulments[0],
+      RequestId: 42,
+      RequestDocuments: [
+        {
+          id: 70,
+          requestId: 42,
+          filename: "annul-photo.jpg",
+          mimeType: "image/jpeg",
+          direction: "client",
+        },
+      ],
+    };
+    const card = run(ctx, "annulledCardNode(__row, 0)", { __row: row });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    eq(findClass(card, "annulled-attachment").length, 1, "the existing request photo is kept");
+    const calls = run(ctx, "__documentCalls");
+    ok(
+      calls.some((call) => call.kind === "request" && call.requestId === 42 && call.id === 70),
+      "it uses the request endpoint as before"
     );
   });
 

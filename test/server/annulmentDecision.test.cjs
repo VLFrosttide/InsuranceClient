@@ -69,6 +69,8 @@ let periods = [];
 let mistakes = [];
 let queries = [];
 let nextMistakeId = 500;
+let requestDocumentsByRequest = new Map();
+let policyDocumentsByBlanc = new Map();
 
 // The money helpers are stubs, so the checks assert exactly which movements the
 // endpoint asks for.
@@ -168,6 +170,8 @@ function resetFixtures(overrides = {}) {
   movements.length = 0;
   brokerRestores.length = 0;
   nextMistakeId = 500;
+  requestDocumentsByRequest = new Map();
+  policyDocumentsByBlanc = new Map();
 }
 
 // --- the in-memory database --------------------------------------------------
@@ -205,7 +209,7 @@ const fakeDb = {
           ? [
               {
                 ...policy,
-                RequestId: null,
+                RequestId: policy.AnnulRequestId ?? null,
                 RequestBrokerId: null,
                 RequestReason: null,
                 RequestExpiresAt: null,
@@ -340,11 +344,26 @@ const fakeDb = {
 };
 
 // --- the router, loaded for real ---------------------------------------------
+let lastDownloadOptions = null;
+const attachmentDeliveryStub =
+  require("../serverStubs.cjs").attachmentDeliveryStub();
+attachmentDeliveryStub.prepareStoredDocumentForDownload = async (
+  document,
+  options = {}
+) => {
+  lastDownloadOptions = options;
+  return {
+    ...document,
+    mimeType: options.pdfAsFile ? "application/pdf" : "image/jpeg",
+    base64: "c2FtcGxl",
+  };
+};
+
 const STUBS = {
   "../Mail/branchRouting.js": require(serverFile("Mail", "branchRouting.js")),
   // The server file is loaded for real; the modules it loads at start-up that
   // this test does not exercise get the shared harmless stub (test/serverStubs.cjs).
-  "../Mail/attachmentDelivery.js": require("../serverStubs.cjs").attachmentDeliveryStub(),
+  "../Mail/attachmentDelivery.js": attachmentDeliveryStub,
   "./InsuranceKinds.js": require(serverFile("Requests", "InsuranceKinds.js")),
   // The real payroll module: the salary-month rule and the default base salary
   // used when a worker's payroll row has not been created yet come from it.
@@ -442,6 +461,28 @@ const STUBS = {
     addRequestDocuments: async () => {},
     getBrokerRequest: async () => null,
     approveAnnulmentCardForPolicy: async () => null,
+    listRequestDocuments: async (_db, requestIds) => {
+      const out = new Map();
+      for (const id of requestIds) {
+        if (requestDocumentsByRequest.has(Number(id))) {
+          out.set(Number(id), requestDocumentsByRequest.get(Number(id)));
+        }
+      }
+      return out;
+    },
+    listPolicyDocuments: async (_db, blancNumbers) => {
+      const out = new Map();
+      for (const key of blancNumbers) {
+        if (policyDocumentsByBlanc.has(String(key))) {
+          out.set(String(key), policyDocumentsByBlanc.get(String(key)));
+        }
+      }
+      return out;
+    },
+    getInsuranceDocument: async (_db, blancNumber, documentId) => {
+      const documents = policyDocumentsByBlanc.get(String(blancNumber)) || [];
+      return documents.find((document) => Number(document.id) === Number(documentId)) || null;
+    },
   },
   "./PaymentSchedule.js": { getSchedule: async () => null },
   "../db/branches.js": { isBranchEnabled: async () => true },
@@ -539,6 +580,92 @@ const decide = (body, opts = {}) =>
     eq(card.InEffect, false, "the card knows the policy has not started");
     eq(card.PayrollName, "worker1", "the author's payroll card");
     eq(card.PayrollEmployeeId, 1, "its id");
+  });
+
+  await check("a pending card carries the policy dossier beside its annulment photos", async () => {
+    resetFixtures({ AnnulRequestId: 42, RequestId: 42 });
+    requestDocumentsByRequest.set(42, [
+      { id: 10, requestId: 42, filename: "damage.jpg", mimeType: "image/jpeg" },
+    ]);
+    policyDocumentsByBlanc.set("1234567", [
+      {
+        id: 11,
+        blancNumber: "1234567",
+        direction: "client",
+        filename: "broker.jpg",
+        mimeType: "image/jpeg",
+        sourceName: "broker.jpg",
+      },
+      {
+        id: 12,
+        blancNumber: "1234567",
+        direction: "employee",
+        filename: "policy.pdf",
+        mimeType: "application/pdf",
+        sourceName: "policy.pdf",
+      },
+      {
+        id: 13,
+        blancNumber: "1234567",
+        direction: "employee",
+        filename: "invoice.pdf",
+        mimeType: "application/pdf",
+        sourceName: "invoice.pdf",
+      },
+    ]);
+    const r = await call("get", "/admin/annulments");
+    eq(r.statusCode, 200, "status");
+    const card = r.body.annulments[0];
+    eq(
+      card.RequestDocuments.map((doc) => doc.id),
+      [10],
+      "the current annulment card keeps its own photo list"
+    );
+    eq(
+      card.InsuranceDocuments.map((doc) => doc.filename),
+      ["broker.jpg", "policy.pdf", "invoice.pdf"],
+      "every file associated with the insurance is listed"
+    );
+    ok(
+      card.InsuranceDocuments.every((doc) => doc.base64 === undefined),
+      "the dossier list carries metadata only"
+    );
+  });
+
+  await check("an insurance PDF can be fetched as the PDF for admin review", async () => {
+    resetFixtures();
+    policyDocumentsByBlanc.set("1234567", [
+      {
+        id: 12,
+        blancNumber: "1234567",
+        direction: "employee",
+        filename: "policy.pdf",
+        mimeType: "application/pdf",
+      },
+    ]);
+    const params = { blancNumber: "1234567", docId: "12" };
+    let r = await call("get", "/insurances/:blancNumber/documents/:docId", {
+      params,
+      query: { pdf: "1" },
+    });
+    eq(r.statusCode, 200, "status");
+    eq(
+      lastDownloadOptions,
+      { pdfAsFile: true },
+      "the stored PDF is delivered as a file"
+    );
+    eq(r.body.document.mimeType, "application/pdf", "the real PDF reaches the admin");
+
+    r = await call("get", "/insurances/:blancNumber/documents/:docId", {
+      params,
+      query: {},
+    });
+    eq(r.statusCode, 200, "status");
+    eq(
+      lastDownloadOptions,
+      {},
+      "the office thumbnail keeps the rendered picture by default"
+    );
   });
 
   await check("the list leaves out everything that is not waiting", async () => {

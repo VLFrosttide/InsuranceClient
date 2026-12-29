@@ -3452,8 +3452,9 @@ input[type="file"].hidden {
   overflow-wrap: anywhere;
 }
 
-/* The photos the broker sent with the card: a row of thumbnails, each one a
-   button that opens the attachment window (WorkPage.js: annulledAttachmentsNode). */
+/* Every file of the insurance: photo thumbnails and PDF tiles, each one a
+   button that opens the attachment menu/window (WorkPage.js:
+   annulledAttachmentsNode). */
 .annulled-attachments {
   margin: 0 0 12px;
   padding: 10px 12px;
@@ -3464,6 +3465,11 @@ input[type="file"].hidden {
 .annulled-attachments .annulled-field-label {
   display: block;
   margin-bottom: 8px;
+}
+.annulled-attachments-hint {
+  margin: -3px 0 9px;
+  font-size: 11px;
+  line-height: 1.4;
 }
 .annulled-attachment-grid {
   display: flex;
@@ -3499,6 +3505,14 @@ input[type="file"].hidden {
   border-radius: 6px;
   background: rgba(0, 0, 0, 0.24);
   overflow: hidden;
+}
+.annulled-attachment.is-pdf .annulled-attachment-preview {
+  background: rgba(226, 104, 104, 0.12);
+}
+.annulled-attachment.is-pdf .annulled-attachment-file {
+  color: #f0aaaa;
+  font-weight: 700;
+  letter-spacing: 0.08em;
 }
 .annulled-attachment-image {
   max-width: 100%;

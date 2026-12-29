@@ -104,6 +104,11 @@ The broker-facing endpoints (`/client/requests/...`, `/api/broker/v1/...`)
 still deliver the real PDF with the picture beside it as `preview` - a broker's
 paperwork stays a proper PDF.
 
+The Annulled tab also needs the real policy PDFs. Its card fetches policy files
+through `GET /insurances/:blancNumber/documents/:docId?pdf=1`, which keeps a
+stored final PDF as `application/pdf` for review, download and printing. Without
+`?pdf=1` that endpoint still returns the rendered picture used for thumbnails.
+
 ## Size policy (server side)
 
 - **Hard limit 30 MB**: nothing larger is accepted or delivered. A PDF over the

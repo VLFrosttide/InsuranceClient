@@ -802,6 +802,35 @@ async function loadRequestDocumentFile(requestId, document) {
   return file;
 }
 
+// The insurance's own files (the broker's photo, the final PDFs and their page
+// pictures) use the per-policy endpoint instead of a request id. The optional
+// `pdf` asks the server for the stored final PDF itself; without it the office
+// receives a rendered picture, which is what a thumbnail needs.
+const insuranceDocumentFiles = new Map(); // `${blanc}:${id}[:pdf]` -> file
+
+async function loadInsuranceDocumentFile(blancNumber, document, options = {}) {
+  const key = `${blancNumber}:${document.id}${options.pdf ? ":pdf" : ""}`;
+  let file = insuranceDocumentFiles.get(key) || null;
+  if (file) return file;
+  const query = options.pdf ? "?pdf=1" : "";
+  const data = await api(
+    `/insurances/${encodeURIComponent(blancNumber)}/documents/${document.id}${query}`
+  );
+  const loaded = data && data.document;
+  if (!loaded || !loaded.base64) throw new Error(t("serverError"));
+  file = {
+    filename: loaded.filename || document.filename,
+    mimeType: loaded.mimeType || document.mimeType,
+    base64: loaded.base64,
+  };
+  if (insuranceDocumentFiles.size >= REQUEST_DOCUMENT_CACHE_MAX) {
+    const oldest = insuranceDocumentFiles.keys().next().value;
+    if (oldest !== undefined) insuranceDocumentFiles.delete(oldest);
+  }
+  insuranceDocumentFiles.set(key, file);
+  return file;
+}
+
 async function printRequestDocument(requestId, document) {
   const file = await loadRequestDocumentFile(requestId, document);
 
@@ -22773,8 +22802,8 @@ function annulledCardNode(row, index) {
     card.appendChild(reasonBox);
   }
 
-  // The photos the broker sent with its card (a broker's annulment request is a
-  // broker_request: its files hang off that card).
+  // Every file associated with the policy: its original broker request photo,
+  // the office's final PDFs, and the photos on any annulment card for it.
   const attachments = annulledAttachmentsNode(row);
   if (attachments) card.appendChild(attachments);
 
@@ -22782,37 +22811,122 @@ function annulledCardNode(row, index) {
   return card;
 }
 
-// The photos the broker attached to its annulment card. The files hang off the
-// broker's REQUEST (RequestId) and the list only carries their metadata, so the
-// bytes are read per picture through the same endpoint the request panel uses
-// (GET /requests/:id/documents/:docId). A picture becomes a thumbnail; clicking
-// it - or right-clicking it - opens the office's attachment window with its
-// print action, exactly like a request's files.
+// The policy's whole dossier on the card. GET /admin/annulments sends the
+// current annulment card's photos as RequestDocuments and everything else
+// associated with the insurance as InsuranceDocuments (the broker's photo from
+// the original request, the office's final PDFs, their page pictures, and
+// earlier/current annulment cards). Only metadata travels in the list; each
+// file is downloaded when its thumbnail is drawn or when it is opened.
 function annulledAttachmentsNode(row) {
-  const documents = Array.isArray(row && row.RequestDocuments)
-    ? row.RequestDocuments.filter((document) => document && document.id)
-    : [];
-  const requestId = Number(row && row.RequestId);
-  if (!Number.isInteger(requestId) || requestId <= 0 || documents.length === 0) {
-    return null;
-  }
+  const documents = annulledDocumentsForCard(row);
+  if (documents.length === 0) return null;
 
   const box = el("div", null, { class: "annulled-attachments" });
   box.appendChild(
     el("span", t("annulled.attachments"), { class: "annulled-field-label" })
   );
+  box.appendChild(
+    el("p", t("annulled.attachmentsHint"), {
+      class: "annulled-attachments-hint muted",
+    })
+  );
   const grid = el("div", null, { class: "annulled-attachment-grid" });
   for (const document of documents) {
-    grid.appendChild(annulledAttachmentNode(requestId, document));
+    grid.appendChild(annulledAttachmentNode(row, document));
   }
   box.appendChild(grid);
   return box;
 }
 
-function annulledAttachmentNode(requestId, document) {
+// True for a stored PDF or its PDF counterpart. Both the MIME type and the
+// delivered name are checked: older rows occasionally carry only the name.
+function annulledIsPdfDocument(document) {
+  const mime = String((document && document.mimeType) || "")
+    .split(";")[0]
+    .trim()
+    .toLowerCase();
+  return (
+    mime === "application/pdf" ||
+    /\.pdf$/i.test(String((document && document.filename) || "").trim())
+  );
+}
+
+// The request/policy pair the files of one card come from. A document linked
+// to the policy is read through the insurance endpoint; a document that only
+// hangs off a broker request (an annulment card's photo, or an older insurance
+// request whose photo was never back-linked) keeps using the request endpoint.
+function annulledDocumentSource(row, document) {
+  const policyBlanc = String((row && row.BlancNumber) ?? "").trim();
+  const docBlanc = String(
+    (document && (document.blancNumber ?? document.BlancNumber)) ?? ""
+  ).trim();
+  if (policyBlanc && docBlanc === policyBlanc) {
+    return { kind: "insurance", blancNumber: policyBlanc };
+  }
+  const documentRequestId = Number(
+    document && (document.requestId ?? document.RequestId)
+  );
+  if (Number.isInteger(documentRequestId) && documentRequestId > 0) {
+    return { kind: "request", requestId: documentRequestId };
+  }
+  if (docBlanc) return { kind: "insurance", blancNumber: docBlanc };
+  return null;
+}
+
+// The visible files of one card: the policy's dossier plus the current
+// annulment card's photos, de-duplicated by document id. The server stores a
+// final PDF both as the original file and as its rendered page pictures; when
+// the original PDF is present its page renders are the same document, so the
+// card shows the downloadable PDF instead of duplicate pictures. A picture
+// that got a generated PDF counterpart is not hidden - the original photo and
+// its PDF are both kept, so the admin can see exactly what was uploaded.
+function annulledDocumentsForCard(row) {
+  const documents = [];
+  const seen = new Set();
+  const add = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const document of list) {
+      if (!document) continue;
+      const id = Number(document.id);
+      if (Number.isInteger(id) && id > 0) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+      }
+      documents.push(document);
+    }
+  };
+  add(row && row.InsuranceDocuments);
+  add(row && row.RequestDocuments);
+
+  const originalPdfSources = new Set();
+  for (const document of documents) {
+    const direction = String((document && document.direction) || "").toLowerCase();
+    if (direction !== "employee" || !annulledIsPdfDocument(document)) continue;
+    const source = String(
+      (document && (document.sourceName || document.filename)) || ""
+    )
+      .trim()
+      .toLowerCase();
+    if (source.endsWith(".pdf")) originalPdfSources.add(source);
+  }
+  return documents.filter((document) => {
+    const direction = String((document && document.direction) || "").toLowerCase();
+    if (direction !== "employee" || annulledIsPdfDocument(document)) return true;
+    const source = String(
+      (document && (document.sourceName || document.filename)) || ""
+    )
+      .trim()
+      .toLowerCase();
+    return !originalPdfSources.has(source);
+  });
+}
+
+function annulledAttachmentNode(row, document) {
   const filename = String((document && document.filename) || "file");
+  const isPdf = annulledIsPdfDocument(document);
+  const source = annulledDocumentSource(row, document);
   const button = el("button", null, {
-    class: "annulled-attachment",
+    class: `annulled-attachment${isPdf ? " is-pdf" : ""}`,
     type: "button",
     title: filename,
     "aria-label": `${t("annulled.attachmentOpen")}: ${filename}`,
@@ -22824,9 +22938,24 @@ function annulledAttachmentNode(requestId, document) {
   // One copy of the bytes per attachment: opening it after the thumbnail was
   // drawn must not download the picture a second time.
   let file = null;
+  const load = async (rawPdf) => {
+    if (!source) throw new Error(t("serverError"));
+    if (source.kind === "insurance") {
+      return loadInsuranceDocumentFile(source.blancNumber, document, {
+        pdf: rawPdf === true,
+      });
+    }
+    return loadRequestDocumentFile(source.requestId, document);
+  };
   const open = async () => {
     try {
-      const loaded = file || (await loadRequestDocumentFile(requestId, document));
+      // A policy PDF is fetched as the real PDF (not its page picture) so the
+      // admin can read every page, print it, or save/download the original.
+      const loaded =
+        file ||
+        (await load(
+          isPdf && source && source.kind === "insurance"
+        ));
       file = loaded;
       await attachmentContextMenu(loaded);
     } catch (err) {
@@ -22841,7 +22970,7 @@ function annulledAttachmentNode(requestId, document) {
 
   const mimeType = String((document && document.mimeType) || "").toLowerCase();
   if (mimeType.startsWith("image/")) {
-    loadRequestDocumentFile(requestId, document)
+    load(false)
       .then((loaded) => {
         file = loaded;
         preview.replaceChildren(
@@ -22865,7 +22994,9 @@ function annulledAttachmentNode(requestId, document) {
       });
   } else {
     preview.appendChild(
-      el("span", t("annulled.attachmentFile"), { class: "annulled-attachment-file" })
+      el("span", isPdf ? "PDF" : t("annulled.attachmentFile"), {
+        class: "annulled-attachment-file",
+      })
     );
   }
   return button;

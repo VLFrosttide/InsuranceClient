@@ -69,6 +69,32 @@ The decision is validated server-side: it only runs while `AnnulPending = 1` and
 `Annulled = 0`, the payer must be `broker` / `worker` / `none`, and the tax must
 be a non-negative number.
 
+## The files on an annulment card
+
+The admin decides with the policy's paperwork in view, so each waiting card
+shows every file associated with the insurance:
+
+* the broker's original photo from the insurance request that became the policy
+  (`broker_request_documents.BlancNumber`, or the request's
+  `InsuranceBlancNumber` for a photo saved before the back-link);
+* the office's final files — the policy and invoice PDFs, plus their rendered
+  page pictures;
+* the photos attached to the current annulment card, and any earlier annulment
+  card for the same policy (`broker_requests.TargetBlancNumber`).
+
+`GET /admin/annulments` sends the current card's photos as `RequestDocuments`
+and the rest of the dossier as `InsuranceDocuments`. Both are metadata only.
+The office renders a final PDF's page picture when it needs a thumbnail and
+fetches the stored file itself through
+`GET /insurances/:blancNumber/documents/:docId?pdf=1`; without `?pdf=1` that
+endpoint keeps returning the rendered picture. Clicking a tile opens the
+attachment menu (new window, new window and print, or the default app), so an
+admin can inspect the file and print/download it before submitting a decision.
+
+The card hides a final PDF's rendered page pictures when the original PDF row
+is present: they are the same document. A photo that only got a generated PDF
+counterpart is not hidden — both the original picture and its PDF are shown.
+
 ## The tax box on the card
 
 The 1 or 9 the server suggests is only a **pre-filled** figure. The admin types
