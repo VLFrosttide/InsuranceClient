@@ -90,6 +90,12 @@ const CONTRACT_PAGE = {
     },
     {
       tag: "input",
+      label: "Единен номер на полица:",
+      name: "border.GFNumber",
+      value: "171446",
+    },
+    {
+      tag: "input",
       label: "Начална дата на валидност:",
       name: "contract.ContractBegin",
       value: "19.11.2026",
@@ -158,6 +164,8 @@ const CLIENT_PAGE = {
     eq(record.StartDate, "19.11.2026", "the form start date is the contract one");
     eq(record.Duration, "1 месец", "the period is the form option");
     eq(record.BlancSeries, "FA", "the blank series is remembered for the next policy");
+    eq(record.BlancNumber, "171446", "the unified policy number after Серия is the blanc");
+    ok(!("PolicyNumber" in record), "it is not the policy number");
   });
   await check("the period is found by its 'Период:' label, whatever its name", () => {
     const record = extractInsuranceRecord({
@@ -346,7 +354,20 @@ const CLIENT_PAGE = {
     eq(recordKeyForControlName("vehicle.dkn"), "CarNumber");
     eq(recordKeyForControlName("Vehicle.DKN"), "CarNumber");
     eq(recordKeyForControlName("border.ClientFullName"), "ClientName");
+    eq(recordKeyForControlName("border.GFNumber"), "BlancNumber");
     eq(recordKeyForControlName("unknown.control"), "");
+  });
+
+  await check("the unified policy number box after Серия is the blanc number", () => {
+    const byLabel = extractInsuranceRecord({
+      inputs: [
+        { tag: "input", label: "Серия:", name: "border.Series", value: "FA" },
+        { tag: "input", label: "Единен номер на полица:", value: "171446" },
+      ],
+    });
+    eq(byLabel.BlancNumber, "171446", "the label after Серия names the blanc");
+    ok(!("PolicyNumber" in byLabel), "the label's полица does not make it the policy number");
+    eq(byLabel.BlancSeries, "FA", "the series stays on its own field");
   });
 
   await check("a plate typed on VehicleStep reaches the visit record", () => {

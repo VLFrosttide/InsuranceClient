@@ -428,9 +428,13 @@ form.
   `renderer/AddInsurance/AddInsurance.js`).
 * **A number is accepted only in its own shape, and only once.** A policy number
   is 8 digits and the blank number 6 (the numbers this office issues), and one
-  control may feed only one of them. The portal's labels can name both numbers at
-  once ("Полица / Бланка №"), and its download has been seen naming the
-  sticker / payment slip like the policy (`BG_02_ FI<number>.pdf`): the shape is
+  control may feed only one of them. The portal's real blanc box is
+  `border.GFNumber`, printed "Единен номер на полица:" right after "Серия:"
+  (captured 17.11.2026): its label contains "полица", but the whole phrase and
+  the control name make it `BlancNumber` for the fill, the scrape and the kiosk
+  wizard. The labels can also name both numbers at once ("Полица / Бланка №"),
+  and its download has been seen naming the sticker / payment slip like the
+  policy (`BG_02_ FI<number>.pdf`): the shape is
   what decides the field, so a 6-digit value never becomes a policy number and
   the two fields can never hold the same value. **A value in the wrong shape is
   not taken at all** - from the portal record (`extractInsuranceRecord`), from a

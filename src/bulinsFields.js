@@ -59,7 +59,10 @@ export const FILL_TARGETS = [
   ["OwnerName", ["ad soyad", "adi soyadi", "adı soyadı", "isim", "sahibi", "owner", "име", "собственик"]],
   ["OwnerAddress", ["adres", "address", "адрес"]],
   ["PolicyNumber", ["poliçe", "police", "policy", "полица"]],
-  ["BlancNumber", ["blanc", "formul", "бланка"]],
+  // The portal's own blanc box is named border.GFNumber and printed "Единен
+  // номер на полица:" right after "Серия:". Without that phrase its label's
+  // "полица" matched only the policy number, so the blanc never reached it.
+  ["BlancNumber", ["blanc", "formul", "бланка", "единен номер на полица", "gfnumber"]],
   // The blank series next to the policy number. It is typed from the last one
   // the office used (see PAYLOAD.defaults.series), never from a scan.
   ["BlancSeries", ["серия", "series", "seri"]],
@@ -275,6 +278,13 @@ export function overlayPayload(
     conflicts: source.conflicts || {},
     workerFields: source.workerFields || [],
     scanFields: source.scanFields || source.fields || {},
+    // Values the visit's caller says are authoritative, so they may replace a
+    // number the portal already prefilled (today: the kiosk's next blanc from
+    // the printer stack). A value the worker typed is still never replaced -
+    // see the workerOwns check in runFill.
+    overwriteFields: (Array.isArray(source.overwriteFields) ? source.overwriteFields : [])
+      .filter((key) => typeof key === "string" && key)
+      .slice(0, 20),
     // Keys whose value does not look like what the field expects: outlined in
     // orange, still typed in (the worker checks it).
     suspicious: Array.isArray(source.suspicious) ? source.suspicious : [],
@@ -739,7 +749,9 @@ export const OVERLAY_SCRIPT = String.raw`
         "vehicle.rama": "Vin",
         "vehicle.vehiclehp.id": "VehicleKind", "vehicle.coupe.id": "Coupe",
         "vehicle.seats": "Seats", "border.clientfullname": "OwnerName",
-        "border.clientaddress": "OwnerAddress", "border.country.id": "Country"
+        "border.clientaddress": "OwnerAddress", "border.country.id": "Country",
+        // "Единен номер на полица:" right after "Серия:" - the blanc box.
+        "border.gfnumber": "BlancNumber"
       })[name] || "";
     };
 
@@ -806,7 +818,16 @@ export const OVERLAY_SCRIPT = String.raw`
       // A label that names BOTH numbers ("Полица / Бланка №", the portal's
       // shared hint) does not say which box this is: no guess at all. Guessing
       // one of them is how a worker's edit was filed under the wrong number.
-      if (matched.PolicyNumber && matched.BlancNumber) return "";
+      if (matched.PolicyNumber && matched.BlancNumber) {
+        // The real blanc box is printed "Единен номер на полица:": it says
+        // "полица", but "Единен номер" (and its GFNumber name) identifies
+        // this one box. A truly shared hint ("Полица / Бланка №") still
+        // yields no guess.
+        if (textHasKeyword(text, "единен номер на полица") || textHasKeyword(text, "gfnumber")) {
+          return "BlancNumber";
+        }
+        return "";
+      }
       return bestKey;
     };
 
@@ -2495,10 +2516,15 @@ export const OVERLAY_SCRIPT = String.raw`
           // The alarm and Купе are the two selects whose portal default is a
           // real-looking value ("Да" / "- няма -"), so a request/scan value may
           // replace it.
+          var authoritative =
+            Boolean(PAYLOAD.overwriteFields) &&
+            PAYLOAD.overwriteFields.indexOf(pair.key) !== -1 &&
+            !workerOwns(item.el);
           if (
             !fieldIsEmpty(item.el) && item.el.getAttribute("data-insurance-source") !== "office" &&
             pair.key !== "Alarm" &&
-            pair.key !== "Coupe"
+            pair.key !== "Coupe" &&
+            !authoritative
           ) {
             continue;
           }
@@ -4223,6 +4249,8 @@ export const OVERLAY_SCRIPT = String.raw`
         "result.policy": "policyNumber",
         "result.blanc": "blancNumber",
         "border.series": "blancSeries",
+        // "Единен номер на полица:" - the blanc box right after "Серия:".
+        "border.gfnumber": "blancNumber",
         "border.validitymonths": "duration",
         "contract.contractbegin": "startDate",
         // The starting hour and minute controls beside the start date. The
@@ -4602,6 +4630,10 @@ export const OVERLAY_SCRIPT = String.raw`
         [["isrightwheel", "right wheel", "right-hand drive", "десен волан", "дясно управление", "sag direksiyon"], "rightWheel"],
         [["име", "ad soyad", "adi soyadi", "isim", "owner", "собственик"], "clientName"],
         [["адрес", "address", "adres"], "clientAddress"],
+        // The portal's blanc box is "Единен номер на полица:" (after "Серия:").
+        // It also contains "полица", so this rule must come before the policy
+        // number's rule; the identity is the whole phrase.
+        [["единен номер на полица", "gfnumber"], "blancNumber"],
         [["полица", "policy", "poliçe", "police"], "policyNumber"],
         [["бланка", "blanc", "formul"], "blancNumber"],
         [["серия", "series", "seri"], "blancSeries"],

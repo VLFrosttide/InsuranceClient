@@ -43,6 +43,11 @@ const EXACT_NAMES = {
   // record carries it so the controller can remember the last one the office
   // used (see ./bulinsSeries.js).
   "border.Series": "BlancSeries",
+  // The blanc box right after "Серия:": printed "Единен номер на полица:",
+  // named border.GFNumber (captured 17.11.2026). The label's "полица" alone
+  // would otherwise read it as the policy number - its 6-digit shape rejects
+  // that, and the blanc was then never read at all.
+  "border.GFNumber": "BlancNumber",
 };
 
 // The two numbers on the portal's own pages. A policy number is also read out of
@@ -59,7 +64,7 @@ const EXACT_NAMES = {
 // saved walk-in ended up with the same number in both fields.
 const NUMBER_TARGETS = [
   ["PolicyNumber", ["полица", "policy", "poliçe", "police"]],
-  ["BlancNumber", ["blanc", "бланка", "formul"]],
+  ["BlancNumber", ["blanc", "бланка", "formul", "единен номер на полица", "gfnumber"]],
 ];
 
 // Does this value belong to that number's field? Only the two numbers are

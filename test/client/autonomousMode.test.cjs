@@ -2453,6 +2453,45 @@ function fakePage({ loginUrl = false, storage = null } = {}) {
     );
   });
 
+  await check("the kiosk's blanc number is typed into 'Единен номер на полица:' after Серия", () => {
+    const page = fakePage();
+    const series = page.makeInput({ name: "border.Series", value: "FA", placeholder: "Серия:" });
+    const unified = page.makeInput({
+      name: "border.GFNumber",
+      placeholder: "Единен номер на полица:",
+      value: "171446",
+    });
+    runOverlay(
+      page,
+      overlayPayload(
+        {
+          mode: "walkin",
+          source: "scan",
+          scanFile: "f.jpg",
+          autonomous: true,
+          visitId: "vBlancBox",
+          autoLang: "en",
+          autoCountry: "TR",
+          fields: { BlancNumber: "175973" },
+          scanFields: {},
+          overwriteFields: ["BlancNumber"],
+        },
+        { ready: true, fill: true, issued: false }
+      )
+    );
+    eq(unified.value, "175973", "the printer's next blanc replaces the portal's prefilled number");
+    eq(series.value, "FA", "the series is left as the portal had it");
+    const shadow = page.overlayShadow();
+    const labels = findClass(shadow.getElementById("autoFields"), "auto-card-label").map(
+      (n) => n.textContent
+    );
+    ok(
+      labels.includes("Blank number"),
+      `the box is shown as the blank number (got ${JSON.stringify(labels)})`
+    );
+    ok(!labels.includes("Policy number"), "it is not shown as a policy number");
+  });
+
   await check("the starting hour is its own card and the starting minutes are dropped", () => {
     // The policy page carries three controls at its start with the same words:
     // the starting date, the starting hour and the starting minute - all three

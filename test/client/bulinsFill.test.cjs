@@ -1952,6 +1952,74 @@ function fakePage() {
     eq(typed.value, "7", "a value the worker typed is never overwritten");
   });
 
+  await check("the blanc number lands in the portal's 'Единен номер на полица:' box after Серия", async () => {
+    // Captured Bulins form (17.11.2026): the control right after "Серия:" is
+    // named border.GFNumber and printed "Единен номер на полица:". Its label
+    // also contains "полица", so it used to be taken for the policy number;
+    // the next blanc (fields.BlancNumber) never reached it.
+    const page = fakePage();
+    const series = page.makeInput("Серия:", { name: "border.Series" });
+    const unified = page.makeInput("Единен номер на полица:", { name: "border.GFNumber" });
+    const policy = page.makeInput("Номер на полица:", { name: "result.policy" });
+    runOverlay(
+      page,
+      overlayPayload({ fields: { BlancNumber: "175973" } }, { fill: true, ready: true })
+    );
+    eq(unified.value, "175973", "the next blanc is typed into the unified policy number box");
+    eq(series.value, "", "the series field is not the blanc box");
+    eq(policy.value, "", "the policy number field never takes the blanc");
+
+    // A page that drops the control's name is still identified by its label.
+    const labelled = fakePage();
+    const byLabel = labelled.makeInput("Единен номер на полица:");
+    runOverlay(
+      labelled,
+      overlayPayload({ fields: { BlancNumber: "175973" } }, { fill: true, ready: true })
+    );
+    eq(byLabel.value, "175973", "the printed label alone is enough");
+
+    // The value the portal already holds is never overwritten.
+    const filled = fakePage();
+    const existing = filled.makeInput("Единен номер на полица:", {
+      name: "border.GFNumber",
+      value: "171446",
+    });
+    runOverlay(
+      filled,
+      overlayPayload({ fields: { BlancNumber: "175973" } }, { fill: true, ready: true })
+    );
+    eq(existing.value, "171446", "an existing unified policy number always stays");
+
+    // The kiosk marks its printer's blanc authoritative: it replaces a number
+    // the portal prefilled in that box.
+    const kiosk = fakePage();
+    const prefilled = kiosk.makeInput("Единен номер на полица:", {
+      name: "border.GFNumber",
+      value: "171446",
+    });
+    runOverlay(
+      kiosk,
+      overlayPayload(
+        { fields: { BlancNumber: "175973" }, overwriteFields: ["BlancNumber"] },
+        { fill: true, ready: true }
+      )
+    );
+    eq(prefilled.value, "175973", "the kiosk's next blanc replaces the portal's number");
+
+    // An edit in that box is the blanc number, not the policy number.
+    const edited = fakePage();
+    edited.sandbox.window.bulinsBridge = {
+      remember: (list) => edited.remembered.push(...list),
+    };
+    const editedGf = edited.makeInput("Единен номер на полица:", { name: "border.GFNumber" });
+    runOverlay(edited, overlayPayload({}, { fill: false, ready: true }));
+    editedGf.value = "175974";
+    edited.document.dispatch("input", editedGf, true);
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    eq(edited.remembered.length, 1, "the edit in the blanc box is reported");
+    eq(edited.remembered[0].target, "BlancNumber", "report: the blanc, not the policy number");
+  });
+
   await check("the visit's errors are drawn on the page and can be dismissed", async () => {
     const page = fakePage();
     const dismissed = [];

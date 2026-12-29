@@ -432,6 +432,10 @@ function mirrorContext() {
       open.includes("scanFields: scan.fields || {}"),
       "the blanc is not reported as a value the certificate read"
     );
+    ok(
+      open.includes('overwriteFields: printerBlanc ? ["BlancNumber"] : []'),
+      "the printer's blanc replaces a number the portal may have prefilled"
+    );
   });
 
   await check("the next blanc goes into an empty box of the kiosk's visit only", () => {
@@ -510,6 +514,5 @@ function mirrorContext() {
   console.log(`\n${passed} passed, ${failed} failed`);
   if (failed) process.exit(1);
 })();
-
 
 

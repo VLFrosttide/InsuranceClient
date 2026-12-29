@@ -1369,8 +1369,9 @@ function kioskBulinsLabels() {
 }
 // The next blanc from the stack the admin loaded in Settings
 // (docs/blanc-stack.md): the sheet on top of the kiosk's printer. The portal
-// wizard fills its "Blank number" control from the fields the visit starts
-// with, so the number the policy is issued under is the one that was typed here.
+// wizard fills the blanc box from the fields the visit starts with - the
+// border.GFNumber control printed "Единен номер на полица:" right after
+// "Серия:" - so the number the policy is issued under is the one typed here.
 // Empty when no stack is loaded (or it is used up): the wizard then leaves the
 // field to the portal exactly as before.
 function nextPrinterBlanc() {
@@ -1508,6 +1509,10 @@ async function handleScan(scan) {
         // blanc came from Settings, not from the paper, so the wizard must not
         // badge it as scanned.
         scanFields: scan.fields || {},
+        // The sheet on top of the kiosk's printer is authoritative: its blanc
+        // replaces a number the portal may have prefilled in the field after
+        // "Серия:" ("Единен номер на полица:").
+        overwriteFields: printerBlanc ? ["BlancNumber"] : [],
         suspicious: scan.suspicious || [],
         translations: scan.translations,
         conflicts: scan.conflicts,

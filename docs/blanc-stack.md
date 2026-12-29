@@ -41,16 +41,24 @@ for a PDF to bring one and then reveals itself for an employee.
 
 **Before the portal opens.** `Autonomous.js` reads the same next blanc
 (`nextPrinterBlanc` -> `nextBlancNumber`) and sends it as `fields.BlancNumber`
-to `BulinsOpen`, so the kiosk wizard fills the portal's **Blank number** box
-with the sheet on top of the printer. Without this the wizard showed that
-control empty and the policy was issued under whatever blanc the portal chose,
-not the number entered in Settings.
+to `BulinsOpen`, so the kiosk wizard fills the portal's blanc box with the sheet
+on top of the printer. That box is `border.GFNumber`, printed **"Единен номер
+на полица:"** immediately after **"Серия:"** (captured 17.11.2026). Its label
+says "полица", but the whole phrase and the control name map it to
+`BlancNumber`, not `PolicyNumber` - in the fill pass, the kiosk wizard and the
+scrape. Without this the wizard showed that control empty and the policy was
+issued under whatever blanc the portal chose, not the number entered in
+Settings.
 
 * **Only the kiosk's own visit.** `KioskVisit` is false for every other form -
   a worker's walk-in, a walk-in the dashboard completed on the portal, an email
   policy and a broker request all keep their own blanc.
-* **An empty box only.** A number the Bulins portal record, the policy PDFs or
-  the scan already put there always stays.
+* **The printer's stack wins over a portal prefill.** The visit marks
+  `BlancNumber` as authoritative (`overwriteFields`), so a number Bulins may
+  have prefilled in "Единен номер на полица:" is replaced by the sheet on top
+  of the printer. A value the worker typed in that box is still never
+  overwritten. Other flows keep the empty-box-only rule: a number the Bulins
+  portal record, the policy PDFs or the scan already put there always stays.
 * **Not a typed value.** It is written with `autoFillNumber`, so it is marked as
   the form's own: a number the portal or a PDF brings later still replaces it
   (the portal issues the blanc of the crossing the kiosk is logged in at - see
