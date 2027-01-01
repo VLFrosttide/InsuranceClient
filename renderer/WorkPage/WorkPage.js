@@ -22818,12 +22818,11 @@ function requestRefundsNodes(refunds) {
     card.appendChild(reasonBox);
     const faultDecision = select(
       [
-        { label: t("annul.payer.worker"), value: "worker" },
         { label: t("annul.payer.broker"), value: "broker" },
         { label: t("annul.payer.client"), value: "client" },
         { label: t("annul.payer.none"), value: "none" },
       ],
-      ["broker", "worker", "client", "none"].includes(
+      ["broker", "client", "none"].includes(
         String(row.proposedFault || row.decidedFault || "")
       )
         ? String(row.decidedFault || row.proposedFault)
