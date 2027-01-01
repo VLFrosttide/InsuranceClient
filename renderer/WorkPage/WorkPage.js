@@ -22816,6 +22816,23 @@ function requestRefundsNodes(refunds) {
     reasonBox.appendChild(el("strong", t("refunds.reason")));
     reasonBox.appendChild(el("p", String(row.reason || "")));
     card.appendChild(reasonBox);
+    const faultDecision = select(
+      [
+        { label: t("annul.payer.worker"), value: "worker" },
+        { label: t("annul.payer.broker"), value: "broker" },
+        { label: t("annul.payer.client"), value: "client" },
+        { label: t("annul.payer.none"), value: "none" },
+      ],
+      ["broker", "worker", "client", "none"].includes(
+        String(row.proposedFault || row.decidedFault || "")
+      )
+        ? String(row.decidedFault || row.proposedFault)
+        : "none"
+    );
+    const faultField = el("div", null, { class: "request-refund-fault" });
+    faultField.appendChild(el("strong", t("annulled.fault")));
+    faultField.appendChild(faultDecision);
+    card.appendChild(faultField);
     if (status === "processing") {
       card.appendChild(el("p", t("refunds.processing"), { class: "request-refund-state" }));
     } else if (status === "failed") {
@@ -22843,7 +22860,7 @@ function requestRefundsNodes(refunds) {
           await api(`/admin/refunds/${Number(row.requestId)}/${action}`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: "{}",
+            body: JSON.stringify({ fault: faultDecision.value || "none" }),
           });
           toast(
             t(action === "approve" ? "refunds.approved" : "refunds.rejected"),

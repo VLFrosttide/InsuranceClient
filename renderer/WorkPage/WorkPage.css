@@ -3398,6 +3398,21 @@ input[type="file"].hidden {
   gap: 8px;
   margin-top: 12px;
 }
+.request-refund-fault {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+.request-refund-fault select {
+  min-width: 240px;
+  padding: 5px 8px;
+  border: 1px solid #4a5b7c;
+  border-radius: 7px;
+  background: #111b2f;
+  color: var(--text);
+  font: inherit;
+}
 
 .annulled-heading {
   display: flex;
