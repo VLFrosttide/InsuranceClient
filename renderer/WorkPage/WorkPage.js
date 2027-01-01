@@ -22945,6 +22945,13 @@ function annulledCardNode(row, index) {
       el("span", t("annulled.reason"), { class: "annulled-field-label" })
     );
     reasonBox.appendChild(el("p", requestReason, { class: "annulled-reason-text" }));
+    if (row.RequestFault) {
+      reasonBox.appendChild(
+        el("p", `${t("annulled.fault")}: ${t(`annul.payer.${row.RequestFault}`)}`, {
+          class: "annulled-reason-text annulled-proposed-fault",
+        })
+      );
+    }
     card.appendChild(reasonBox);
   }
 
@@ -23156,13 +23163,24 @@ function annulledDecisionNode(row, info) {
 
   // Default fault: a broker policy was written by the broker, a walk-in by the
   // employee. Either can be changed (and "no fault" charges nothing).
+  const faultChoices = [
+    { label: t("annul.payer.worker"), value: "worker" },
+    { label: t("annul.payer.broker"), value: "broker" },
+    { label: t("annul.payer.none"), value: "none" },
+  ];
+  if (Number(row.CardFunded) === 1) {
+    faultChoices.splice(2, 0, { label: t("annul.payer.client"), value: "client" });
+  }
+  const proposedFault = ["broker", "worker", "client", "none"].includes(
+    String(row.RequestFault || "").toLowerCase()
+  )
+    ? String(row.RequestFault).toLowerCase()
+    : "";
+  const allowedDefault =
+    proposedFault === "client" && Number(row.CardFunded) !== 1 ? "" : proposedFault;
   const fault = select(
-    [
-      { label: t("annul.payer.worker"), value: "worker" },
-      { label: t("annul.payer.broker"), value: "broker" },
-      { label: t("annul.payer.none"), value: "none" },
-    ],
-    row.BrokerId ? "broker" : "worker"
+    faultChoices,
+    allowedDefault || (row.BrokerId ? "broker" : "worker")
   );
   const faultField = el("div", null, { class: "annulled-field" });
   faultField.appendChild(

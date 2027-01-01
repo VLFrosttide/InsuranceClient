@@ -225,6 +225,20 @@ function newestBrokerMessageAt(request) {
  */
 function applyPendingRequest(request) {
   if (!request || !request.id) return;
+  const refundStatus = String((request.refund && request.refund.status) || "").toLowerCase();
+  if (
+    OpenedFromRequest &&
+    (["pending", "processing"].includes(refundStatus) ||
+      String((request.payment && request.payment.status) || "").toLowerCase() === "refunded")
+  ) {
+    // The broker asked for a refund while this form was open (or the admin
+    // already approved it). Stop the employee from creating a policy on it and
+    // release the office claim so the refund can be decided.
+    setMessage(t("requests.refundWhileWorking"), true);
+    requestClaimReleased = true;
+    stopRequestClaim();
+    if (SubmitFormButton) SubmitFormButton.disabled = true;
+  }
   PendingRequest = request;
   try {
     localStorage.setItem("pendingRequest", JSON.stringify(request));

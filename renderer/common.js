@@ -98,6 +98,8 @@ const I18N = {
       "Another employee is already working on this request.",
     "requests.deletedWhileWorking":
       "The broker deleted this request, so this policy cannot be saved. Nothing you typed was sent.",
+    "requests.refundWhileWorking":
+      "The broker requested a refund for this card payment. Stop processing this request; your claim was released so the office can decide the refund.",
     "requests.withdrawn": "The broker withdrew this request.",
     "requests.documents": "Documents",
     "requests.conversation": "Conversation",
@@ -1508,6 +1510,7 @@ const I18N = {
     annulPayer: "Fee paid by",
     "annul.payer.broker": "Broker",
     "annul.payer.worker": "Worker",
+    "annul.payer.client": "Client - partial refund, client pays fees",
     "annul.payer.none": "No fault",
     annulNoFault: "No fault: no fee, the full price is refunded.",
     annulInEffect: "The policy is already in effect: suggested fee 9.",
@@ -2253,7 +2256,9 @@ const I18N = {
       "Друг служител вече работи по тази заявка.",
     "requests.deletedWhileWorking":
       "Брокерът изтри тази заявка, така че полицата не може да бъде запазена. Въведеното не е изпратено.",
-    "requests.withdrawn": "Брокерът оттегли тази заявка.",
+        "requests.refundWhileWorking":
+      "Брокерът поиска връщане на плащането с карта за тази заявка. Спрете обработката; заявката е освободена, за да може офисът да реши връщането.",
+"requests.withdrawn": "Брокерът оттегли тази заявка.",
     "requests.documents": "Документи",
     "requests.conversation": "Разговор",
     "requests.print": "Печат",
@@ -3662,6 +3667,7 @@ const I18N = {
     annulPayer: "Таксата се плаща от",
     "annul.payer.broker": "Брокер",
     "annul.payer.worker": "Служител",
+    "annul.payer.client": "Клиент - частично връщане, клиентът плаща таксите",
     "annul.payer.none": "Без вина",
     annulNoFault: "Без вина: без такса, възстановява се цялата сума.",
     annulInEffect: "Полицата вече е в сила: предложена такса 9.",
