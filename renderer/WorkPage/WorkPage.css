@@ -78,6 +78,35 @@
   margin: 0;
   font-size: 12px;
 }
+/* Card pre-payment shown in the read-only request panel. */
+.request-payment-details {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border: 1px solid rgba(240, 180, 41, 0.4);
+  border-radius: 10px;
+  background: rgba(240, 180, 41, 0.08);
+}
+.request-payment-details.is-paid {
+  border-color: rgba(63, 185, 80, 0.4);
+  background: rgba(63, 185, 80, 0.08);
+}
+.request-payment-detail-state {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+  color: #ffd27d;
+}
+.request-payment-details.is-paid .request-payment-detail-state {
+  color: #8ef2bd;
+}
+.request-payment-details.is-failed .request-payment-detail-state {
+  color: #ffb3b3;
+}
+.request-payment-detail-hint {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
 .request-panel-body,
 .email-archive-body {
   margin: 10px 0 0;
@@ -3303,6 +3332,73 @@ input[type="file"].hidden {
    Amber is the "not decided yet" colour of the app - the same warning tone the
    annulled rows' pending tint uses in the tables.
    --------------------------------------------------------------------------- */
+/* Card refund requests for paid requests that have no insurance yet. Kept
+   visibly apart from policy annulments: this block talks directly to Stripe. */
+.request-refunds {
+  margin: 18px 0 24px;
+}
+.request-refunds-head h3 {
+  margin: 0 0 4px;
+}
+.request-refunds-head p {
+  margin: 0 0 12px;
+  max-width: 95ch;
+  line-height: 1.45;
+}
+.request-refund-card {
+  margin-bottom: 12px;
+  padding: 16px 18px;
+  border: 1px solid #6b5428;
+  border-left: 4px solid #f0b84b;
+  border-radius: 12px;
+  background: rgba(46, 36, 20, 0.55);
+}
+.request-refund-card.is-failed {
+  border-color: #6b3030;
+  border-left-color: #ef6a6a;
+  background: rgba(55, 24, 24, 0.45);
+}
+.request-refund-kind {
+  display: inline-block;
+  margin-bottom: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(240, 184, 75, 0.18);
+  color: #ffd98a;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.request-refund-card h4 {
+  margin: 4px 0;
+  font-size: 16px;
+}
+.request-refund-reason {
+  margin: 10px 0;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: rgba(5, 10, 20, 0.35);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.request-refund-reason p {
+  margin: 4px 0 0;
+}
+.request-refund-state {
+  margin: 8px 0 0;
+  font-weight: 600;
+}
+.request-refund-state.is-error {
+  color: #ff9a9a;
+}
+.request-refund-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+
 .annulled-heading {
   display: flex;
   align-items: flex-start;

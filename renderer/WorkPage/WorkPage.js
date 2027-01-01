@@ -907,6 +907,44 @@ async function openRequestPanel(request) {
   meta.push(formatDateTime(full.createdAt));
   body.appendChild(el("p", meta.join(" · "), { class: "muted request-panel-meta" }));
 
+  // Card pre-payment taken by the broker for this request. Only an admin sees
+  // the amount: a worker never sees a broker's customer price anywhere else.
+  const payment = requestPaymentInfo(full);
+  const paymentKey = requestPaymentLabelKey(payment);
+  if (paymentKey) {
+    const paymentBox = el("div", null, {
+      class: `request-payment-details is-${payment.status}`,
+    });
+    paymentBox.appendChild(el("h3", t("requests.payment.title")));
+    const paymentText =
+      payment.status === "paid" &&
+      userRole === "1" &&
+      payment.amount !== null &&
+      Number.isFinite(payment.amount)
+        ? fmt(t("requests.payment.paidAmount"), {
+            amount: `${money(payment.amount)} ${payment.currency}`,
+          })
+        : t(paymentKey);
+    paymentBox.appendChild(el("p", paymentText, { class: "request-payment-detail-state" }));
+    if (payment.status === "paid") {
+      const paidAt = payment.paidAt ? formatDateTime(payment.paidAt) : "";
+      paymentBox.appendChild(
+        el(
+          "p",
+          `${t("requests.payment.paidHint")}${paidAt ? ` · ${paidAt}` : ""}`,
+          { class: "muted request-payment-detail-hint" }
+        )
+      );
+    } else if (payment.status === "open") {
+      paymentBox.appendChild(
+        el("p", t("requests.payment.openHint"), {
+          class: "muted request-payment-detail-hint",
+        })
+      );
+    }
+    body.appendChild(paymentBox);
+  }
+
   // What the broker sent: the client/vehicle facts it wrote into the body, as a
   // readable list, then its own message.
   appendBrokerInfo(body, full.body);
@@ -22641,11 +22679,17 @@ async function runLoader(load) {
 // Employees tab shows it under their card, described by the blanc number).
 // ---------------------------------------------------------------------------
 async function annulledView() {
-  const data = await api("/admin/annulments");
+  const [data, refundData] = await Promise.all([
+    api("/admin/annulments"),
+    api("/admin/refunds").catch(() => ({ refunds: [] })),
+  ]);
   const list = (data && data.annulments) || [];
+  const refunds = ((refundData && refundData.refunds) || []).filter((row) =>
+    ["pending", "processing", "failed"].includes(String(row.status || "").toLowerCase())
+  );
   const heading = annulledHeadingNode(list);
 
-  if (!list.length) {
+  if (!list.length && !refunds.length) {
     const empty = el("div", null, { class: "annulled-empty" });
     empty.appendChild(
       el("span", "✓", { class: "annulled-empty-icon", "aria-hidden": "true" })
@@ -22658,7 +22702,10 @@ async function annulledView() {
 
   const grid = el("div", null, { class: "annulled-grid" });
   list.forEach((row, index) => grid.appendChild(annulledCardNode(row, index)));
-  Content.replaceChildren(heading, annulledStatNodes(list), grid);
+  const nodes = [heading];
+  if (refunds.length) nodes.push(requestRefundsNodes(refunds));
+  if (list.length) nodes.push(annulledStatNodes(list), grid);
+  Content.replaceChildren(...nodes);
 }
 
 function annulledHeadingNode(list) {
@@ -22720,6 +22767,105 @@ function annulledStatNodes(list) {
     ).join(" · ") || money(0);
   card(t("annulled.prices"), priceText, t("annulled.pricesHint"), "");
   return grid;
+}
+
+/**
+ * Card-paid requests that have no insurance yet. This is deliberately a
+ * separate block from policy annulments: approving here issues a FULL Stripe
+ * refund to the customer and rewrites the broker's original payment to the
+ * unreturned Stripe fee. It never touches a policy.
+ */
+function requestRefundsNodes(refunds) {
+  const section = el("section", null, { class: "request-refunds" });
+  const title = el("div", null, { class: "request-refunds-head" });
+  title.appendChild(el("h3", t("refunds.heading")));
+  title.appendChild(el("p", t("refunds.hint"), { class: "muted" }));
+  section.appendChild(title);
+  for (const row of refunds) {
+    const status = String(row.status || "").toLowerCase();
+    const card = el("article", null, {
+      class: `request-refund-card is-${status}`,
+    });
+    card.appendChild(el("span", t("refunds.kind"), { class: "request-refund-kind" }));
+    const amount = money(Number(row.payment && row.payment.amount) || 0);
+    card.appendChild(
+      el(
+        "h4",
+        fmt(t("refunds.request"), {
+          id: String(row.requestId),
+          amount,
+          currency: String((row.payment && row.payment.currency) || "EUR"),
+          broker: String(row.brokerName || ""),
+        })
+      )
+    );
+    const shortTime = (value) =>
+      value ? String(value).slice(0, 16).replace("T", " ") : "-";
+    card.appendChild(
+      el(
+        "p",
+        fmt(t("refunds.dates"), {
+          paid: shortTime(row.payment && row.payment.paidAt),
+          asked: shortTime(row.requestedAt),
+          by: String(row.requestedBy || ""),
+        }),
+        { class: "muted" }
+      )
+    );
+    const reasonBox = el("div", null, { class: "request-refund-reason" });
+    reasonBox.appendChild(el("strong", t("refunds.reason")));
+    reasonBox.appendChild(el("p", String(row.reason || "")));
+    card.appendChild(reasonBox);
+    if (status === "processing") {
+      card.appendChild(el("p", t("refunds.processing"), { class: "request-refund-state" }));
+    } else if (status === "failed") {
+      card.appendChild(
+        el(
+          "p",
+          fmt(t("refunds.failed"), { message: String(row.failure || "") }),
+          { class: "request-refund-state is-error" }
+        )
+      );
+    } else if (status === "pending") {
+      const actions = el("div", null, { class: "request-refund-actions" });
+      const reject = el("button", t("refunds.reject"), {
+        class: "secondary small",
+        type: "button",
+      });
+      const approve = el("button", t("refunds.approve"), {
+        class: "danger small",
+        type: "button",
+      });
+      const decide = async (action) => {
+        approve.disabled = true;
+        reject.disabled = true;
+        try {
+          await api(`/admin/refunds/${Number(row.requestId)}/${action}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: "{}",
+          });
+          toast(
+            t(action === "approve" ? "refunds.approved" : "refunds.rejected"),
+            "success"
+          );
+          await annulledView();
+        } catch (err) {
+          console.error("Request refund decision failed:", err);
+          approve.disabled = false;
+          reject.disabled = false;
+          toast((err && err.message) || t("refunds.failedToast"), "error");
+        }
+      };
+      reject.addEventListener("click", () => void decide("reject"));
+      approve.addEventListener("click", () => void decide("approve"));
+      actions.appendChild(reject);
+      actions.appendChild(approve);
+      card.appendChild(actions);
+    }
+    section.appendChild(card);
+  }
+  return section;
 }
 
 // One policy waiting for a decision. The card carries its own form (who is at

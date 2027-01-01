@@ -134,3 +134,33 @@ function requestMessageText(body) {
     .filter(Boolean)
     .join("\n\n");
 }
+
+// ---------------------------------------------------------------------------
+// Card pre-payment of a request (Requests/BrokerCheckout.js on the server)
+// ---------------------------------------------------------------------------
+
+/**
+ * The payment summary a request carries, or null when none was started.
+ * The statuses are the ones the server stamps on broker_requests.
+ */
+function requestPaymentInfo(request) {
+  const payment = request && request.payment;
+  if (!payment || typeof payment !== "object") return null;
+  return {
+    status: String(payment.status || "").trim().toLowerCase(),
+    amount: Number.isFinite(Number(payment.amount)) ? Number(payment.amount) : null,
+    currency: String(payment.currency || "EUR").trim().toUpperCase() || "EUR",
+    paidAt: payment.paidAt || null,
+  };
+}
+
+/** The translation key of a request payment's state, or "" when none. */
+function requestPaymentLabelKey(payment) {
+  const status = String((payment && payment.status) || "").toLowerCase();
+  if (status === "paid") return "requests.payment.paid";
+  if (status === "open") return "requests.payment.open";
+  if (status === "failed") return "requests.payment.failed";
+  if (status === "expired") return "requests.payment.expired";
+  if (status === "cancelled") return "requests.payment.cancelled";
+  return "";
+}

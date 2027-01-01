@@ -22,8 +22,14 @@ vm.runInContext(
   CTX,
   { filename: "requestInfo.js" }
 );
-const { parseBrokerInfo, hasBrokerInfo, requestMessageText, REQUEST_INFO_KEYS } =
-  CTX;
+const {
+  parseBrokerInfo,
+  hasBrokerInfo,
+  requestMessageText,
+  REQUEST_INFO_KEYS,
+  requestPaymentInfo,
+  requestPaymentLabelKey,
+} = CTX;
 
 let passed = 0;
 let failed = 0;
@@ -146,6 +152,40 @@ check("the broker's own words are what is left", () => {
   eq(requestMessageText(BODY), "Моля, издайте полицата.");
   eq(requestMessageText("Моля"), "Моля");
   eq(requestMessageText("[Broker info]\nClient name: Мария"), "");
+});
+
+check("a request's card payment is read and labelled by its state", () => {
+  eq(requestPaymentInfo({}), null);
+  eq(requestPaymentInfo({ payment: null }), null);
+  const paid = requestPaymentInfo({
+    payment: {
+      status: "paid",
+      amount: "50.00",
+      currency: "eur",
+      paidAt: "2027-01-01T12:00:00.000Z",
+    },
+  });
+  eq(paid.status, "paid");
+  eq(paid.amount, 50);
+  eq(paid.currency, "EUR");
+  eq(requestPaymentLabelKey(paid), "requests.payment.paid");
+  eq(
+    requestPaymentLabelKey({ status: "open" }),
+    "requests.payment.open"
+  );
+  eq(
+    requestPaymentLabelKey({ status: "failed" }),
+    "requests.payment.failed"
+  );
+  eq(
+    requestPaymentLabelKey({ status: "expired" }),
+    "requests.payment.expired"
+  );
+  eq(
+    requestPaymentLabelKey({ status: "cancelled" }),
+    "requests.payment.cancelled"
+  );
+  eq(requestPaymentLabelKey({ status: "something-else" }), "");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
